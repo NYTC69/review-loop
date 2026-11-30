@@ -1,8 +1,10 @@
-**Last updated**: 2026-11-30
+**Last updated**: 2026-12-01
 
 ## P0 — blocker / must-do-now
 
 ## P1 — high priority
+
+- Field report gg-pipeline ft-replay WI-434 (v3.18.2, 2026-12-01), next patch after v3.18.3: (a) `resume --note` is accepted and silently ignored (`--note` belongs to attach-verification; operator context goes through `note --text` then `resume`): make resume refuse it with that pointer; (b) a 3.5 h Claude author turn was voided by "claude turn changed global config: claude_settings, claude_plugins" caused by another process (settings.json / installed_plugins.json mtimes outside the turn's writes); if the Claude author sandbox cannot write those files, extend the V325-CFG keep-the-turn rule (coordinator.py ~7936) to the author. Fresh author session after a voided turn is by design. (added 2026-12-01)
 
 
 ## P2 — normal
@@ -12,6 +14,8 @@
   - v3.15.5 note (Opus, WI-E plan/code review): fresh roles get finding ids masked in notes, but review-history or vendor-attribution phrases in a note (e.g. "Codex approved") still reach them; withdraw-findings refuses those. Low risk under the threat model. (2026-11-24)
 
 ## P3 — nice to have / someday
+
+- v3.18.3 notes (WI-V3183 reviews, non-blocking): a reduced plan with every blocker corrected writes a follow-up row ending in an empty "Finding IDs and repair evidence: ."; the CHANGELOG C test line says the deny list is exactly the names present now, but it also always lists the built-in names; C (removed denied env names rebind) is fake-CLI covered only (a lifecycle-off real run does not verify the frozen dispatch); an added denied name still needs `unset` and a vendor switch keeps the restore hint. (added 2026-12-01)
 
 - Deferred by the owner until after the v3.2.0 trial (decided 2026-10-17). (added 2026-10-14)
   - `accept --auto-commit false` as a one-way downgrade.
@@ -45,6 +49,8 @@
   - v3.18.2 notes (WI-V3182 review and dogfood, non-blocking: a missed retry only HOLDs, a false one is a single refunded 60 s retry): agy error formats never captured are not classified — a 503 object with nested `details` between `code` and `status`, a doubly wrapped `{"error": {"error": {...}}}` object (its inner code/status/message are not read, F010/F011), `HTTP 401 Unauthorized` / `HTTP 403 Forbidden` wording for the auth veto (F006); an unrelated 401/403 line in stderr also vetoes a retryable Codex/Claude overload (Sol R2). The dogfood author's object-level parser is kept in .compass/results/dogfood-v3182/dogfood-final.diff. Revisit with a real model-turn agy 503 capture. (2026-11-30)
 ## Done (recent, trimmed quarterly)
 
+- ~~WI-V3183: EXEC round-cap split accepts a current host record over a sandbox test failure (token-meter 3b44c551); reduced PLAN may transfer no blocker, each invalid shape names its HOLD reason (compass a288b6cd, 3c466545); resume rebinds the frozen dispatch when denied credential env names only disappeared (range-build-tool f77fb3d2).~~ (added 2026-12-01, closed 2026-12-01, see v3.18.3)
+  - Field bugs (patch rule). Opus exec A, B, C; Sol R1 APPROVE (A), R2 REQUEST_CHANGES (C added names on native Windows; B omitted transfer_ids), R3 APPROVE after the supervisor fix 3e96118; CI 46497216129 success (attempt 2 after a runner-capacity cancel); real run realrun-v3183 r1 DONE 6/25 ACCEPTED (lifecycle off: C and the round-cap paths are fake-CLI covered); Fable gate PASS; dogfood run in progress, non-blocking.
 - ~~WI-V3182: Gemini 503 UNAVAILABLE / overload retried as transient; v3.18.0-run agy path fallback; failed-snapshot gemini binding kept; merged P1 duplicate backlog row under ## P1.~~ (added 2026-11-30, closed 2026-11-30, see v3.18.2)
   - Owner D-V3182 "Do all three". Opus exec (2 rounds), Sol review R1 REQUEST_CHANGES (incidental 503 made a 401 transient) then APPROVE, CI success, real run realrun-v3182 r1 ACCEPTED (captured 503 retried once; reviewer switched to claude because agy was logged out), Fable gate PASS AC1-AC5, dogfood run1 HOLD at the EXEC round cap on non-blocking format notes (above).
 
