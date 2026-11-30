@@ -131,3 +131,26 @@ def test_batched_ignore_coverage_runs_a_small_constant_number_of_git_calls(mixed
     sp.ignore_coverage(repo)
     assert sum(1 for c in calls if "check-ignore" in c) == 1
     assert len(calls) <= 1 + 3 * GITIGNORES < old_calls
+
+
+def test_a_unicode_line_separator_in_a_pattern_keeps_the_per_sample_result(tmp_path):
+    """Sol R1: git frames check-ignore records with "\\n" only; a literal U+2028 in a pattern must not split a record."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q")
+    git(root, "config", "user.name", "test")
+    git(root, "config", "user.email", "test@example.invalid")
+    (root / ".gitignore").write_text(".en[v ]\n*.pem\n", encoding="utf-8")
+    git(root, "add", ".gitignore")
+    git(root, "commit", "-qm", "base")
+    repo = os.path.realpath(root)
+    assert sp.ignore_coverage(repo) == _old_ignore_coverage(repo)
+
+
+def test_samples_that_cannot_be_framed_losslessly_use_the_per_sample_call(mixed_repo, monkeypatch):
+    repo = os.path.realpath(mixed_repo)
+    samples = ['"quoted', "new\nline", ".env"]
+    calls = []
+    monkeypatch.setattr(sp, "_check_ignore_one", lambda repo, sample: calls.append(sample) or "")
+    assert sp._check_ignore_lines(repo, samples) == ["", "", ""]
+    assert calls == samples

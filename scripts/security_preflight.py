@@ -130,13 +130,24 @@ def _path_findings(path: str) -> list:
 
 def _check_ignore_lines(repo: str, samples: list) -> list:
     """WI-SPEED: one `check-ignore --stdin --non-matching` call for every sample; per sample the verbose line a
-    single-path call printed, or "" where it printed nothing (no match)."""
+    single-path call printed, or "" where it printed nothing (no match). Records are split on git's "\n" only, then
+    each is cut exactly as the v3.18.4 per-sample parse cut its output (`splitlines()[0]`)."""
+    if any("\n" in sample or sample.startswith('"') for sample in samples):
+        return [_check_ignore_one(repo, sample) for sample in samples]   # --stdin framing is not lossless for these
     output = ds.git(repo, "check-ignore", "--verbose", "--non-matching", "--no-index", "--stdin", codes=(0, 1),
                     input="".join(sample + "\n" for sample in samples).encode())
-    lines = output.decode("utf-8", "surrogateescape").splitlines()
-    if len(lines) != len(samples):
-        raise ScanError("git check-ignore returned an unexpected number of lines")
-    return ["" if line.startswith("::\t") else line for line in lines]
+    records = output.decode("utf-8", "surrogateescape").split("\n")
+    if records and records[-1] == "":
+        records.pop()
+    if len(records) != len(samples):
+        return [_check_ignore_one(repo, sample) for sample in samples]
+    return ["" if record.startswith("::\t") else (record.splitlines() or [""])[0] for record in records]
+
+
+def _check_ignore_one(repo: str, sample: str) -> str:
+    """The v3.18.4 per-sample call: its first verbose line, or "" when nothing matched."""
+    output = ds.git(repo, "check-ignore", "--verbose", "--no-index", "--", sample, codes=(0, 1))
+    return output.decode("utf-8", "surrogateescape").splitlines()[0] if output else ""
 
 
 def _ignored_by_repo_gitignore(repo: str, line: str, owned_gitignores: frozenset = frozenset(),
