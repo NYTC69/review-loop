@@ -107,7 +107,7 @@ class ConcurrentSettingsChangeTests(unittest.TestCase):
         claude_home.mkdir(parents=True, exist_ok=True)
         (claude_home / 'plugins').mkdir(exist_ok=True)
         variants = [claude_home, claude_home / 'plugins', self.h.test_home]   # the home itself, inside it, an ancestor
-        if os.path.exists(str(self.h.test_home / '.CLAUDE')):   # Sol R1: a case-insensitive volume (macOS default)
+        if os.path.exists(str(self.h.test_home / '.CLAUDE')):   # a case-insensitive volume (macOS default)
             variants += [self.h.test_home / '.CLAUDE', self.h.test_home / '.Claude' / 'plugins']
         for root in variants:
             with self.subTest(root=root), patch.object(co, '_extra_writable_roots', return_value=[str(root)]):
@@ -116,6 +116,32 @@ class ConcurrentSettingsChangeTests(unittest.TestCase):
             self.assertTrue(co._claude_author_cannot_write_claude_home())
         with patch.object(rc.winplat, 'IS_WINDOWS', True):
             self.assertFalse(co._claude_author_cannot_write_claude_home())
+
+    def test_the_author_keep_needs_the_resolved_config_files_outside_the_writable_roots(self):
+        co = self.h.coordinator('--author-vendor', 'claude')
+        claude_home = self.h.test_home / '.claude'
+        (claude_home / 'plugins').mkdir(parents=True, exist_ok=True)
+        dotfiles = self.h.root / 'dotfiles'
+        dotfiles.mkdir()
+        settings, registry = claude_home / 'settings.json', claude_home / 'plugins' / 'installed_plugins.json'
+        for path in (settings, registry):
+            path.unlink(missing_ok=True)
+        (dotfiles / 'settings.json').write_text('{}')
+        (co.workspace / 'linked-settings.json').write_text('{}')
+        settings.symlink_to(co.workspace / 'linked-settings.json')   # settings stored in the author workspace
+        self.assertFalse(co._claude_author_cannot_write_claude_home())
+        settings.unlink()
+        settings.symlink_to(dotfiles / 'settings.json')   # settings in a dotfiles repo that is an extra writable root
+        self.assertTrue(co._claude_author_cannot_write_claude_home())
+        with patch.object(co, '_extra_writable_roots', return_value=[str(dotfiles)]):
+            self.assertFalse(co._claude_author_cannot_write_claude_home())
+        settings.unlink()
+        (dotfiles / 'installed_plugins.json').write_text('{}')
+        registry.symlink_to(dotfiles / 'installed_plugins.json')   # the plugin registry the same way
+        with patch.object(co, '_extra_writable_roots', return_value=[str(dotfiles)]):
+            self.assertFalse(co._claude_author_cannot_write_claude_home())
+        with patch.object(co, '_extra_writable_roots', return_value=[str(self.h.root / 'elsewhere')]):
+            self.assertTrue(co._claude_author_cannot_write_claude_home())
 
     def registry_queue(self, match):   # another process rewrites the plugin registry (not a normal plugin update) in that turn
         queue = self.h.root / 'plugins-queue.json'

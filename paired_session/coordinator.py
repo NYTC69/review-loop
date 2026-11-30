@@ -3796,23 +3796,28 @@ class Coordinator:
         """The run's extra_writable_roots (validated and fixed at run start; empty by default)."""
         return list(getattr(getattr(self, 'args', None), 'extra_writable_roots', None) or [])
 
-    def _claude_author_cannot_write_claude_home(self) -> bool:
+    def _claude_author_cannot_write_claude_home(self, workspace: Optional[Path] = None) -> bool:
         """V3184: the Claude author's edit rules deny ~/.claude; its Bash sandbox writes only the workspace and the extra roots.
-        Not where the sandbox is off (native Windows, WI-WIN D1) or an extra root is, holds or sits in the Claude home."""
+        Not where the sandbox is off (native Windows, WI-WIN D1), or where a writable root (the active workspace or an extra
+        root) is, holds or sits in the Claude home, or holds the resolved target of the settings file or the plugin registry
+        (a symlinked ~/.claude/settings.json into a dotfiles repo is written through that repo)."""
         if not self._claude_sandbox_settings('author')['sandbox']['enabled']:
             return False
         claude_home = (self.global_config_home / '.claude').resolve()
+        targets = [claude_home, *((self.global_config_home / '.claude' / name).resolve()   # the files the snapshot reads
+                                  for name in ('settings.json', 'plugins/installed_plugins.json'))]
 
-        def same(a: Path, b: Path) -> bool:   # Sol R1: a case-insensitive volume can spell one directory two ways
+        def same(a: Path, b: Path) -> bool:   # a case-insensitive volume can spell one directory two ways
             try:
                 return os.path.samefile(a, b)
             except OSError:
                 return str(a).casefold() == str(b).casefold()
 
-        def overlaps(root: Path) -> bool:   # the root is ~/.claude, an ancestor of it, or inside it
-            return any(same(root, path) for path in (claude_home, *claude_home.parents)) or any(
+        def overlaps(root: Path) -> bool:   # the root is a target or an ancestor of one, or sits inside ~/.claude
+            return any(same(root, path) for target in targets for path in (target, *target.parents)) or any(
                 same(path, claude_home) for path in root.parents)
-        return not any(overlaps(Path(value).expanduser().resolve()) for value in self._extra_writable_roots())
+        roots = [Path(workspace or self.workspace), *map(Path, self._extra_writable_roots())]
+        return not any(overlaps(root.expanduser().resolve()) for root in roots)
 
     def _author_sandbox_config_args(self) -> list[str]:
         return codex_sandbox_config_args(self._author_sandbox_overrides())
@@ -7964,7 +7969,7 @@ class Coordinator:
                     changed = {row['file'] for row in changes['findings']}
                     claude_only = (changed <= {'claude_settings', 'claude_plugins'} and
                                    all(row['reason'] == 'unexpected-content-change' for row in changes['findings']))
-                    keeps = role in ('reviewer', 'shadow', 'gate') or (role == 'author' and self._claude_author_cannot_write_claude_home())
+                    keeps = role in ('reviewer', 'shadow', 'gate') or (role == 'author' and self._claude_author_cannot_write_claude_home(active_workspace))
                     if claude_only and not update and keeps and voided is None and not touched:
                         # V325-CFG, widened in v3.8.2 (gg-pipeline WI-404): a read-only Claude turn can write neither
                         # ~/.claude/settings.json nor the plugin registry, so a change to either came from another process (an

@@ -14,7 +14,7 @@
   - v3.15.5 note (Opus, WI-E plan/code review): fresh roles get finding ids masked in notes, but review-history or vendor-attribution phrases in a note (e.g. "Codex approved") still reach them; withdraw-findings refuses those. Low risk under the threat model. (2026-11-24)
 
 ## P3 — nice to have / someday
-- v3.18.4 note (WI-V3184 Sol R1, triaged non-blocking under the threat model): a sandboxed Claude author turn is kept on a concurrent ~/.claude settings/registry change even if a managed Claude Code policy disabled the sandbox's filesystem isolation (a Bash script could then write those files); detect the effective setting if a managed policy ever appears (none on this machine). (added 2026-12-01)
+- v3.18.4 note (WI-V3184, triaged non-blocking under the threat model): a sandboxed Claude author turn is kept on a concurrent ~/.claude settings/registry change even if a managed Claude Code policy disabled the sandbox's filesystem isolation (a Bash script could then write those files); detect the effective setting if a managed policy ever appears (none on this machine). (added 2026-12-01)
 
 - v3.18.3 notes (WI-V3183 reviews, non-blocking): a reduced plan with every blocker corrected writes a follow-up row ending in an empty "Finding IDs and repair evidence: ."; the CHANGELOG C test line says the deny list is exactly the names present now, but it also always lists the built-in names; C (removed denied env names rebind) is fake-CLI covered only (a lifecycle-off real run does not verify the frozen dispatch); an added denied name still needs `unset` and a vendor switch keeps the restore hint. (added 2026-12-01)
 
