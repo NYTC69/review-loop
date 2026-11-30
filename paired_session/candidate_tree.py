@@ -5,6 +5,8 @@ stop the writer process group and enforce OS denial of scratch Git/index writes
 before ingest; no live route calls these helpers today.
 """
 
+import contextlib
+import contextvars
 from dataclasses import dataclass, replace
 import functools
 import hashlib
@@ -44,7 +46,39 @@ def _attr_source():   # git >= 2.40: read attributes from the empty tree, so no 
 def git_env():
     return {**os.environ, 'GIT_ATTR_NOSYSTEM': '1', 'GIT_NO_LAZY_FETCH': '1', 'GIT_ALLOW_PROTOCOL': 'none'}   # no lazy fetch, no transport helper (ext::)
 
+_FILTER_SCOPE = contextvars.ContextVar('filter_scope', default=None)
+
+
+@contextlib.contextmanager
+def filter_scope():
+    """WI-SPEED: one composite coordinator operation (a snapshot, a read-only capture) reads the filter drivers once per
+    workspace, not once per git call. Open it only around git calls with no role process alive, so a driver a turn
+    configures is read by the next operation; a nested scope reuses the outer one; without a scope every call queries."""
+    if _FILTER_SCOPE.get() is not None:
+        yield
+        return
+    token = _FILTER_SCOPE.set({})
+    try: yield
+    finally: _FILTER_SCOPE.reset(token)
+
+
+def in_filter_scope(function):
+    """Run one composite operation inside filter_scope()."""
+    @functools.wraps(function)
+    def scoped(*args, **kwargs):
+        with filter_scope(): return function(*args, **kwargs)
+    return scoped
+
+
 def _filter_overrides(cwd):   # G1: blank every filter driver the effective config defines, whatever attribute source selects it
+    cache = _FILTER_SCOPE.get()
+    if cache is None: return _query_filter_overrides(cwd)
+    key = os.path.realpath(cwd)
+    if key not in cache: cache[key] = _query_filter_overrides(cwd)
+    return cache[key]
+
+
+def _query_filter_overrides(cwd):
     proc = run_bounded(['git', *GIT_NO_EXEC, '-c', 'core.attributesFile=' + winplat.devnull_path(), 'config', '--includes', '--null', '--get-regexp',
                         r'^filter\..*\.(clean|smudge|process|required)$'], cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace', timeout=10)
     names = dict.fromkeys(row.split('\n', 1)[0][len('filter.'):].rsplit('.', 1)[0] for row in proc.stdout.split('\0') if row)

@@ -665,8 +665,10 @@ if args and args[0] == "exec" and os.environ.get("FAKE_CODEX_AUTO_TRUST_ENTRY"):
         with config_path.open("a") as handle: handle.write("\\n" + entry)
     if os.environ.get("FAKE_CODEX_UNEXPECTED_GLOBAL_CHANGE"):
         with config_path.open("a") as handle: handle.write("\\n[unrelated]\\nchange = true\\n")
-result = subprocess.run([sys.executable, {str(FAKE)!r}, *args], input=prompt, text=True)
-sys.exit(result.returncode)
+import io, runpy   # WI-SPEED: run the fake CLI in this process (no output rewrite here), not in a second interpreter
+sys.argv, sys.stdin = [{str(FAKE)!r}, *args], io.StringIO(prompt)
+sys.path.insert(0, {str(FAKE.parent)!r})
+runpy.run_path({str(FAKE)!r}, run_name="__main__")
 '''
         path.write_text(script)
         path.chmod(0o755)
@@ -693,6 +695,10 @@ sys.exit(result.returncode)
             '        with config.open("a") as handle: handle.write("\\n[other_vendor_update]\\nflag = true\\n")\n'
             'if os.environ.get("FAKE_CLAUDE_INVOCATION_LOG"):\n'
             '    Path(os.environ["FAKE_CLAUDE_INVOCATION_LOG"]).write_text(json.dumps(args))\n'
+            'if "Role: permission-system probe" not in prompt:   # WI-SPEED: no output rewrite, so run the fake CLI in this process\n'
+            '    import io, runpy; os.environ.pop("FAKE_SANDBOX_WRITE", None)\n'
+            f'    sys.argv, sys.stdin = [{str(FAKE)!r}, *args], io.StringIO(prompt); sys.path.insert(0, {str(FAKE.parent)!r})\n'
+            f'    runpy.run_path({str(FAKE)!r}, run_name="__main__")\n'
             'delegate_env = os.environ.copy(); delegate_env.pop("FAKE_SANDBOX_WRITE", None)\n'
             f'result = subprocess.run([sys.executable, {str(FAKE)!r}, *args], input=prompt,\n'
             '                        text=True, capture_output=True, env=delegate_env)\n'

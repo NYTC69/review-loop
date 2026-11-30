@@ -56,9 +56,9 @@ def git_env(command: str) -> dict:
     return env
 
 
-def git(repo: str, *args: str, codes: tuple = (0,)) -> bytes:
+def git(repo: str, *args: str, codes: tuple = (0,), input: bytes = None) -> bytes:
     result = subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", *args], cwd=repo, env=git_env(args[0]),
+        ["git", "-c", "core.fsmonitor=false", *args], cwd=repo, env=git_env(args[0]), input=input,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
     )
     if result.returncode not in codes:

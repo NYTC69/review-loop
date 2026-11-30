@@ -128,11 +128,23 @@ def _path_findings(path: str) -> list:
     return findings
 
 
-def _ignored_by_repo_gitignore(repo: str, sample: str, owned_gitignores: frozenset = frozenset()) -> bool:
-    output = ds.git(repo, "check-ignore", "--verbose", "--no-index", "--", sample, codes=(0, 1))
-    if not output:
+def _check_ignore_lines(repo: str, samples: list) -> list:
+    """WI-SPEED: one `check-ignore --stdin --non-matching` call for every sample; per sample the verbose line a
+    single-path call printed, or "" where it printed nothing (no match)."""
+    output = ds.git(repo, "check-ignore", "--verbose", "--non-matching", "--no-index", "--stdin", codes=(0, 1),
+                    input="".join(sample + "\n" for sample in samples).encode())
+    lines = output.decode("utf-8", "surrogateescape").splitlines()
+    if len(lines) != len(samples):
+        raise ScanError("git check-ignore returned an unexpected number of lines")
+    return ["" if line.startswith("::\t") else line for line in lines]
+
+
+def _ignored_by_repo_gitignore(repo: str, line: str, owned_gitignores: frozenset = frozenset(),
+                               clean_sources: dict = None) -> bool:
+    """Whether the check-ignore line of one sample is a match of a tracked, unmodified (or task-owned) repo .gitignore;
+    clean_sources memoizes the tracked-and-clean check per .gitignore within one ignore_coverage call."""
+    if not line:
         return False
-    line = output.decode("utf-8", "surrogateescape").splitlines()[0]
     decision, separator, _matched_path = line.partition("\t")
     fields = decision.rsplit(":", 2)
     if not separator or len(fields) != 3:
@@ -153,10 +165,15 @@ def _ignored_by_repo_gitignore(repo: str, sample: str, owned_gitignores: frozens
             # A declared task-owned `.gitignore` edit is bound by the fresh
             # W01 candidate and ships with this delivery.
             return True
+        if clean_sources is not None and relative in clean_sources:
+            return clean_sources[relative]
         tracked = ds.git(repo, "ls-files", "--error-unmatch", "--", relative, codes=(0, 1))
         worktree_matches_head = _git_diff_clean(repo, "diff", "HEAD", "--", relative)
         index_matches_head = _git_diff_clean(repo, "diff", "--cached", "HEAD", "--", relative)
-        return bool(tracked) and worktree_matches_head and index_matches_head
+        clean = bool(tracked) and worktree_matches_head and index_matches_head
+        if clean_sources is not None:
+            clean_sources[relative] = clean
+        return clean
     except ValueError:
         return False
 
@@ -179,12 +196,17 @@ def _git_diff_clean(repo: str, *args: str) -> bool:
 
 def ignore_coverage(repo: str, owned_gitignores: frozenset = frozenset()) -> list:
     """Probe representative sensitive paths against repository-local ignore rules."""
+    samples = [sample for positive, exceptions in IGNORE_CASES.values() for sample in (*positive, *exceptions)]
+    lines = dict(zip(samples, _check_ignore_lines(repo, samples)))
+    clean_sources = {}
+
+    def ignored(sample):
+        return _ignored_by_repo_gitignore(repo, lines[sample], owned_gitignores, clean_sources)
+
     rows = []
     for category, (positive, exceptions) in IGNORE_CASES.items():
-        uncovered = [sample for sample in positive
-                     if not _ignored_by_repo_gitignore(repo, sample, owned_gitignores)]
-        incorrectly_ignored = [sample for sample in exceptions
-                               if _ignored_by_repo_gitignore(repo, sample, owned_gitignores)]
+        uncovered = [sample for sample in positive if not ignored(sample)]
+        incorrectly_ignored = [sample for sample in exceptions if ignored(sample)]
         rows.append({"category": category, "covered": not uncovered and not incorrectly_ignored,
                      "uncovered_samples": uncovered, "incorrectly_ignored_examples": incorrectly_ignored})
     return rows

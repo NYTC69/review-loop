@@ -54,6 +54,7 @@ def _worktree_tree(workspace: Path, seed: Optional[Path], scratch: Path) -> str:
     return _git(workspace, 'write-tree', env=env)
 
 
+@candidate_tree.in_filter_scope
 def marks(workspace: Path) -> dict:
     """HEAD, the branch and the index content (a stat refresh by `git status` changes none of them)."""
     return {'head': _git(workspace, 'rev-parse', '--verify', '-q', 'HEAD', check=False),
@@ -94,6 +95,7 @@ def moved(workspace: Path, recorded: dict) -> bool:
     return any(recorded[key] != value for key, value in marks(workspace).items()) or bool(perm_changes(workspace, recorded))
 
 
+@candidate_tree.in_filter_scope
 def state(workspace: Path, keep: Path) -> dict:
     index = _index_path(workspace)
     return {**marks(workspace), 'index_present': index.exists(), 'tree': _worktree_tree(workspace, index, keep / 'scratch-index')}
@@ -172,6 +174,7 @@ def ignored_changes(workspace: Path, recorded: dict) -> list:
     return sorted(changed)
 
 
+@candidate_tree.in_filter_scope
 def capture(workspace: Path, keep: Path) -> dict:
     keep.mkdir(parents=True, exist_ok=True)
     index = _index_path(workspace)

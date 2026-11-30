@@ -2004,6 +2004,7 @@ def git_control_state(workspace: Path, dirs=None) -> tuple[list[Path], dict]:
     try: return _git_control_state(workspace, dirs)
     except Exception as exc: return dirs or [], {'!unreadable': f'{type(exc).__name__}: {exc}'}
 
+@candidate_tree.in_filter_scope
 def _git_control_state(workspace: Path, dirs=None) -> tuple[list[Path], dict]:
     """D1: sha256 of the git control files an author could write: config, hooks/*, info/attributes (missing = a marker)."""
     if dirs is None:
@@ -2027,6 +2028,7 @@ def git_head_state(workspace: Path) -> list:
             for args in (('rev-parse', '--verify', '-q', 'HEAD'), ('symbolic-ref', '-q', 'HEAD'))]
 
 
+@candidate_tree.in_filter_scope
 def git_snapshot(workspace: Path) -> tuple[str, list[list[str]]]:
     """Digest tracked + untracked non-ignored files; symlinks hash their target. rel210-fixA: an executable file (git mode
     100755, the owner execute bit as git reads it) is 'exec:<sha256>', so every stage binding and the read-only check see a mode change."""
@@ -4224,6 +4226,7 @@ class Coordinator:
             additions.append(self._git([*diff, '--no-index', '--binary', '--', '/dev/null', name], ok=(0, 1), raw=raw))
         return tracked + ''.join(additions), untracked
 
+    @candidate_tree.in_filter_scope
     def materialize_review_context(self) -> None:
         """Create program-owned, read-only review views without reviewer Git Bash access."""
         base = self.state.get('base_commit')
