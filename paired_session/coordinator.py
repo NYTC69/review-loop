@@ -442,8 +442,18 @@ class TransientProviderError(ValueError):
 TRANSIENT_RETRY_SECONDS = 60   # V327-RETRY: the backoff before the one re-dispatch (tests patch it to 0)
 TRANSIENT_HOLD_HINT = '; a transient provider error: resume retries the turn'   # V327-RETRY
 TRANSIENT_PROVIDER_RE = re.compile(r'(?i)\bselected model is at capacity\b|\boverloaded_error\b|\b529\b.{0,80}?\boverloaded\b|'
-                                   r'^\s*overloaded\.?\s*$')   # V327-RETRY: Codex capacity; Anthropic overloaded_error / HTTP 529
+                                   r'^\s*overloaded\.?\s*$|'
+                                   r'(?-i:\bUNAVAILABLE \(code 503\))|'
+                                   r'"code"\s*:\s*503\b[^{}]*?"status"\s*:\s*"(?-i:UNAVAILABLE)"|'
+                                   r'"status"\s*:\s*"(?-i:UNAVAILABLE)"[^{}]*?"code"\s*:\s*503\b|'
+                                   r'\bthe model is overloaded\b')
+# V327-RETRY: Codex capacity; Anthropic overloaded_error / HTTP 529. v3.18.2: Gemini/agy HTTP 503 with status UNAVAILABLE in
+# one diagnostic (agy's "UNAVAILABLE (code 503): ..." log line, or "code": 503 and "status": "UNAVAILABLE" in the same JSON
+# object, multi-line included) and the model's "The model is overloaded"; a bare 503 or UNAVAILABLE is not transient.
 CODEX_UNAUTHORIZED_RE = re.compile(r'(?i)\bunauthorized \(401\)')   # V327-RETRY: a stale or missing login in the turn's CODEX_HOME
+# v3.18.2: an explicit auth or permission failure anywhere in the turn's error text wins over an incidental overload diagnostic.
+AUTH_FAILURE_RE = re.compile(r'(?i)\bunauthorized \(401\)|(?-i:\bUNAUTHENTICATED\b|\bPERMISSION_DENIED\b)|\(code 40[13]\)|'
+                             r'"code"\s*:\s*40[13]\b')
 
 
 class WriterGitGuard(RuntimeError):
@@ -1124,10 +1134,14 @@ def classify_transient_failure(returncode: int, stderr: str, stdout: str = '', *
     A 401, a login error or any other CLI failure is not transient; a rate limit keeps its own typed path (checked first)."""
     if returncode <= 0:
         return False
-    texts = ANSI_CSI_RE.sub('', stderr).splitlines()
+    stderr = ANSI_CSI_RE.sub('', stderr)
+    texts = [*stderr.splitlines(), stderr]   # v3.18.2: the whole text too, for a multi-line JSON error body
     if agy_result and agy_result.get('status') == 'ERROR' and not agy_result.get('denied_actions'):
         error = agy_result.get('error')
-        parts = [error.get(key) for key in ('message', 'type', 'code')] if isinstance(error, dict) else [error]
+        # v3.18.2: a dict error is read from its own top-level fields (a numeric code next to its status), not nested details
+        parts = ([*(error.get(key) for key in ('message', 'type', 'code')),
+                  json.dumps({key: value for key, value in error.items() if not isinstance(value, (dict, list))})]
+                 if isinstance(error, dict) else [error])
         texts.extend(part for part in parts if isinstance(part, str))
     for line in stdout.splitlines():
         try:
@@ -1143,6 +1157,8 @@ def classify_transient_failure(returncode: int, stderr: str, stdout: str = '', *
         if isinstance(message, dict):   # Claude's synthetic assistant message that carries the API error text
             parts += [block.get('text') for block in message.get('content') or [] if isinstance(block, dict)]
         texts += [part for part in parts if isinstance(part, str)]
+    if any(AUTH_FAILURE_RE.search(text) for text in texts):   # v3.18.2: an auth failure is never transient
+        return False
     return any(TRANSIENT_PROVIDER_RE.search(text) for text in texts)
 
 
@@ -3250,7 +3266,7 @@ class Coordinator:
         """WI-SWITCH, WI-AGYBIN: the agy path the run dispatches gemini with and the frozen slot that fixes it, if any. A
         lifecycle-on run verifies its frozen slots, so a frozen gemini slot's binary comes first; a lifecycle-off run does not, so
         the path last bound (state gemini_bin) comes first there and the slot fixes nothing. Then the slot (an older state), then
-        the latest gemini switch (a v3.18.0 state)."""
+        the latest gemini switch (a v3.18.0 state), then the frozen gemini_bin binding (a v3.18.0 gemini gate from run start)."""
         slot, binary = self._frozen_gemini_slot()
         if slot and self.state.get('config', {}).get('lifecycle_mode') == 'on':
             return binary, slot
@@ -3259,7 +3275,10 @@ class Coordinator:
         if slot:
             return binary, None
         rows = [row for row in self.state.get('role_resume_changes', []) if isinstance(row.get('gemini_bin'), str)]
-        return (rows[-1]['gemini_bin'] if rows else None), None
+        if rows:
+            return rows[-1]['gemini_bin'], None
+        frozen = (self.state.get('operator_programs') or {}).get('gemini_bin')   # v3.18.2: a v3.18.0 state bound only here
+        return (frozen['path'] if isinstance(frozen, dict) and isinstance(frozen.get('path'), str) else None), None
 
     def _restore_gemini_bin(self) -> None:
         """A command without --gemini-bin dispatches gemini with the saved path, so a later resume matches the frozen slot.
@@ -3666,7 +3685,8 @@ class Coordinator:
     def _program_state(self, hold=False):
         current, issue = self._program_snapshot()
         frozen = self.state.get('operator_programs')
-        if frozen and 'gemini_bin' in frozen and 'gemini_bin' not in current:   # WI-AGYBIN: no role runs gemini any more
+        if (frozen and 'gemini_bin' in frozen and 'gemini_bin' not in current   # WI-AGYBIN: no role runs gemini any more
+                and (issue is None or 'gemini_bin' not in required_programs(self.args))):   # v3.18.2: not a failed snapshot
             frozen = self.state['operator_programs'] = {key: value for key, value in frozen.items() if key != 'gemini_bin'}
             self.save()
         if issue is None and 'gemini_bin' in current and self.state.get('gemini_bin') != self.args.gemini_bin:
@@ -8892,7 +8912,7 @@ class Coordinator:
         source, phase, origin round and ledger id (the open non-blocking ledger rows at DONE)."""
         entries = self.state.setdefault('backlog', [])
         known = {(row['source'], row['file'], row['summary']): row for row in entries}
-        added = []
+        added, promoted = [], False
         for row in rows:
             entry = {'source': row.get('source') or source, 'phase': row.get('phase') or phase,
                      'sequence': row.get('origin_round', sequence), 'severity': str(row.get('severity', '')).upper(),
@@ -8904,13 +8924,17 @@ class Coordinator:
                 known[(entry['source'], entry['file'], entry['summary'])] = entry
                 entries.append(entry)
                 added.append(entry)
-            elif entry.get('id') and entry['id'] not in (kept.get('id'), *kept.get('ids', ())):
-                kept.setdefault('ids', []).append(entry['id'])   # WI-POSTFIX F022: accept writes it while any id is open
-        if not added or not publish:
+            else:
+                if entry.get('id') and entry['id'] not in (kept.get('id'), *kept.get('ids', ())):
+                    kept.setdefault('ids', []).append(entry['id'])   # WI-POSTFIX F022: accept writes it while any id is open
+                if entry.get('priority') == 'P1' and kept.get('priority') != 'P1':
+                    kept['priority'], promoted = 'P1', True   # v3.18.2: an owner-decision duplicate lands under ## P1 at accept
+        if not (added or promoted) or not publish:
             return
         self._write_run_backlog()
-        print(f"NOTE: {len(added)} {source} {note} went to the run backlog "
-              f"({self.run_dir / 'backlog.md'}): " + ', '.join(row.get('id') or row['file'] for row in added[:10]))
+        if added:
+            print(f"NOTE: {len(added)} {source} {note} went to the run backlog "
+                  f"({self.run_dir / 'backlog.md'}): " + ', '.join(row.get('id') or row['file'] for row in added[:10]))
 
     def _write_run_backlog(self) -> None:
         entries = self.state['backlog']

@@ -262,6 +262,33 @@ class VendorSwitchTests(unittest.TestCase):
                 gates = [row for row in self.state()['turns'] if row['role'] == 'gate' and not row.get('error')]
                 self.assertTrue(gates and all(row['vendor'] == 'gemini' for row in gates), gates)
 
+    def test_a_v3180_state_keeps_the_agy_path_bound_at_run_start(self):   # v3.18.2: only operator_programs holds the path
+        self.drop_agy_from_path()
+        agy = self.agy_copy('custom-agy')
+        held = self.quota_hold(EXEC_AUTHOR, *GEMINI_GATE, '--gemini-bin', str(agy))
+        bound = held['operator_programs']['gemini_bin']['path']
+        self.assertEqual(rc.Path(bound).resolve(), agy.resolve())
+        old = {key: value for key, value in held.items() if key not in ('gemini_bin', 'role_resume_changes')}   # as v3.18.0 saved it
+        (self.h.run_dir / 'state.json').write_text(json.dumps(old))
+        code, output = self.main('resume', env=self.docs)   # no --gemini-bin and no agy on PATH
+        self.assertEqual(code, 0, output)
+        self.assertIn(DONE, output)
+        self.assertIn(f'NOTE: using the saved --gemini-bin {bound} (pass --gemini-bin to change it)', output)
+        self.assertNotIn('changed: gemini_bin', output)
+        gates = [row for row in self.state()['turns'] if row['role'] == 'gate' and not row.get('error')]
+        self.assertTrue(gates and all(row['vendor'] == 'gemini' for row in gates), gates)
+
+    def test_a_failed_program_snapshot_keeps_the_agy_binding_while_a_role_runs_gemini(self):   # v3.18.2
+        co = self.held_run(*GEMINI_GATE, '--gemini-bin', self.fake_agy())
+        self.assertIsNone(co._program_state()[1])
+        frozen = co.state['operator_programs']['gemini_bin']
+        self.write_profile({'codex_bin': 'codex'})   # the snapshot now fails (the workspace profile selects a program)
+        current, issue = co._program_state()
+        self.assertEqual(current, {})
+        self.assertIsNotNone(issue)
+        self.assertEqual(co.state['operator_programs']['gemini_bin'], frozen)
+        self.assertEqual(self.state()['operator_programs']['gemini_bin'], frozen)
+
     def test_an_explicit_gemini_bin_on_resume_wins_and_is_kept(self):
         self.drop_agy_from_path()
         other = self.agy_copy('other-agy')

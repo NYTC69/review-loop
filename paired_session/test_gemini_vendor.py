@@ -492,6 +492,38 @@ class GeminiAdapterTests(unittest.TestCase):
                          [('reviewer', 'PLAN', 'transient', False)] * 2)
         self.assertEqual(state['invocations_used'], len(state['turns']) - 2)
 
+    def test_agy_503_unavailable_retries_once(self):   # v3.18.2: the captured agy 503 shape, structured and as the log line
+        body = {'code': 503, 'message': 'The service is currently unavailable.', 'status': 'UNAVAILABLE'}
+        for name, error in (('json', {'FAKE_GEMINI_ERROR_JSON': json.dumps(body)}),
+                            ('line', {'FAKE_GEMINI_ERROR': 'UNAVAILABLE (code 503): The service is currently unavailable.'})):
+            with self.subTest(error=name):
+                self.h.run_dir = self.h.root / f'agy-503-{name}'
+                self.log.unlink(missing_ok=True)
+                result, state = self.run_agy_review({
+                    'FAKE_GEMINI_FAIL': 'error', 'FAKE_GEMINI_ERROR_STDOUT_ONLY': '1', **error,
+                    'FAKE_GEMINI_FAIL_ONCE': str(self.h.root / f'agy-503-{name}-failed'),
+                }, '--lifecycle-mode', 'off')
+                self.assertEqual((result.returncode, state['status']), (0, 'DONE'), result.stdout)
+                self.assertIn('retrying the reviewer turn once', result.stdout)
+                failed, retry = [t for t in state['turns'] if (t['role'], t['phase']) == ('reviewer', 'PLAN')]
+                self.assertEqual((failed['error_kind'], failed['invocation_budget_counted']), ('transient', False))
+                self.assertEqual((retry['answer']['status'], retry['invocation_budget_counted']), ('APPROVE', True))
+
+    def test_agy_401_with_a_nested_503_holds_without_retry(self):   # v3.18.2 review: the auth failure wins over its details
+        prior = {'code': 503, 'message': 'The service is currently unavailable.', 'status': 'UNAVAILABLE'}
+        body = {'code': 401, 'message': 'Request had invalid authentication credentials.', 'status': 'UNAUTHENTICATED',
+                'details': [prior]}
+        self.h.run_dir = self.h.root / 'agy-401-nested-503'
+        self.log.unlink(missing_ok=True)
+        result, state = self.run_agy_review({'FAKE_GEMINI_FAIL': 'error', 'FAKE_GEMINI_ERROR_STDOUT_ONLY': '1',
+                                             'FAKE_GEMINI_ERROR_JSON': json.dumps(body)}, '--lifecycle-mode', 'off')
+        self.assertEqual((result.returncode, state['status']), (2, 'HOLD'), result.stdout)
+        self.assertNotIn('retrying the reviewer turn once', result.stdout)
+        self.assertEqual(len(self.calls()), 1)
+        failed = state['turns'][-1]
+        self.assertTrue(failed['invocation_budget_counted'])
+        self.assertNotIn('error_kind', failed)
+
     def test_agy_non_transient_errors_hold_without_retry(self):
         cases = (('1', 'no diagnostic code', 'CLI exit 1: no diagnostic code'),
                  ('0', 'Selected model is at capacity', 'agy turn status ERROR: Selected model is at capacity'))

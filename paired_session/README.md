@@ -50,7 +50,8 @@ is an explicit rejection. Relative reset hints such as `Resets in 164h` determin
 the wait. If that wait exceeds the remaining budget, the run immediately enters
 a `rate_limited` HOLD with the budget reason.
 A turn that fails with a recognized transient provider error ("Selected model is
-at capacity", Anthropic's overloaded error) before any tool call or workspace
+at capacity", Anthropic's overloaded error, Gemini's 503 `UNAVAILABLE` or "The
+model is overloaded") before any tool call or workspace
 change is retried once after 60 seconds without consuming the invocation budget.
 For a positive agy exit, the terminal JSON `ERROR` can supply that diagnostic.
 Explicit quota rejections take precedence. A second qualifying transient failure

@@ -5,7 +5,10 @@ import contextlib
 import io
 import json
 import os
+import tempfile
+import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from paired_session import test_wi_docsfix as docsfix
@@ -77,6 +80,32 @@ class PostGateClassTests(unittest.TestCase):
                 ('# B\n\n## P20\n\n- x\n', 'P2', '# B\n\n## P20\n\n- x\n\n## P2\n\n- row\n')):
             with self.subTest(text=text, priority=priority):
                 self.assertEqual(rc.backlog_insert(text, priority, ['- row\n']), expected)
+
+
+    def test_a_merged_p1_duplicate_promotes_the_kept_row_to_p1(self):   # v3.18.2 (BACKLOG v3.17.1 note)
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            written = []
+            co = types.SimpleNamespace(
+                state={'backlog': []}, run_dir=root / 'run', workspace=root,
+                _post_gate_class=lambda row: 'decide' if row.get('severity') == 'CRITICAL' else None,
+                _write_run_backlog=lambda: written.append([dict(row) for row in co.state['backlog']]),
+                _backlog_open_nonblocking=lambda: None, _git_names=lambda args: set(), _git=lambda args, ok=None: '')
+            row = {'file': 'a.py', 'summary': 'wrong total', 'failure_scenario': 'x'}
+            with contextlib.redirect_stdout(io.StringIO()):
+                rc.Coordinator.add_run_backlog(co, 'ledger', 'DONE', 1, [{**row, 'id': 'F001', 'severity': 'MAJOR'}])
+                self.assertNotIn('priority', co.state['backlog'][0])
+                rc.Coordinator.add_run_backlog(co, 'ledger', 'DONE', 2, [{**row, 'id': 'F002', 'severity': 'CRITICAL'}])
+            [kept] = co.state['backlog']
+            self.assertEqual((kept['id'], kept['ids'], kept['priority']), ('F001', ['F002'], 'P1'))
+            self.assertEqual(written[-1][0]['priority'], 'P1')   # the run backlog is rewritten with the promoted row
+            text = rc.Coordinator._repo_backlog_plan(co)['text']
+            self.assertIn('## P1\n\n- [P1 needs owner decision] wrong total (review-loop run run, a.py)', text)
+            self.assertEqual(text.count('wrong total'), 1)
+            self.assertLess(text.index('wrong total'), text.index('## P2'))
+            with contextlib.redirect_stdout(io.StringIO()):   # a later non-P1 duplicate never lowers it
+                rc.Coordinator.add_run_backlog(co, 'ledger', 'DONE', 3, [{**row, 'id': 'F003', 'severity': 'MINOR'}])
+            self.assertEqual(co.state['backlog'][0]['priority'], 'P1')
 
 
 class PostGateRunTests(unittest.TestCase):

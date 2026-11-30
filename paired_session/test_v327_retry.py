@@ -144,6 +144,60 @@ class TransientClassifierTests(unittest.TestCase):
         self.assertFalse(rc.classify_transient_failure(0, CAPACITY, ''))
         self.assertFalse(rc.classify_transient_failure(-9, CAPACITY, ''))
 
+    def test_gemini_503_unavailable_and_model_overloaded_are_transient(self):
+        """v3.18.2: the agy capture (~/.gemini/antigravity-cli/log/cli-20261126_164852.log:336-344, a 503 on a telemetry call)
+        gives the JSON body and the log line; "The model is overloaded" is Gemini's documented model message (not captured)."""
+        body = {'code': 503, 'message': 'The service is currently unavailable.', 'status': 'UNAVAILABLE'}
+        captured_json = ('Failed to make code assist backend request (https://example.invalid/v1internal:x): '
+                         + json.dumps({'error': body}, indent=2) + '\n')
+        log_line = 'E1126 16:50:32.692580    1903 errorreport.go:282] UNAVAILABLE (code 503): The service is currently unavailable.\n'
+        overloaded = 'The model is overloaded. Please try again later.'
+        for stderr, agy in ((captured_json, None), (log_line, None), ('error: ' + overloaded + '\n', None),
+                            ('', {'status': 'ERROR', 'error': body}),
+                            ('', {'status': 'ERROR', 'error': log_line.split('] ', 1)[1].strip()}),
+                            ('', {'status': 'ERROR', 'error': json.dumps({'error': body}, indent=2)}),
+                            ('', {'status': 'ERROR', 'error': {**body, 'message': overloaded}}),
+                            ('', {'status': 'ERROR', 'error': {'status': 'UNAVAILABLE', 'code': 503}})):
+            with self.subTest(stderr=stderr, agy=agy):
+                self.assertTrue(rc.classify_transient_failure(1, stderr, '', agy_result=agy))
+        far = '503' + ' ' * 200 + 'UNAVAILABLE'
+        for stderr, agy in (('HTTP 503\n', None), ('upstream returned 503\n', None), ('status: UNAVAILABLE\n', None),
+                            ('UNAVAILABLE: the tool server is down\n', None), (far + '\n', None), ('code 5030 UNAVAILABLE\n', None),
+                            ('', {'status': 'ERROR', 'error': {'code': 503, 'message': 'backend error'}}),
+                            ('', {'status': 'ERROR', 'error': {'status': 'UNAVAILABLE', 'message': 'no route'}}),
+                            ('', {'status': 'ERROR', 'error': 'the model is busy'}),
+                            ('', {'status': 'ERROR', 'error': body, 'denied_actions': ['write_file']})):
+            with self.subTest(stderr=stderr, agy=agy):
+                self.assertFalse(rc.classify_transient_failure(1, stderr, '', agy_result=agy))
+        self.assertFalse(rc.classify_transient_failure(0, log_line, ''))   # exit 0 is never transient (unchanged)
+
+    def test_an_incidental_503_does_not_make_an_auth_failure_or_an_unrelated_line_transient(self):
+        """v3.18.2 review: the 503 and UNAVAILABLE must belong to one diagnostic, and an explicit auth failure wins over a
+        prior 503 nested in its details."""
+        prior = {'code': 503, 'message': 'The service is currently unavailable.', 'status': 'UNAVAILABLE'}
+        auth = {'code': 401, 'message': 'Request had invalid authentication credentials.', 'status': 'UNAUTHENTICATED',
+                'details': [prior]}
+        denied = {'code': 403, 'message': 'The caller does not have permission.', 'status': 'PERMISSION_DENIED',
+                  'details': [{'reason': 'retried after', 'error': prior}]}
+        for error in (auth, denied):
+            with self.subTest(error=error['status']):
+                stderr = 'Failed to make code assist backend request: ' + json.dumps({'error': error}, indent=2) + '\n'
+                self.assertFalse(rc.classify_transient_failure(1, stderr, ''))
+                self.assertFalse(rc.classify_transient_failure(1, '', '', agy_result={'status': 'ERROR', 'error': error}))
+                self.assertFalse(rc.classify_transient_failure(1, '', '', agy_result={'status': 'ERROR',
+                                                                                      'error': json.dumps({'error': error})}))
+        log_lines = ('E1126 16:50:32.1 errorreport.go:282] UNAVAILABLE (code 503): The service is currently unavailable.\n'
+                     'E1126 16:50:33.4 errorreport.go:282] UNAUTHENTICATED (code 401): invalid authentication credentials.\n')
+        self.assertFalse(rc.classify_transient_failure(1, log_lines, ''))
+        for stderr in ('  File "server.py", line 503, in handle\nUNAVAILABLE: the tool server is down\n',
+                       'step 503 done\nstatus UNAVAILABLE\n',
+                       json.dumps({'error': {'code': 503, 'message': 'x', 'details': [{'status': 'UNAVAILABLE'}]}}) + '\n'):
+            with self.subTest(stderr=stderr):
+                self.assertFalse(rc.classify_transient_failure(1, stderr, ''))
+        # a top-level 503 UNAVAILABLE stays transient even when its details carry an unrelated nested object
+        self.assertTrue(rc.classify_transient_failure(1, '', '', agy_result={'status': 'ERROR', 'error': {
+            **prior, 'details': [{'@type': 'type.googleapis.com/google.rpc.ErrorInfo', 'reason': 'MODEL_CAPACITY'}]}}))
+
     def test_work_is_read_from_the_whole_stream_and_a_broken_line_counts(self):
         failed = json.dumps({'type': 'turn.failed', 'error': {'message': CAPACITY}}) + '\n'
         message = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'thinking'}}) + '\n'
