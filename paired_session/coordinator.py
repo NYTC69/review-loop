@@ -3802,8 +3802,17 @@ class Coordinator:
         if not self._claude_sandbox_settings('author')['sandbox']['enabled']:
             return False
         claude_home = (self.global_config_home / '.claude').resolve()
-        return not any(root == claude_home or root in claude_home.parents or claude_home in root.parents
-                       for root in (Path(value).expanduser().resolve() for value in self._extra_writable_roots()))
+
+        def same(a: Path, b: Path) -> bool:   # Sol R1: a case-insensitive volume can spell one directory two ways
+            try:
+                return os.path.samefile(a, b)
+            except OSError:
+                return str(a).casefold() == str(b).casefold()
+
+        def overlaps(root: Path) -> bool:   # the root is ~/.claude, an ancestor of it, or inside it
+            return any(same(root, path) for path in (claude_home, *claude_home.parents)) or any(
+                same(path, claude_home) for path in root.parents)
+        return not any(overlaps(Path(value).expanduser().resolve()) for value in self._extra_writable_roots())
 
     def _author_sandbox_config_args(self) -> list[str]:
         return codex_sandbox_config_args(self._author_sandbox_overrides())
