@@ -10778,9 +10778,15 @@ class Coordinator:
         if self._automatic_initial_exec() and EXEC_HARD_ROUND_CAP - 2 < self.state['exec_rounds'] <= EXEC_HARD_ROUND_CAP:
             self._automatic_allowance('EXEC gate', 1)
 
+    def _exec_split_test_failed(self, tree: str, *answers: dict) -> bool:
+        """A role's latest sandbox run of the configured test failed, and no current passing operator record for this
+        exact tree settles it (WI-V3183, token-meter 3b44c551)."""
+        return (any(self._latest_completed_test_failure(answer.get('observed_commands', [])) for answer in answers)
+                and not self._operator_test_record(tree))
+
     def _exec_split_lacks_shadow_proof(self, shadow: Optional[dict], tree: str) -> bool:
         answer = shadow['answer'] if shadow else {}
-        return bool(self._latest_completed_test_failure(answer.get('observed_commands', []))
+        return bool(self._exec_split_test_failed(tree, answer)
                     or (self.args.shadow == 'on' and (not answer.get('self_run_evidence')
                         or answer.get('reviewed_snapshot') != tree)))
 
@@ -11141,7 +11147,7 @@ class Coordinator:
                         self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
                         return self.hold('stale EXEC review at automatic split')
                     split_shadow = self._recorded_shadow_result(phase, confirm_after) if confirming else shadow
-                    if (not tested or self._latest_completed_test_failure(answer.get('observed_commands', []))
+                    if (not tested or self._exec_split_test_failed(tree, answer)
                             or self._exec_split_lacks_shadow_proof(split_shadow, tree)):
                         self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
                         return self.hold(TEST_EVIDENCE_HOLD)
@@ -11665,8 +11671,7 @@ class Coordinator:
                 return self.hold('stale EXEC review at automatic split')
             shadow = self._recorded_shadow_result('EXEC', reviewed) if self.args.shadow == 'on' else None
             if (not review_answer.get('self_run_evidence') or not self._test_proof(tree)
-                    or self._latest_completed_test_failure(review_answer.get('observed_commands', []))
-                    or self._latest_completed_test_failure(answer.get('observed_commands', []))
+                    or self._exec_split_test_failed(tree, review_answer, answer)
                     or self._exec_split_lacks_shadow_proof(shadow, tree)):
                 self.state.update(next='reviewer', pending_exec_split=None)
                 return self.hold(TEST_EVIDENCE_HOLD)

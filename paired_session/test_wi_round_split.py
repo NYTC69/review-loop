@@ -329,6 +329,72 @@ class RoundSplitTests(unittest.TestCase):
                 self.assertTrue(any(row['status'] == 'open' and rc.blocks_by_severity(row) for row in state['finding_ledger']))
                 self.clean()
 
+    def drive_with_round_five_record(self, flags, role, role_env=None, record='current'):
+        """Run FAKE_EXEC_MIXED_REVISE to the cap. In round 5 `role` runs with `role_env`, or (no env) its own sandbox rerun
+        of the configured test fails after the reused passing result (token-meter 3b44c551: a shared served test cluster);
+        then the operator attaches a passing record for this tree ('current') or another tree ('other')."""
+        co = rc.Coordinator(rc.parser().parse_args(self.command(*flags)[2:]))
+        invoke = co.invoke
+
+        def round_five(name, phase, *args, **kwargs):
+            if (name, phase) != (role, 'EXEC') or co.state['exec_rounds'] != 5:
+                return invoke(name, phase, *args, **kwargs)
+            with mock.patch.dict(os.environ, role_env or {}):
+                result = invoke(name, phase, *args, **kwargs)
+            if role_env is None:
+                failed = {'command': co.args.test_command, 'exit_code': 1, 'error': True,
+                          'output': 'FAILED: port already in use', 'source': 'Bash tool_use/tool_result'}
+                turn = next(t for t in co.state['turns'] if t['sequence'] == result['sequence'])
+                for answer in {id(a): a for a in (result['answer'], turn['answer'])}.values():
+                    answer['observed_commands'].append(failed)
+                co.save()
+            if not co.state.get('operator_verifications'):
+                log = self.root / f'{self.run_dir.name}-host.log'
+                log.write_text('Ran 12 tests\nOK\n')
+                rc.opv.attach(co, rc.argparse.Namespace(
+                    command=co.args.test_command, exit_code=0, cwd=None, log=str(log), note='ran on the host',
+                    log_sha256=rc.hashlib.sha256(log.read_bytes()).hexdigest()),
+                    rc.git_snapshot(self.workspace)[0] if record == 'current' else '0' * 64, rc.atomic_json)
+            return result
+
+        with mock.patch.dict(os.environ, {'FAKE_EXEC_MIXED_REVISE': '1'}), \
+                mock.patch.object(co, 'invoke', side_effect=round_five):
+            outcome = co.drive()
+        return outcome, self.state()
+
+    def assert_split(self, outcome, state, role):
+        self.assertEqual(outcome, 'DONE', state.get('hold_reason'))
+        self.assertEqual(state['round_splits']['EXEC']['trigger'], 'round cap')
+        turn = [t for t in state['turns'] if t['role'] == role and t['phase'] == 'EXEC'][-1]
+        self.assertTrue(rc.completed_test_failure(turn['answer']['observed_commands'], state['config']['test_command']))
+        [row] = state['operator_verifications']
+        self.assertEqual((row['status'], row['tree_sha256']), ('current', rc.git_snapshot(self.workspace)[0]))
+
+    def test_exec_split_at_the_cap_accepts_a_current_operator_record_over_a_sandbox_failure(self):
+        # WI-V3183 (token-meter 3b44c551): a current passing attach-verification record for the tree settles a sandbox-only
+        # failure of the configured test in the shadow's (reviewer-driven split) or the gate's (gate-driven split) run
+        for name, flags, role in (('shadow', ('--lifecycle-mode', 'off', '--adversarial-gate', 'off'), 'shadow'),
+                                  ('gate', gate.OFF, 'gate')):
+            with self.subTest(split=name):
+                self.run_dir = self.root / f'record-{name}'
+                outcome, state = self.drive_with_round_five_record(flags, role)
+                self.assert_split(outcome, state, role)
+                if role == 'gate':
+                    self.assertEqual(state['round_splits']['EXEC']['gate_sequence'], gate.gates(state)[0]['sequence'])
+                self.clean()
+
+    def test_exec_split_without_a_current_record_or_shadow_proof_still_holds(self):
+        # WI-V3183 AC3/AC4: a record for another tree settles nothing; a record never replaces the shadow's own evidence
+        for name, role_env, record in (('other-tree', None, 'other'),
+                                       ('no-shadow-evidence', {'FAKE_EXEC_NO_EVIDENCE': '1'}, 'current')):
+            with self.subTest(name=name):
+                self.run_dir = self.root / name
+                outcome, state = self.drive_with_round_five_record(
+                    ('--lifecycle-mode', 'off', '--adversarial-gate', 'off'), 'shadow', role_env, record)
+                self.assertEqual((outcome, state['hold_reason'], state['exec_rounds']), ('HOLD', rc.TEST_EVIDENCE_HOLD, 5))
+                self.assertNotIn('round_splits', state)
+                self.clean()
+
     def test_exec_split_holds_when_the_tree_changes_after_the_review(self):
         co = rc.Coordinator(rc.parser().parse_args(self.command(*gate.OFF)[2:]))
         capture = co.capture_review_baseline
