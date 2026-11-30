@@ -71,6 +71,17 @@ class ScopeChangeNoteRefusalTests(unittest.TestCase):
         self.assertIn('Start:', result.stdout)
         self.assertEqual((self.state()['status'], self.state()['abort_kind']), ('ABORTED', 'scope-change'))
 
+    def test_note_flag_on_another_action_is_refused_with_the_note_pointer(self):
+        # V3184 (gg-pipeline ft-replay WI-434): `resume --note '<text>'` was accepted and the note silently dropped
+        before = (self.h.run_dir / 'state.json').read_bytes()
+        for action in ('resume', 'status'):
+            with self.subTest(action=action):
+                result = self.main(action, '--note', 'Use the smaller fix.')
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(result.stdout.strip().splitlines()[-1], 'REFUSED: ' + rc.NOTE_ARG_REFUSAL)
+                self.assertIn('note --text', rc.NOTE_ARG_REFUSAL)
+                self.assertEqual((self.h.run_dir / 'state.json').read_bytes(), before)   # no state change
+
     def test_help_names_note_and_reject_with_scope_change(self):
         text = ' '.join(rc.parser().format_help().split())
         self.assertIn('operator note text for note or reject, including --scope-change', text)

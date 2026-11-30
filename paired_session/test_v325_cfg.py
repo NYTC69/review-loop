@@ -3,12 +3,15 @@ because the owner's interactive Claude Code session added an "env" entry to ~/.c
 the gate from scratch. Efficient mode now keeps a read-only Claude turn (reviewer, shadow, gate) whose only finding is that
 change, records it and prints a NOTE; author turns and any other finding still hold, with a hint that the change
 may come from another process. v3.8.2 (gg-pipeline WI-404, an 884 s Claude reviewer turn): a change to the Claude plugin
-registry, alone or with the settings change, is kept the same way for a read-only turn."""
+registry, alone or with the settings change, is kept the same way for a read-only turn. v3.18.4 (gg-pipeline ft-replay
+WI-434, a 12542 s Claude author turn): a Claude author turn is kept the same way while its Bash sandbox is on (not native
+Windows) and no extra_writable_roots entry reaches ~/.claude; otherwise it still holds."""
 import hashlib
 import json
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 
 from paired_session import test_real_coordinator as trc
 
@@ -59,12 +62,55 @@ class ConcurrentSettingsChangeTests(unittest.TestCase):
         self.assertEqual((changes['status'], changes['findings']), ('PASS', []))
         self.assertEqual(changes['concurrent_settings_change'], {'before': sha(self.old_settings), 'after': sha(NEW_SETTINGS)})
 
-    def test_an_author_turn_still_holds_with_the_hint(self):
+    def test_a_sandboxed_claude_author_turn_is_kept_and_records_the_change(self):
+        # V3184 (gg-pipeline ft-replay WI-434): a 12542 s Claude author turn held on a settings.json change made by another
+        # process; the author's edit rules deny ~/.claude and its Bash sandbox writes only the workspace, so it is kept
         result, state = self.launch(AUTHOR, '--adversarial-gate', 'off')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(state['status'], 'DONE')
+        self.assertIn('NOTE: ~/.claude/settings.json changed during the author turn; ' + rc.AUTHOR_CANNOT_WRITE + ', so the '
+                      'turn is kept and the next turn starts from the new settings', result.stdout)
+        [author] = self.turns(state, 'author')   # one author turn: kept, not re-run
+        self.assertNotIn('error', author)
+        changes = author['global_config_changes']
+        self.assertEqual((changes['status'], changes['findings']), ('PASS', []))
+        self.assertEqual(changes['concurrent_settings_change'], {'before': sha(self.old_settings), 'after': sha(NEW_SETTINGS)})
+
+    def test_an_author_turn_holds_when_the_claude_home_is_an_extra_writable_root(self):
+        profile = self.h.root / 'profile.json'
+        profile.write_text(json.dumps({'extra_writable_roots': [str(self.h.test_home / '.claude')]}))
+        result, state = self.launch(AUTHOR, '--adversarial-gate', 'off', '--config', str(profile))
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(state['hold_reason'], HOLD + rc.GLOBAL_CONFIG_HINT)
         self.assertIn('may come from another process on this machine', state['hold_reason'])
         self.assertNotIn('concurrent_settings_change', self.turns(state, 'author')[0]['global_config_changes'])
+
+    def test_an_author_turn_holds_on_native_windows_without_the_bash_sandbox(self):
+        co = self.h.coordinator('--author-vendor', 'claude')
+        original = co._claude_sandbox_settings
+
+        def windows_settings(role):   # WI-WIN D1: the settings native Windows builds (Bash sandbox off)
+            with patch.object(rc.winplat, 'IS_WINDOWS', True):
+                return original(role)
+        source = self.h.root / 'settings-windows.json'
+        source.write_text(NEW_SETTINGS)
+        with patch.object(co, '_claude_sandbox_settings', side_effect=windows_settings), \
+                patch.dict(os.environ, {'FAKE_CLAUDE_SETTINGS_WRITE': str(source), 'FAKE_CLAUDE_SETTINGS_MATCH': AUTHOR}), \
+                self.assertRaisesRegex(RuntimeError, HOLD):
+            co._invoke_once('author', 'EXEC', 'Role: persistent claude implementer. Phase: EXEC.', {})
+        self.assertNotIn('concurrent_settings_change', co.state['turns'][-1]['global_config_changes'])
+
+    def test_the_author_keep_needs_the_sandbox_and_a_claude_home_outside_the_extra_roots(self):
+        co = self.h.coordinator('--author-vendor', 'claude')
+        self.assertTrue(co._claude_author_cannot_write_claude_home())
+        claude_home = self.h.test_home / '.claude'
+        for root in (claude_home, claude_home / 'plugins', self.h.test_home):   # the home itself, inside it, an ancestor
+            with self.subTest(root=root), patch.object(co, '_extra_writable_roots', return_value=[str(root)]):
+                self.assertFalse(co._claude_author_cannot_write_claude_home())
+        with patch.object(co, '_extra_writable_roots', return_value=[str(self.h.root / 'elsewhere')]):
+            self.assertTrue(co._claude_author_cannot_write_claude_home())
+        with patch.object(rc.winplat, 'IS_WINDOWS', True):
+            self.assertFalse(co._claude_author_cannot_write_claude_home())
 
     def registry_queue(self, match):   # another process rewrites the plugin registry (not a normal plugin update) in that turn
         queue = self.h.root / 'plugins-queue.json'
@@ -101,13 +147,17 @@ class ConcurrentSettingsChangeTests(unittest.TestCase):
         self.assertIn('concurrent_plugins_change', changes)
         self.assertNotIn('concurrent_settings_change', changes)
 
-    def test_an_author_turn_with_settings_and_registry_changes_still_holds(self):
+    def test_a_sandboxed_claude_author_turn_with_settings_and_registry_changes_is_kept(self):   # V3184
         result, state = self.launch(AUTHOR, '--adversarial-gate', 'off', env=self.registry_queue(AUTHOR))
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertEqual(state['hold_reason'], HOLD + ', claude_plugins' + rc.GLOBAL_CONFIG_HINT)
-        changes = self.turns(state, 'author')[0]['global_config_changes']
-        self.assertNotIn('concurrent_settings_change', changes)
-        self.assertNotIn('concurrent_plugins_change', changes)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(state['status'], 'DONE')
+        self.assertIn('NOTE: the Claude plugin registry changed during the author turn; ' + rc.AUTHOR_CANNOT_WRITE + ', '
+                      'so the turn is kept and the next turn starts from the new registry', result.stdout)
+        [author] = self.turns(state, 'author')
+        changes = author['global_config_changes']
+        self.assertEqual((changes['status'], changes['findings']), ('PASS', []))
+        self.assertEqual(changes['concurrent_settings_change'], {'before': sha(self.old_settings), 'after': sha(NEW_SETTINGS)})
+        self.assertNotEqual(changes['concurrent_plugins_change']['before'], changes['concurrent_plugins_change']['after'])
 
     def test_the_next_turn_takes_a_fresh_baseline(self):
         result, state = self.launch(REVIEWER, '--adversarial-gate', 'off', '--exercise-revisions')

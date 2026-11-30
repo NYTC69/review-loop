@@ -141,7 +141,9 @@ class Field21Tests(unittest.TestCase):
         self.assertEqual([turn['global_config_changes']['plugin_update'][0]['version'] for turn in authors[:2]],
                          [['2.10.0', '2.10.1'], ['2.10.1', '2.10.2']])
 
-    def test_an_abnormal_change_stays_a_hard_finding_in_efficient_mode(self):
+    def test_an_abnormal_change_is_no_plugin_update_and_keeps_a_sandboxed_author_as_a_concurrent_change(self):
+        # V3184: a sandboxed Claude author cannot write the registry, so an abnormal change is another process's (V325-CFG
+        # record); it is never taken for a normal update (no plugin_update, no next_turn_registry)
         extra = self.updated(); extra['plugins'][KEY][0]['scope'] = 'project'
         added = self.updated(); added['plugins'][KEY].append(self.entry('2.10.1', '5b9b8bb', 't1'))
         for label, doc in (('elsewhere', self.updated(installPath=str(self.h.root))), ('extra', extra), ('added', added)):
@@ -149,10 +151,14 @@ class Field21Tests(unittest.TestCase):
                 self.h.run_dir = self.h.root / ('abnormal-' + label)
                 (self.plugins / 'installed_plugins.json').write_text(json.dumps(self.base, indent=2))
                 result, state, authors = self.launch(doc)
-                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-                self.assertEqual(state['hold_reason'], 'claude turn changed global config: claude_plugins' + rc.GLOBAL_CONFIG_HINT)   # no plugin-update hint, no re-run
-                self.assertEqual(len(authors), 1)
-                self.assertNotIn('plugin_update', authors[0]['global_config_changes'])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('NOTE: the Claude plugin registry changed during the author turn', result.stdout)
+                self.assertEqual(len(authors), 1)   # no re-run
+                changes = authors[0]['global_config_changes']
+                self.assertEqual((changes['status'], changes['findings']), ('PASS', []))
+                self.assertIn('concurrent_plugins_change', changes)
+                self.assertNotIn('plugin_update', changes)
+                self.assertNotIn('next_turn_registry', changes)
 
 
 if __name__ == '__main__':

@@ -935,6 +935,9 @@ def trust_entry_only_since_hash(path: Path, before_sha256: str, workspace: Path,
 PLUGIN_UPDATE_HINT = ' (likely a plugin auto-update outside the run; `resume` re-runs the turn on a fresh baseline)'
 GLOBAL_CONFIG_HINT = (' (the change may come from another process on this machine, such as an interactive session or another run, '
                       'rather than this turn; `resume` re-runs the turn)')   # V325-CFG
+AUTHOR_CANNOT_WRITE = "the author's edit rules deny ~/.claude and its Bash sandbox cannot write there"   # V3184
+NOTE_ARG_REFUSAL = ('--note is for attach-verification; to pass operator context, run note --text "<context>" '
+                    '(or --file <path>) first, then resume')   # V3184: resume --note was accepted and silently ignored
 
 
 STATE_VERSION = 2   # V3-B6 (ADR-17 V2): a run saved by review-loop 2.13.x or earlier (version 1) is refused, never migrated
@@ -3792,6 +3795,15 @@ class Coordinator:
     def _extra_writable_roots(self) -> list[str]:
         """The run's extra_writable_roots (validated and fixed at run start; empty by default)."""
         return list(getattr(getattr(self, 'args', None), 'extra_writable_roots', None) or [])
+
+    def _claude_author_cannot_write_claude_home(self) -> bool:
+        """V3184: the Claude author's edit rules deny ~/.claude; its Bash sandbox writes only the workspace and the extra roots.
+        Not where the sandbox is off (native Windows, WI-WIN D1) or an extra root is, holds or sits in the Claude home."""
+        if not self._claude_sandbox_settings('author')['sandbox']['enabled']:
+            return False
+        claude_home = (self.global_config_home / '.claude').resolve()
+        return not any(root == claude_home or root in claude_home.parents or claude_home in root.parents
+                       for root in (Path(value).expanduser().resolve() for value in self._extra_writable_roots()))
 
     def _author_sandbox_config_args(self) -> list[str]:
         return codex_sandbox_config_args(self._author_sandbox_overrides())
@@ -7943,20 +7955,23 @@ class Coordinator:
                     changed = {row['file'] for row in changes['findings']}
                     claude_only = (changed <= {'claude_settings', 'claude_plugins'} and
                                    all(row['reason'] == 'unexpected-content-change' for row in changes['findings']))
-                    if claude_only and not update and role in ('reviewer', 'shadow', 'gate') and voided is None and not touched:
+                    keeps = role in ('reviewer', 'shadow', 'gate') or (role == 'author' and self._claude_author_cannot_write_claude_home())
+                    if claude_only and not update and keeps and voided is None and not touched:
                         # V325-CFG, widened in v3.8.2 (gg-pipeline WI-404): a read-only Claude turn can write neither
                         # ~/.claude/settings.json nor the plugin registry, so a change to either came from another process (an
                         # interactive session, a plugin install, another run); the turn stands, the next turn snapshots afresh.
-                        # A normal plugin update alone keeps its FIELD-24 record below.
+                        # A normal plugin update alone keeps its FIELD-24 record below. V3184 (gg-pipeline ft-replay WI-434): so
+                        # can a Claude author whose Bash sandbox is on and whose extra_writable_roots miss ~/.claude.
                         for label in sorted(changed):
                             key = 'concurrent_settings_change' if label == 'claude_settings' else 'concurrent_plugins_change'
                             changes[key] = {side: changes[side][label]['sha256'] for side in ('before', 'after')}
                         changes['findings'], changes['status'] = [], 'PASS'
+                        cannot = AUTHOR_CANNOT_WRITE if role == 'author' else 'the read-only turn cannot write it'
                         if 'claude_settings' in changed:
-                            print(f'NOTE: ~/.claude/settings.json changed during the {role} turn; the read-only turn cannot write it, so '
+                            print(f'NOTE: ~/.claude/settings.json changed during the {role} turn; {cannot}, so '
                                   'the turn is kept and the next turn starts from the new settings')
                         if 'claude_plugins' in changed:
-                            print(f'NOTE: the Claude plugin registry changed during the {role} turn; the read-only turn cannot write it, '
+                            print(f'NOTE: the Claude plugin registry changed during the {role} turn; {cannot}, '
                                   'so the turn is kept and the next turn starts from the new registry')
                     elif not update or voided is not None or touched:
                         raise ValueError(message + (PLUGIN_UPDATE_HINT if update else GLOBAL_CONFIG_HINT))
@@ -13011,6 +13026,8 @@ def main(argv=None) -> int:
         refuse_removed_options(args)
         if args.fast_plan and args.action != 'run':
             raise ValueError('--fast-plan is only for run')
+        if args.note is not None and args.action not in ('attach-verification', 'note', 'reject'):   # V3184; note/reject keep the V325-NOTE hint
+            raise ValueError(NOTE_ARG_REFUSAL)
     except ValueError as exc:
         print('REFUSED: ' + str(exc))
         return 2
