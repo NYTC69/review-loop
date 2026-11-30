@@ -489,7 +489,10 @@ def main():
                           'Handle the deferred unsafe input path and verify with a regression test.'),
                           transfer_ids=ids)
             if (shape := os.environ.get('FAKE_REDUCED_TRANSFER_IDS')) is not None:   # WI-V3183 B: JSON; BLOCKER = first blocker id
-                answer['transfer_ids'] = json.loads(shape.replace('BLOCKER', ids[0]))
+                if shape == 'OMIT':
+                    answer.pop('transfer_ids')
+                else:
+                    answer['transfer_ids'] = json.loads(shape.replace('BLOCKER', ids[0]))
             if (reduced_body := os.environ.get('FAKE_REDUCED_BODY')) is not None:
                 answer['body'] = reduced_body
             if os.environ.get('FAKE_REDUCED_NO_CORE'):

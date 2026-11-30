@@ -3636,14 +3636,16 @@ class Coordinator:
             now = set(self._env_names_now()) if restored is not None else names
             added, removed = sorted(now - names), sorted(names - now)
             listed = 'added: ' + (', '.join(added) or 'none') + '; removed: ' + (', '.join(removed) or 'none')
-            if self.state.get('role_dispatch_manifest_version') == 1 and only_names and (added or removed):
-                # WI-V3183 C: only the denied secret env-var names changed; the dispatch built now denies every name present now
+            if self.state.get('role_dispatch_manifest_version') == 1 and only_names and removed and not added:
+                # WI-V3183 C: only denied secret env-var names disappeared; a name that is gone cannot reach a role. An added
+                # name keeps the restore HOLD: native Windows has no Claude Bash sandbox to deny it (Sol R2)
                 self.state['role_dispatch_manifest'], self.state['role_dispatch_manifest_sha256'] = current, digest
                 self.save()
-                self._operator_note('NOTE: credential env-var names changed since the run started (' + listed + '); rebound '
-                                    'the frozen role dispatch; the secret env-var names present now stay denied to roles')
+                self._operator_note('NOTE: denied credential env-var names are gone since the run started (removed: '
+                                    + ', '.join(removed) + '); rebound the frozen role dispatch; a removed name cannot '
+                                    'reach a role')
             elif (self.state.get('role_dispatch_manifest_version') == 1 and restored is not None and (added or removed)
-                    and saved_intact and v360_sandbox_migration(saved) == restored):   # a run saved by v3.5.x keeps the hint
+                    and (only_names or saved_intact and v360_sandbox_migration(saved) == restored)):   # v3.5.x keeps the hint
                 steps = (['unset ' + ' '.join(added)] if added else []) + (['export ' + ' '.join(name + '=<value>' for name in removed)] if removed else [])
                 raise RuntimeError('frozen role dispatch changed; credential env-var names ' + listed
                                    + '; restore the environment (' + '; '.join(steps) + ') and run resume again to continue the run')
@@ -10712,11 +10714,13 @@ class Coordinator:
             return self._hold_reduced_plan(answer['body'] + ' (' + ', '.join(proposal['blocker_ids']) + ')')
         workitem, plan, scope = (str(answer.get(key) or '').strip()
                                  for key in ('retained_workitem', 'body', 'deferred_scope'))
-        ids = answer.get('transfer_ids', [])
+        ids = answer.get('transfer_ids')
         allowed = {row['id'] for row in self.open_findings() if row['phase'] == 'PLAN'
                    and row['source'] == 'persistent-reviewer' and not row.get('owner_role')}
         # WI-V3183 B: transfer_ids may be empty when the retained draft corrects every blocker (compass a288b6cd, 3c466545)
-        if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+        if 'transfer_ids' not in answer:   # Sol R2: an explicit [] is required; an omitted field is not a correction claim
+            issue = 'transfer_ids is missing'
+        elif not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
             issue = 'transfer_ids is not a list of strings'
         elif len(set(ids)) != len(ids):
             issue = 'transfer_ids repeats an ID'

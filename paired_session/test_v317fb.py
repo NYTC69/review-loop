@@ -179,18 +179,26 @@ class OperatorRecoveryTests(unittest.TestCase):
                 if case == 'removed':
                     self.assertIn(removed, frozen)
                     del os.environ[removed]
-                    expected, note = frozen - {removed}, 'added: none; removed: ' + removed
+                    expected, note = frozen - {removed}, '(removed: ' + removed + ')'
                 else:
                     self.assertNotIn(added, frozen)
                     os.environ[added] = value
                     expected, note = frozen | {added}, 'added: ' + added + '; removed: none'
                 resumed = self.run_operator_action('resume', *ON)
+                if case == 'added':   # Sol R2: an added name keeps the restore HOLD (no Claude Bash sandbox on native Windows)
+                    self.assertIn('credential env-var names ' + note + '; restore the environment (unset ' + added + ')',
+                                  resumed.stdout, resumed.stdout + resumed.stderr)
+                    self.assertNotIn('NOTE: denied credential', resumed.stdout)
+                    self.assertEqual(self.denied_names(self.state()['role_dispatch_manifest']), frozen)
+                    self.assertNotIn(value, resumed.stdout)
+                    os.environ.pop(added, None)
+                    continue
                 self.assertIn(twl.DONE, resumed.stdout, resumed.stdout + resumed.stderr)
                 notes = [line for line in resumed.stdout.splitlines() if 'credential env-var names' in line]
                 self.assertEqual(len(notes), 1, resumed.stdout)
                 self.assertTrue(notes[0].startswith('NOTE: '), notes)
                 self.assertIn(note, notes[0])
-                self.assertIn('stay denied to roles', notes[0])
+                self.assertIn('a removed name cannot reach a role', notes[0])
                 state = self.state()
                 self.assertEqual(self.denied_names(state['role_dispatch_manifest']), expected)
                 self.assertEqual(state['role_dispatch_manifest_sha256'], rc.hashlib.sha256(json.dumps(

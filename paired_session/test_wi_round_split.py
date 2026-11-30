@@ -219,6 +219,7 @@ class RoundSplitTests(unittest.TestCase):
 
     def test_reduced_plan_invalid_shapes_hold_with_their_own_reason(self):
         for name, settings, reason in (
+                ('missing', {'FAKE_REDUCED_TRANSFER_IDS': 'OMIT'}, 'transfer_ids is missing'),
                 ('non-list', {'FAKE_REDUCED_TRANSFER_IDS': '"BLOCKER"'}, 'transfer_ids is not a list of strings'),
                 ('non-string', {'FAKE_REDUCED_TRANSFER_IDS': '[1]'}, 'transfer_ids is not a list of strings'),
                 ('duplicate', {'FAKE_REDUCED_TRANSFER_IDS': '["BLOCKER", "BLOCKER"]'}, 'transfer_ids repeats an ID'),
