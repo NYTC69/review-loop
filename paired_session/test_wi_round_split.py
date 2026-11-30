@@ -180,7 +180,8 @@ class RoundSplitTests(unittest.TestCase):
     def test_reduced_plan_no_core_or_invalid_scope(self):
         for name, settings, reason in (
                 ('no-core', {'FAKE_REDUCED_NO_CORE': '1'}, 'cannot be separated'),
-                ('invalid', {'FAKE_RETAINED_WORKITEM': 'Work item missing criteria'}, 'invalid retained work item'),
+                ('invalid', {'FAKE_RETAINED_WORKITEM': 'Work item missing criteria'},
+                 'retained_workitem has no non-empty "## Acceptance criteria" section'),
                 ('history', {'FAKE_RETAINED_WORKITEM': '# Work item\n\n## Acceptance criteria\n\n- Fix F123.'},
                  'ledger-id-shaped tokens')):
             with self.subTest(name=name):
@@ -188,6 +189,51 @@ class RoundSplitTests(unittest.TestCase):
                 env = {**self.script('PLAN', 'correctness:first blocker', 'money:second blocker'), **settings}
                 result = self.run_coordinator(*gate.OFF, '--adversarial-gate', 'off', '--max-plan-rounds', '1', env=env)
                 self.assertIn(reason, result.stdout, result.stdout + result.stderr)
+                state = self.state()
+                self.assertEqual((state['status'], state['reduced_plan']['status']), ('HOLD', 'held'))
+                self.assertEqual(len(state['turns']), 5)
+                self.assertNotIn('round_splits', state)
+
+    def test_reduced_plan_with_every_blocker_corrected_reaches_the_review(self):
+        # WI-V3183 B (compass runs a288b6cd, 3c466545): transfer_ids [] when the retained draft corrects every blocker
+        flags = (*gate.OFF, '--adversarial-gate', 'off', '--max-plan-rounds', '1')
+        for review, expected in (('approve', lifecycle.DONE), ('block', 'Reduced PLAN HOLD: F')):
+            with self.subTest(review=review):
+                self.run_dir = self.root / f'corrected-{review}'
+                env = {**self.script('PLAN', 'correctness:first blocker', 'money:second blocker'),
+                       'FAKE_REDUCED_TRANSFER_IDS': '[]', 'FAKE_REDUCED_REVIEW': review}
+                result = self.run_coordinator(*flags, env=env)
+                self.assertIn(expected, result.stdout, result.stdout + result.stderr)
+                state = self.state()
+                proposal = state['reduced_plan']
+                self.assertEqual(proposal['transfer_ids'], [])
+                review_turn = next(turn for turn in state['turns'] if 'Reduced PLAN review.' in self.prompt(turn))
+                self.assertEqual(set(review_turn['open_finding_ids']), set(proposal['blocker_ids']))
+                if review == 'approve':
+                    self.assertEqual(proposal['status'], 'approved')
+                    self.assertEqual(state['round_splits']['PLAN']['ids'], [])
+                    self.assertTrue(any(turn['phase'] == 'EXEC' for turn in state['turns']))
+                else:
+                    self.assertEqual((state['status'], proposal['status']), ('HOLD', 'held'))
+                    self.assertNotIn('round_splits', state)
+
+    def test_reduced_plan_invalid_shapes_hold_with_their_own_reason(self):
+        for name, settings, reason in (
+                ('non-list', {'FAKE_REDUCED_TRANSFER_IDS': '"BLOCKER"'}, 'transfer_ids is not a list of strings'),
+                ('non-string', {'FAKE_REDUCED_TRANSFER_IDS': '[1]'}, 'transfer_ids is not a list of strings'),
+                ('duplicate', {'FAKE_REDUCED_TRANSFER_IDS': '["BLOCKER", "BLOCKER"]'}, 'transfer_ids repeats an ID'),
+                ('unknown', {'FAKE_REDUCED_TRANSFER_IDS': '["F999"]'},
+                 'transfer_ids names IDs that are not open transferable PLAN findings: F999'),
+                ('empty-scope', {'FAKE_REDUCED_DEFERRED_SCOPE': ' '}, 'deferred_scope is empty'),
+                ('empty-body', {'FAKE_REDUCED_BODY': ''}, 'the reduced plan body is empty'),
+                ('no-criteria', {'FAKE_RETAINED_WORKITEM': 'Work item missing criteria'},
+                 'retained_workitem has no non-empty "## Acceptance criteria" section')):
+            with self.subTest(name=name):
+                self.run_dir = self.root / name
+                env = {**self.script('PLAN', 'correctness:first blocker', 'money:second blocker'), **settings}
+                result = self.run_coordinator(*gate.OFF, '--adversarial-gate', 'off', '--max-plan-rounds', '1', env=env)
+                self.assertIn('Reduced PLAN HOLD: invalid reduced plan: ' + reason, result.stdout,
+                              result.stdout + result.stderr)
                 state = self.state()
                 self.assertEqual((state['status'], state['reduced_plan']['status']), ('HOLD', 'held'))
                 self.assertEqual(len(state['turns']), 5)

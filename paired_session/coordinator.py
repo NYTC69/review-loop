@@ -3632,17 +3632,23 @@ class Coordinator:
                                                         separators=(',', ':')).encode()).hexdigest()
             saved_intact = (hashlib.sha256(json.dumps(saved, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
                             == self.state.get('role_dispatch_manifest_sha256'))
-            if (self.state.get('role_dispatch_manifest_version') == 1 and restored is not None
-                    and (restored == saved and restored_digest == self.state.get('role_dispatch_manifest_sha256')
-                         or saved_intact and v360_sandbox_migration(saved) == restored)):   # a run saved by v3.5.x keeps the hint
-                now = set(self._env_names_now())
-                added, removed = sorted(now - names), sorted(names - now)
-                if added or removed:
-                    steps = (['unset ' + ' '.join(added)] if added else []) + (['export ' + ' '.join(name + '=<value>' for name in removed)] if removed else [])
-                    raise RuntimeError('frozen role dispatch changed; credential env-var names added: '
-                                       + (', '.join(added) or 'none') + '; removed: ' + (', '.join(removed) or 'none')
-                                       + '; restore the environment (' + '; '.join(steps) + ') and run resume again to continue the run')
-            raise RuntimeError('frozen role dispatch changed; abort or start a new run')
+            only_names = restored == saved and restored_digest == self.state.get('role_dispatch_manifest_sha256')
+            now = set(self._env_names_now()) if restored is not None else names
+            added, removed = sorted(now - names), sorted(names - now)
+            listed = 'added: ' + (', '.join(added) or 'none') + '; removed: ' + (', '.join(removed) or 'none')
+            if self.state.get('role_dispatch_manifest_version') == 1 and only_names and (added or removed):
+                # WI-V3183 C: only the denied secret env-var names changed; the dispatch built now denies every name present now
+                self.state['role_dispatch_manifest'], self.state['role_dispatch_manifest_sha256'] = current, digest
+                self.save()
+                self._operator_note('NOTE: credential env-var names changed since the run started (' + listed + '); rebound '
+                                    'the frozen role dispatch; the secret env-var names present now stay denied to roles')
+            elif (self.state.get('role_dispatch_manifest_version') == 1 and restored is not None and (added or removed)
+                    and saved_intact and v360_sandbox_migration(saved) == restored):   # a run saved by v3.5.x keeps the hint
+                steps = (['unset ' + ' '.join(added)] if added else []) + (['export ' + ' '.join(name + '=<value>' for name in removed)] if removed else [])
+                raise RuntimeError('frozen role dispatch changed; credential env-var names ' + listed
+                                   + '; restore the environment (' + '; '.join(steps) + ') and run resume again to continue the run')
+            else:
+                raise RuntimeError('frozen role dispatch changed; abort or start a new run')
         if (not current['role_flags']['author']['tmp_isolated'] and
                 not worktree_lifecycle.is_worktree(self.state)):   # W accepts the real-EXEC author TMP (ADR-11)
             raise RuntimeError('lifecycle author TMP is not isolated from coordinator state')
@@ -5798,7 +5804,8 @@ class Coordinator:
                         '. Return a complete, independently implementable reduced plan in body, and the reduced work item '
                         'with an Acceptance criteria section in retained_workitem. Describe deferred work and its verification '
                         'in deferred_scope, and map it by listing the relevant IDs in transfer_ids. Address every open blocker '
-                        'by transferring it or correcting the retained draft. Keep matrix and independence defects in scope '
+                        'by transferring it or correcting the retained draft; transfer_ids may be empty when the retained '
+                        'draft corrects every blocker. Keep matrix and independence defects in scope '
                         'and fix them. Related advisories may be transferred. Return HOLD with the explanation in body if '
                         'there is no viable core. Open blockers: ' + ', '.join(split['blocker_ids']))
             prior = self.state.get('delivered_review', '')
@@ -10708,11 +10715,23 @@ class Coordinator:
         ids = answer.get('transfer_ids', [])
         allowed = {row['id'] for row in self.open_findings() if row['phase'] == 'PLAN'
                    and row['source'] == 'persistent-reviewer' and not row.get('owner_role')}
-        if (not isinstance(ids, list) or not ids or not all(isinstance(item, str) for item in ids)
-                or len(set(ids)) != len(ids) or set(ids) - allowed
-                or not (set(ids) & set(proposal['blocker_ids'])) or not scope or not plan
-                or not re.search(r'^## Acceptance criteria[ \t]*\n\s*[^#\s]', workitem, re.M)):
-            return self._hold_reduced_plan('invalid retained work item, plan, or transfer mapping')
+        # WI-V3183 B: transfer_ids may be empty when the retained draft corrects every blocker (compass a288b6cd, 3c466545)
+        if not isinstance(ids, list) or not all(isinstance(item, str) for item in ids):
+            issue = 'transfer_ids is not a list of strings'
+        elif len(set(ids)) != len(ids):
+            issue = 'transfer_ids repeats an ID'
+        elif unknown := sorted(set(ids) - allowed):
+            issue = 'transfer_ids names IDs that are not open transferable PLAN findings: ' + ', '.join(unknown)
+        elif not scope:
+            issue = 'deferred_scope is empty'
+        elif not plan:
+            issue = 'the reduced plan body is empty'
+        elif not re.search(r'^## Acceptance criteria[ \t]*\n\s*[^#\s]', workitem, re.M):
+            issue = 'retained_workitem has no non-empty "## Acceptance criteria" section'
+        else:
+            issue = ''
+        if issue:
+            return self._hold_reduced_plan('invalid reduced plan: ' + issue)
         if issue := self._plan_history_issue({'work item': workitem, 'plan': plan}):
             return self._hold_reduced_plan(issue)
         if issue := scenario_matrix.validation_error(scenario_matrix.section(plan)):

@@ -485,8 +485,13 @@ def main():
             ids = re.search(r'Open blockers: ([^\n]+)', prompt).group(1).split(', ')
             answer.update(retained_workitem=os.environ.get('FAKE_RETAINED_WORKITEM',
                           '# Retained scope\n\nImplement the integer sum helper.\n\n## Acceptance criteria\n\n- Reject bool.'),
-                          deferred_scope='Handle the deferred unsafe input path and verify with a regression test.',
+                          deferred_scope=os.environ.get('FAKE_REDUCED_DEFERRED_SCOPE',
+                          'Handle the deferred unsafe input path and verify with a regression test.'),
                           transfer_ids=ids)
+            if (shape := os.environ.get('FAKE_REDUCED_TRANSFER_IDS')) is not None:   # WI-V3183 B: JSON; BLOCKER = first blocker id
+                answer['transfer_ids'] = json.loads(shape.replace('BLOCKER', ids[0]))
+            if (reduced_body := os.environ.get('FAKE_REDUCED_BODY')) is not None:
+                answer['body'] = reduced_body
             if os.environ.get('FAKE_REDUCED_NO_CORE'):
                 answer.update(status='HOLD', body='The shared input path cannot be separated.')
 

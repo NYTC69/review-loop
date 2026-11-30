@@ -156,41 +156,71 @@ class OperatorRecoveryTests(unittest.TestCase):
                 self.assertIn('configured claude_bin is missing or inside an author-writable root', held.stdout)
                 self.assertEqual(self.state()['turns'], [])
 
-    def test_credential_env_names_hint_and_restore(self):
+    @staticmethod
+    def denied_names(manifest):   # the secret env-var names the frozen Claude sandbox denies
+        names = set()
+        for flags in manifest['role_flags'].values():
+            settings = flags.get('sandbox') if flags.get('vendor') == 'claude' else flags.get('claude_bash_sandbox')
+            if settings:
+                names.update(entry['name'] for entry in settings['sandbox']['credentials']['envVars'])
+        return names
+
+    def test_credential_env_names_change_is_rebound_with_a_note(self):
+        # WI-V3183 C (AC9): only the denied env-var names drifted; resume rebinds to the names present now and continues
         added, removed = 'V3110_ADDED_TOKEN', 'V3110_REMOVED_TOKEN'
         value = 'v3110-private-value-never-print'
-        with patch.dict(os.environ, {removed: value}):
-            os.environ.pop(added, None)
+        for case in ('removed', 'added'):
+            with self.subTest(case=case), patch.dict(os.environ, {removed: value} if case == 'removed' else {}):
+                self.run_dir = self.root / ('env-' + case)
+                os.environ.pop(added, None)
+                started = self.run_coordinator(*ON, '--stop-after-plan')
+                self.assertIn('HOLD', started.stdout, started.stdout + started.stderr)
+                frozen = self.denied_names(self.state()['role_dispatch_manifest'])
+                if case == 'removed':
+                    self.assertIn(removed, frozen)
+                    del os.environ[removed]
+                    expected, note = frozen - {removed}, 'added: none; removed: ' + removed
+                else:
+                    self.assertNotIn(added, frozen)
+                    os.environ[added] = value
+                    expected, note = frozen | {added}, 'added: ' + added + '; removed: none'
+                resumed = self.run_operator_action('resume', *ON)
+                self.assertIn(twl.DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+                notes = [line for line in resumed.stdout.splitlines() if 'credential env-var names' in line]
+                self.assertEqual(len(notes), 1, resumed.stdout)
+                self.assertTrue(notes[0].startswith('NOTE: '), notes)
+                self.assertIn(note, notes[0])
+                self.assertIn('stay denied to roles', notes[0])
+                state = self.state()
+                self.assertEqual(self.denied_names(state['role_dispatch_manifest']), expected)
+                self.assertEqual(state['role_dispatch_manifest_sha256'], rc.hashlib.sha256(json.dumps(
+                    state['role_dispatch_manifest'], sort_keys=True, separators=(',', ':')).encode()).hexdigest())
+                for output in (started.stdout, resumed.stdout):
+                    self.assertNotIn(value, output)
+                for path in self.run_dir.rglob('*'):
+                    if path.is_file() and path.suffix in ('.json', '.jsonl', '.md'):
+                        self.assertNotIn(value, path.read_text(), str(path))
+                os.environ.pop(added, None)
+
+    def test_credential_env_names_change_with_another_drift_still_holds(self):
+        # WI-V3183 C (AC10): a changed env-name list does not launder any other drift of the frozen dispatch
+        removed = 'V3183_REMOVED_TOKEN'
+        with patch.dict(os.environ, {removed: 'x'}):
             started = self.run_coordinator(*ON, '--stop-after-plan')
             self.assertIn('HOLD', started.stdout, started.stdout + started.stderr)
-            frozen = self.state()['role_dispatch_manifest']
+            digest = lambda value: rc.hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+            state = self.state()
+            manifest = state['role_dispatch_manifest']
+            manifest['role_flags']['author']['model'] = 'another-model'
+            manifest['role_flags_sha256'] = digest(manifest['role_flags'])
+            state['role_dispatch_manifest_sha256'] = digest(manifest)
+            (self.run_dir / 'state.json').write_text(json.dumps(state))
             del os.environ[removed]
-            os.environ[added] = value
             held = self.run_operator_action('resume', *ON)
-            self.assertEqual(self.state()['status'], 'HOLD')
-            reason = self.state()['hold_reason']
-            self.assertIn('names added: ' + added + '; removed: ' + removed, reason)
-            self.assertIn('restore the environment (unset ' + added + '; export ' + removed + '=<value>)', reason)
-            self.assertIn('run resume again to continue the run', reason)
-            self.assertEqual(len(reason.splitlines()), 1)
-            self.assertIn(reason, held.stdout)
-            status = self.run_operator_action('status')
-            self.assertEqual(json.loads(status.stdout)['hold_reason'], reason)
-            brief = self.run_operator_action('status', '--brief')
-            self.assertIn(rc.brief_reason(reason), brief.stdout)
-            self.assertIn('run resume again to continue the run', brief.stdout)
-            self.assertIn('Hold reason: ' + reason, (self.run_dir / 'review-comparison.md').read_text())
-            self.assertEqual(self.state()['role_dispatch_manifest'], frozen)
-            self.assertNotIn(value, (self.run_dir / 'state.json').read_text())
-            del os.environ[added]
-            os.environ[removed] = value
-            resumed = self.run_operator_action('resume', *ON)
-            self.assertIn(twl.DONE, resumed.stdout, resumed.stdout + resumed.stderr)
-            for output in (started.stdout, held.stdout, status.stdout, brief.stdout, resumed.stdout):
-                self.assertNotIn(value, output)
-            for path in self.run_dir.rglob('*'):
-                if path.is_file() and path.suffix in ('.json', '.jsonl', '.md'):
-                    self.assertNotIn(value, path.read_text(), str(path))
+            self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
+            self.assertIn('frozen role dispatch changed; abort or start a new run', held.stdout)
+            self.assertNotIn('NOTE: credential env-var names', held.stdout)
+            self.assertEqual(self.state()['role_dispatch_manifest'], manifest)
 
     def test_off_allowlist_change_is_recorded_with_a_note(self):   # v3.7.0: no probe to ask for; the new block is recorded
         started = self.run_coordinator(*OFF, '--stop-after-plan')
