@@ -73,6 +73,8 @@ commit when `auto_commit` makes one (the worktree file is written only after the
 otherwise in the working tree. A `BACKLOG.md` that is a symbolic link, not a regular file or ignored by git is
 never written: the rows stay in `backlog.md` and accept prints a NOTE.
 An EXEC advisory-only REVISE whose only gap is the test evidence HOLDs for `attach-verification` (no round).
+A configured-test run (or an attached record) that fails only on declared known failures counts as passing evidence; see
+Known inherited failures below.
 Before the gate, the coordinator rechecks any test proof the EXEC approval reused.
 EXEC requires proof that the configured test passed on the reviewed tree and non-empty `self_run_evidence`
 from the persistent reviewer's own independent checks. The reused result need not appear among those commands.
@@ -244,6 +246,32 @@ added rules, unless the stage sends the run back through EXEC (the review and
 the gate, where this scan runs again). The
 scan catches the realistic mistake of committing a real credential; obfuscated or
 deliberately hidden values are out of scope.
+
+### Known inherited failures
+
+A work item declares tests that already fail on the base with `known-failure: <test id>` lines (one per line, same
+bullet/quote tolerance and backtick stripping as `secret-scan-allow:`; an inline mention in prose is no marker). The
+ids are frozen into `config.known_failures` at run start (the key exists only with a declaration). The operator changes
+them by editing the work item and running `resume`: the coordinator records `{time, from, to}` in
+`state.known_failure_refreezes`, refreshes the config digest and prints `NOTE: known-failure lines changed: ...`. This
+works in both lifecycle modes; a refused `resume --to-author` saves nothing, and other actions keep the frozen list.
+
+A completed run of the configured test whose only failing tests are declared counts as a success everywhere the
+coordinator classifies test evidence: the EXEC reviewer, shadow and gate approvals, the R5 test-evidence HOLD, the
+`test-failure` finding, the gate and split rechecks, the DOCS/POLISH-Q/SECURITY stage reviewers, a report run, an
+`attach-verification` record (its log is read only when its exit code is not 0) and the quality writers' local test
+run. The receipt (or record proof) carries `inherited_failures` (`declared`, `failed`, `not_failing`; a declared test
+that no longer fails is listed as not failing). Any other failure blocks as before; with a declaration, the finding and
+the HOLD name the undeclared ids, or say the output could not be matched. The prompts list the declared ids and tell
+the reviewers to raise a finding when this change makes a declared test fail for a different reason. Accept writes a
+`## 已接受的继承失败（known-failure）` section to `delivery-report.md` and `known_failures` to `acceptance.json`; a
+REPORTED report has the same section. A run without a test command ignores the declaration.
+
+Parsing limits: the failing ids come from exactly one pytest summary line (with the short summary `FAILED`/`ERROR`
+lines, the pytest >= 6 default) or one unittest `FAILED (...)` line with its `FAIL:`/`ERROR:` headers, and their count
+must match the summary. Another framework, two summaries, a pytest stop banner (`-x`, an interrupted collection),
+`unexpected successes`, or a truncated output (a Claude Bash tool result is cut at about 30k characters) is unknown and
+never matches. Do not combine known failures with unittest `--failfast`: the coordinator cannot detect it.
 
 ## Local marketplace installs
 
@@ -1260,6 +1288,7 @@ also outside the run. Routes:
 1. Run the DB-backed test on the host and attach its log with `attach-verification` (see above); a passing record of
    the configured test settles the EXEC, FINISH and DOCS test checks for that exact tree. After an EXEC author HOLD for
    that test, attach the record and `resume`: the author sees it (v3.8.3) and hands the tree back for review.
+   A record that fails only on declared known failures also settles them (see Known inherited failures).
 2. Use a Codex reviewer (`--reviewer-vendor codex`) for that item.
 
 Cleanup: first check that no postgres is running (`pgrep -l postgres`), then list the segments with `ipcs -m` and remove

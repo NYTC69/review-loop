@@ -90,25 +90,25 @@
       "id": "plugin_version_pinned_plugin_json",
       "kind": "contains",
       "path": ".claude-plugin/plugin.json",
-      "needle": "\"version\": \"3.20.0\""
+      "needle": "\"version\": \"3.21.0\""
     },
     {
       "id": "plugin_version_pinned_marketplace_metadata",
       "kind": "contains",
       "path": ".claude-plugin/marketplace.json",
-      "needle": "multi-language static analysis\",\n    \"version\": \"3.20.0\""
+      "needle": "multi-language static analysis\",\n    \"version\": \"3.21.0\""
     },
     {
       "id": "plugin_version_pinned_marketplace_plugins_first",
       "kind": "contains",
       "path": ".claude-plugin/marketplace.json",
-      "needle": "\"version\": \"3.20.0\",\n      \"author\""
+      "needle": "\"version\": \"3.21.0\",\n      \"author\""
     },
     {
       "id": "plugin_version_pinned_codex_plugin_json",
       "kind": "contains",
       "path": ".codex-plugin/plugin.json",
-      "needle": "\"version\": \"3.20.0\""
+      "needle": "\"version\": \"3.21.0\""
     },
     {
       "id": "codex_marketplace_manifest_name",
@@ -855,6 +855,24 @@
       "kind": "contains",
       "path": "docs/protocol/paired-session-entry.md",
       "needle": "`auto_commit` applies to a review-only run only (whatever entry started\nit): `auto_commit: false` becomes `--auto-commit false`"
+    },
+    {
+      "id": "readme_known_failure_declaration",
+      "kind": "contains",
+      "path": "README.md",
+      "needle": "When the base already fails some tests, declare each one with a `known-failure: <test id>` line in the work item (one per test)."
+    },
+    {
+      "id": "readme_known_failure_evidence",
+      "kind": "contains",
+      "path": "README.md",
+      "needle": "A run that fails only on tests declared with `known-failure:` lines counts as passing; any other failing test still blocks."
+    },
+    {
+      "id": "pse_known_failure_line",
+      "kind": "contains",
+      "path": "docs/protocol/paired-session-entry.md",
+      "needle": "Add a `known-failure: <test id>` line (one per test) only when the user says the base branch already fails that test"
     },
     {
       "id": "lifecycle_off_supported_stop_after_gate",

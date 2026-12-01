@@ -41,6 +41,7 @@ try:
     from paired_session import codex_capability_guard
     from paired_session import docs_policy
     from paired_session import evidence_guard
+    from paired_session import known_failures
     from paired_session import ignored_config
     from paired_session import readonly_guard
     from paired_session import lifecycle_spine
@@ -59,6 +60,7 @@ except ModuleNotFoundError:
     import codex_capability_guard
     import docs_policy
     import evidence_guard
+    import known_failures
     import ignored_config
     import readonly_guard
     import lifecycle_spine
@@ -164,6 +166,10 @@ POLISH_WITHDRAW_HOLDS = ('POLISH-Q blockers remain after the fix', 'POLISH-Q fix
                          'POLISH-Q specialist budget exhausted')   # v3.8.4: holds where the operator may withdraw specialist rows
 PROBE_REMOVED = 'permission-probe was removed in v3.7.0; runs do not need it (use resume to continue a held run)'
 CODEX_CLI_WAIVER_NOTE = 'NOTE: --accept-unverified-codex-cli was removed in v3.7.0 and is ignored'
+KNOWN_FAILURES_RULE = ('The work item declares known inherited failures (`known-failure:` lines): {ids}. A run of the '
+                       'configured test command whose only failing tests are among them counts as passing evidence; list '
+                       'it in self_run_evidence. Do not report a declared failure as a finding unless this change makes it '
+                       'fail for a different reason than on the base. Any other failing test is a finding.')   # WI-KIF
 REVIEWER_BLOCK_CHANGED_ON = ('work-item reviewer allowlist changed; restore the reviewer-commands block of the work item and resume, '
                              'or abort and start a new run')
 
@@ -1417,10 +1423,11 @@ def configured_test_shortfall(rows: list, configured: str) -> tuple[str, bool]:
             any(command_not_completed(row) for row in runs))
 
 
-def completed_test_failure(rows: list, configured: str) -> Optional[dict]:
-    """A real configured-command failure, rather than missing, timed-out or unfinished evidence."""
+def completed_test_failure(rows: list, configured: str, known=()) -> Optional[dict]:
+    """A real configured-command failure, rather than missing, timed-out or unfinished evidence. `known`: the run's declared
+    known failures (WI-KIF); a run that fails only on them is a success here."""
     cause, unfinished = configured_test_shortfall(rows, configured)
-    if cause or unfinished or any(observed_test_succeeded(row, configured) for row in rows):
+    if cause or unfinished or any(observed_test_succeeded(row, configured, known) for row in rows):
         return None
     return next((row for row in rows if command_invokes_test(row.get('command', ''), configured)
                  and not command_not_completed(row) and type(row.get('exit_code')) is int
@@ -2418,9 +2425,18 @@ def command_invokes_test(command: str, configured: str) -> bool:
     return bool(configured and configured.strip()) and command.strip() == configured.strip()   # None: a no-test report run
 
 
-def observed_test_succeeded(row: dict, configured: str) -> bool:
+def inherited_test_run(row: dict, configured: str, known=()) -> Optional[dict]:
+    """WI-KIF: a completed run of the configured test whose only failing tests are declared known failures, as
+    known_failures.inherited describes it; None without a declaration, for another command, an unfinished or a timed-out run."""
+    if (not known or not command_invokes_test(row.get('command', ''), configured) or command_not_completed(row)
+            or TOOL_TIMEOUT_RE.match(str(row.get('output') or ''))):
+        return None
+    return known_failures.inherited(row, known)
+
+
+def observed_test_succeeded(row: dict, configured: str, known=()) -> bool:
     if row.get('error') or row.get('exit_code') != 0 or not command_invokes_test(row.get('command', ''), configured):
-        return False
+        return bool(inherited_test_run(row, configured, known))
     output = str(row.get('output', ''))
     failure = re.search(r'(?im)^(FAILED(?:\s|$)|FAILURES!|npm ERR!|not ok(?:\s|$))', output)
     return failure is None
@@ -3550,6 +3566,8 @@ class Coordinator:
         config['docs_allowlist'] = sorted({frozen_doc_path(value) for value in
                                            [*self.args.docs_allowlist, *([docs_file] if docs_file else [])]})
         config['workitem_reviewer_commands'] = workitem_reviewer_commands(self.workitem.read_text(encoding='utf-8'))
+        if declared := known_failures.declared(self.workitem.read_text(encoding='utf-8')):
+            config['known_failures'] = declared   # WI-KIF: only a run with a declaration saves the key
         config['extra_writable_roots'] = self.args.extra_writable_roots = validate_extra_writable_roots(
             getattr(self.args, 'extra_writable_roots', None) or [], self.run_dir)   # fixed at run start; resume uses the recorded list
         return config
@@ -3985,7 +4003,7 @@ class Coordinator:
         skip = lambda key: self.args.action == 'resume' and raised.get(key, False)   # the three values a resume may raise
         refreeze_gate_prompt = refreeze_commands = False
         for key, value in self.state['config'].items():
-            if skip(key) or (allow_overrides and key in ROLE_RESUME_DESTS):
+            if skip(key) or (allow_overrides and key in ROLE_RESUME_DESTS) or key == 'known_failures':   # WI-KIF: below
                 continue
             if key == 'max_exec_rounds' and not getattr(self.args, 'max_exec_rounds_explicit', False):
                 self.args.max_exec_rounds = value   # WI-GATE1 R1: a run saved under the old default 4 keeps its cap
@@ -4012,9 +4030,14 @@ class Coordinator:
                     continue   # every other key is still compared before anything is recorded
                 raise ValueError(('role models are fixed for this run: ' if key in ROLE_DESTS else
                                   'resume configuration differs: ') + key)
-        if ((refreeze_gate_prompt or refreeze_commands) and getattr(self.args, 'to_author', False)
+        declared = current_config.get('known_failures', [])
+        refreeze_known = (self.args.action == 'resume'   # WI-KIF: the operator changes the declaration only at resume
+                          and declared != self.state['config'].get('known_failures', []))
+        if ((refreeze_gate_prompt or refreeze_commands or refreeze_known) and getattr(self.args, 'to_author', False)
                 and (issue := self._to_author_refusal())):   # V319 R3: a refused --to-author saves no re-freeze first
             raise ValueError(issue)
+        if refreeze_known:
+            self._refreeze_known_failures(declared)
         if refreeze_gate_prompt:
             self._refreeze_bundled_gate_prompt()
         if refreeze_commands and self.args.action != 'abort':
@@ -4048,6 +4071,26 @@ class Coordinator:
         self._refresh_resumed_config_digest()
         self.save()
         self._operator_note("NOTE: the work item's reviewer commands changed; the run uses the new block")
+
+    def _refreeze_known_failures(self, current: list) -> None:
+        """WI-KIF: the work item's `known-failure:` lines changed before an operator resume; the run records the change
+        and uses the new declaration from this resume on (it only reclassifies test evidence, so both lifecycle modes)."""
+        before = self.state['config'].get('known_failures', [])
+        self.state.setdefault('known_failure_refreezes', []).append(
+            {'time': time.strftime(UTC_FORMAT, time.gmtime()), 'from': before, 'to': current})
+        if current:
+            self.state['config']['known_failures'] = current
+        else:
+            self.state['config'].pop('known_failures', None)
+        self._refresh_resumed_config_digest()
+        self.save()
+        changes = [f'+{test}' for test in current if test not in before] + [f'-{test}' for test in before if test not in current]
+        self._operator_note(f"NOTE: known-failure lines changed: {', '.join(changes)} (recorded; applies from this resume)")
+
+    @property
+    def known_failures(self) -> tuple:
+        """WI-KIF: the run's frozen known-failure ids (empty without a declaration)."""
+        return tuple(((getattr(self, 'state', None) or {}).get('config') or {}).get('known_failures') or ())
 
     def save(self) -> None:
         with self._save_lock:
@@ -4598,11 +4641,16 @@ class Coordinator:
 
     def configured_test_failed(self, answer: dict) -> bool:
         return any(command_invokes_test(row.get('command', ''), self.args.test_command)
-                   and not observed_test_succeeded(row, self.args.test_command)
+                   and not observed_test_succeeded(row, self.args.test_command, self.known_failures)
                    for row in answer.get('observed_commands', []))
 
+    def _report_inherited(self, answer: dict) -> Optional[dict]:
+        """WI-KIF, report mode: the latest observed run of the configured test, when it failed only on declared ids."""
+        row = self._latest_test_observation(answer.get('observed_commands', [])) if self.known_failures else None
+        return inherited_test_run(row, self.args.test_command, self.known_failures) if row and row['exit_code'] != 0 else None
+
     def configured_test_succeeded(self, answer: dict) -> bool:
-        return any(observed_test_succeeded(row, self.args.test_command)
+        return any(observed_test_succeeded(row, self.args.test_command, self.known_failures)
                    for row in answer.get('observed_commands', []))
 
     @staticmethod
@@ -5031,6 +5079,8 @@ class Coordinator:
         opv.void_stale(self, record['intent']['tree_sha256'], atomic_json)   # v3.16.3: lookups are read-only; the accepted (live) tree voids the rest here
         if (verified := opv.current_for_acceptance(self, record['intent']['tree_sha256'])):   # N4-e: operator evidence still valid for this tree
             record['operator_verifications'] = verified
+        if (declared := known_failures.summary(self.state)) is not None:   # WI-KIF
+            record['known_failures'] = declared
         self._append_repo_backlog()   # WI-GATE1 S3 (owner Q1): lifecycle off never commits: the rows stay in the working tree
         record['uncommitted'] = self._uncommitted_files()   # no commit on the lifecycle-off route
         if backlog := self.state.get('repo_backlog'):
@@ -5110,6 +5160,8 @@ class Coordinator:
         opv.void_stale(self, intent['tree_sha256'], atomic_json)   # v3.16.3: lookups are read-only; the accepted (live) tree voids the rest here
         if (verified := opv.current_for_acceptance(self, intent['tree_sha256'])):
             record['operator_verifications'] = verified
+        if (declared := known_failures.summary(self.state)) is not None:   # WI-KIF
+            record['known_failures'] = declared
         if not delivery.get('commit'):
             self._append_repo_backlog()   # WI-GATE1 S3: no commit: the rows stay in the working tree (listed as uncommitted)
             record['uncommitted'] = self._uncommitted_files()
@@ -6728,14 +6780,14 @@ class Coordinator:
         for row in reversed(rows):
             if row.get('evidence_kind', '').startswith('started') or type(row.get('exit_code')) is not int:
                 continue
-            if (observed_test_succeeded(row, self.args.test_command)
-                    or completed_test_failure([row], self.args.test_command)):
+            if (observed_test_succeeded(row, self.args.test_command, self.known_failures)
+                    or completed_test_failure([row], self.args.test_command, self.known_failures)):
                 return row
         return None
 
     def _latest_completed_test_failure(self, rows: list) -> Optional[dict]:
         row = self._latest_test_observation(rows)
-        return row if row and row['exit_code'] != 0 else None
+        return row if row and not observed_test_succeeded(row, self.args.test_command, self.known_failures) else None
 
     def _test_failure_findings(self, result: dict) -> list[dict]:
         answer, sequence = result['answer'], result['sequence']
@@ -6753,7 +6805,9 @@ class Coordinator:
 
         proof = self._test_proof(answer.get('reviewed_snapshot'), result=result)
         if record := proof.get('operator_test_evidence'):
-            return close(f"operator verification {record}: configured test command exit 0 on this tree")
+            return close(f"operator verification {record}: configured test command "
+                         + ('failed only on declared known failures' if proof.get('inherited_failures') else 'exit 0')
+                         + ' on this tree')
         if (source := proof.get('reused_test_evidence')) is not None:
             if all(source > row['origin_round'] for row in opened):
                 return close('configured test command: observed successful run' if source == sequence else
@@ -6769,6 +6823,7 @@ class Coordinator:
                    'summary': ("the configured test command fails in the reviewer's own run "
                                f"(exit status {failed['exit_code']})"),
                    'failure_scenario': ('the configured tests do not pass; repair the failure and rerun the configured command'
+                                        + known_failures.undeclared_text(failed.get('output'), self.known_failures)
                                         + (':\n' + tail if tail else ''))}
         index = sum(row['source'] == 'test-failure' and row['origin_round'] == sequence
                     for row in self.state['finding_ledger'])
@@ -6941,14 +6996,19 @@ class Coordinator:
 
     def _test_instruction(self, tree: Optional[str] = None, *, reuse_only=False) -> str:
         """Use the same evidence decision in the prompt and in the configured-test checks."""
-        if self._test_proof(tree):
-            return f'The configured test passed on this tree: {self.args.test_command}'
+        rule = ('\n' + KNOWN_FAILURES_RULE.format(ids=', '.join(self.known_failures))
+                if self.known_failures and self.args.test_command else '')   # WI-KIF; a no-test run ignores the declaration
+        if proof := self._test_proof(tree):
+            if inherited := proof.get('inherited_failures'):
+                return (f"The configured test passed on this tree apart from declared known failures "
+                        f"({', '.join(inherited['failed'])}): {self.args.test_command}" + rule)
+            return f'The configured test passed on this tree: {self.args.test_command}' + rule
         if reuse_only:
             return ''
         if self.args.test_command is None:
             return ('No test command is configured for this review: do not run tests; mark any claim that needs a test run '
                     'as unverified, and list the read commands you ran in self_run_evidence.')
-        return f'Run this test command exactly as written in one Bash call: {self.args.test_command}'
+        return f'Run this test command exactly as written in one Bash call: {self.args.test_command}' + rule
 
     def _refuse_report_accept(self) -> None:
         if self.state['config'].get('review_report'):
@@ -8157,6 +8217,8 @@ class Coordinator:
                 candidate = {**receipt, 'answer': answer}
                 proof = self._test_proof(before, candidate)
                 receipt.update(self._test_provenance(proof, seq))
+            if report_mode and (inherited := self._report_inherited(answer)):   # WI-KIF: noted for the REPORTED report
+                receipt['inherited_failures'] = inherited
             if approves_exec and self.args.test_command is None and report_mode:   # LG2-b2
                 receipt['static_untested_approval'] = True
             elif approves_exec and not (self.configured_test_succeeded(answer) if report_mode else proof):
@@ -9147,7 +9209,17 @@ class Coordinator:
         """The operator record that settles the EXEC configured-test check for this exact tree, or None (never in report mode)."""
         if self.state.get('config', {}).get('review_report') or not self.args.test_command:
             return None
-        return opv.passing_test_record(self, tree, lambda command: command_invokes_test(command, self.args.test_command))
+        return opv.passing_test_record(self, tree, lambda command: command_invokes_test(command, self.args.test_command),
+                                       accepts=(lambda row: row['exit_code'] == 0 or bool(self._record_inherited(row)))
+                                       if self.known_failures else None)
+
+    def _record_inherited(self, row: dict) -> Optional[dict]:
+        """WI-KIF: an operator record that failed only on declared known failures (its log copy is read only then)."""
+        if row.get('exit_code') == 0 or not self.known_failures:
+            return None
+        try: text = Path(row['log_evidence']).read_text(encoding='utf-8', errors='replace')
+        except OSError: return None
+        return known_failures.inherited({'exit_code': row.get('exit_code'), 'output': text}, self.known_failures)
 
     def _test_proof(self, tree: str, current: Optional[dict] = None, *, result: Optional[dict] = None) -> dict:
         """Passing proof for the exact tree and configured command. Only tool observations count."""
@@ -9192,13 +9264,20 @@ class Coordinator:
             if observation := self._latest_test_observation(rows):
                 source = sequence
                 break
-        if observation and observation['exit_code'] == 0 and (not record or source == current_sequence):
-            return {'reused_test_evidence': source}
-        return {'operator_test_evidence': record['id']} if record else {}
+        if (observation and observed_test_succeeded(observation, command, self.known_failures)
+                and (not record or source == current_sequence)):
+            inherited = observation['exit_code'] != 0 and inherited_test_run(observation, command, self.known_failures)
+            return {'reused_test_evidence': source, **({'inherited_failures': inherited} if inherited else {})}
+        if not record:
+            return {}
+        inherited = self._record_inherited(record)
+        return {'operator_test_evidence': record['id'], **({'inherited_failures': inherited} if inherited else {})}
 
     @staticmethod
     def _test_provenance(proof: dict, sequence: int) -> dict:
-        return {} if proof.get('reused_test_evidence') == sequence else proof
+        if proof.get('reused_test_evidence') == sequence:   # WI-KIF: the turn's own inherited run is still noted
+            return {key: value for key, value in proof.items() if key == 'inherited_failures'}
+        return proof
 
     def _discard_reviewer_result(self, result: dict, reason: str) -> None:
         """Mark the result discarded and update its receipt. Callers must save state."""
@@ -9216,14 +9295,14 @@ class Coordinator:
             provenance = {**provenance, 'test_evidence_validated': True}
         if all(turn.get(key) == value for key, value in provenance.items()):
             return
-        for key in ('operator_test_evidence', 'reused_test_evidence'):
+        for key in ('operator_test_evidence', 'reused_test_evidence', 'inherited_failures'):
             turn.pop(key, None)
         turn.update(provenance)
         atomic_json(self.evidence / f"{turn['sequence']:03d}-{turn['phase'].lower()}-{turn['role']}.receipt.json", turn)
 
     def _observed_test(self, answer: dict):
         return next((row['command'] for row in answer.get('observed_commands', [])
-                     if observed_test_succeeded(row, self.args.test_command)), None)
+                     if observed_test_succeeded(row, self.args.test_command, self.known_failures)), None)
 
     def _capture_security_baseline(self) -> dict:
         """D-6: the W01 delivery baseline for scripts/security_preflight.py, captured when the W state is created,
@@ -10296,10 +10375,13 @@ class Coordinator:
         except OSError as exc:
             reason = f'could not run: {exc}'
         changed = git_snapshot(self.workspace)[0] != before
-        reason = reason or ('changed the tree' if changed else '' if code == 0 else f'exit {code}')
+        inherited = (self.known_failures and not reason and not changed and type(code) is int and code != 0   # WI-KIF
+                     and known_failures.inherited({'exit_code': code, 'output': log.read_text(encoding='utf-8', errors='replace')},
+                                                  self.known_failures))
+        reason = reason or ('changed the tree' if changed else '' if code == 0 or inherited else f'exit {code}')
         self.progress('quality-writer', writer=label, state='local test ' + ('passed' if not reason else 'failed'), detail=reason)
         return {'command': str(self.args.test_command), 'exit': code, 'tree_changed': changed, 'passed': not reason,
-                'reason': reason, 'log': str(log)}
+                'reason': reason, 'log': str(log), **({'inherited_failures': inherited} if inherited else {})}
 
     def _writer_replay(self) -> None:
         """§2: kept writes start a new EXEC convergence (the polish-fix transition, counted like a FINISH write): the EXEC
@@ -11184,7 +11266,8 @@ class Coordinator:
             self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
             reason = TEST_EVIDENCE_HOLD
             if failure := self._latest_completed_test_failure(answer.get('observed_commands', [])):
-                reason += f". The configured test command failed (exit status {failure['exit_code']})."
+                reason += (f". The configured test command failed (exit status {failure['exit_code']})"
+                           + known_failures.undeclared_text(failure.get('output'), self.known_failures) + '.')
                 output = ' '.join(str(failure.get('output') or '')[-2000:].split())
                 if output:
                     reason += f' Test output — {output}'

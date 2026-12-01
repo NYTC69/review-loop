@@ -6,7 +6,8 @@ the note) to the EXEC reviewer, shadow and gate prompts and, since v3.7.1, the F
 One change does not void it (v3.7.2): a DOCS writer change limited to DOCS allowlist paths re-binds a current record to the
 new tree (`carry_docs_only`); the record lists the carry-over in `carried` and its prompt entry says so. It is prompt
 evidence, with one exception: a current record for the exact reviewed tree whose command is the configured test command
-and whose exit code is 0 settles the EXEC and DOCS configured-test checks for that tree (`passing_test_record`)."""
+and whose exit code is 0 settles the EXEC and DOCS configured-test checks for that tree (`passing_test_record`); since
+v3.21.0 a record whose log fails only on the work item's declared known failures settles them too."""
 import copy
 import hashlib
 import os
@@ -123,14 +124,16 @@ def current_for_acceptance(co, tree_sha256: str) -> list:
             if row['status'] == 'current' and row['tree_sha256'] == tree_sha256 and _intact(row)]
 
 
-def passing_test_record(co, tree_sha256, invokes_test):
-    """Read the newest current, intact record for this exact tree whose command invokes the configured test with exit code 0."""
+def passing_test_record(co, tree_sha256, invokes_test, accepts=None):
+    """Read the newest current, intact record for this exact tree whose command invokes the configured test with exit code 0.
+    `accepts(row)` replaces the exit-code-0 rule (WI-KIF: a run that failed only on declared known failures also passes)."""
     if not tree_sha256:
         return None
+    accepts = accepts or (lambda row: row['exit_code'] == 0)
     return next((row for row in reversed(co.state.get('operator_verifications', []))
                  if row['status'] == 'current' and row['tree_sha256'] == tree_sha256
-                 and type(row.get('exit_code')) is int and row['exit_code'] == 0
-                 and invokes_test(row.get('command', '')) and _intact(row)), None)
+                 and type(row.get('exit_code')) is int and invokes_test(row.get('command', ''))
+                 and _intact(row) and accepts(row)), None)
 
 
 def _scan(co, text: str) -> None:   # the fresh-role history scan the shadow and gate prompts get, on the block alone

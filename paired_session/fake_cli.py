@@ -157,6 +157,7 @@ def emit_claude(answer, session, extra_commands=None):
             print(json.dumps({'type': 'user', 'message': {'content': [{
                 'type': 'tool_result', 'tool_use_id': tool_id,
                 'content': (('line\n' * 20000) if os.environ.get('FAKE_HUGE_OUTPUT') else
+                            os.environ['FAKE_REVIEW_TEST_OUTPUT'] if test_failure and os.environ.get('FAKE_REVIEW_TEST_OUTPUT') else   # WI-KIF
                             'FAILED fake configured test' if test_failure else
                             ('fake sandbox failure without OS marker' if sandbox_denial and os.environ.get('FAKE_SANDBOX_NO_OS_MARKER') else
                              'zsh: operation not permitted: ' + command.split()[-1] if sandbox_denial else 'fake result')),
@@ -976,7 +977,8 @@ def main():
         if mode and os.environ.get('FAKE_MUTATION_ROLE', 'Role: reviewer,') in prompt and not (once and Path(once).exists()):
             if once: Path(once).write_text('mutated\n')
             mutate(mode)
-        command_events = ([{'command': configured_test, 'exit_code': 1, 'output': 'FAILED fake test'}]
+        command_events = ([{'command': configured_test, 'exit_code': 1,   # WI-KIF: FAKE_REVIEW_TEST_OUTPUT sets the failing output
+                            'output': os.environ.get('FAKE_REVIEW_TEST_OUTPUT', 'FAILED fake test')}]
                           if vendor == 'codex' and role == 'reviewer' and phase == 'EXEC'
                           and configured_test and os.environ.get('FAKE_REVIEW_TEST_FAILURE') else None)
         if (command_events is None and vendor == 'codex' and role == 'reviewer' and phase == 'EXEC' and configured_test

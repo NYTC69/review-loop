@@ -15,8 +15,10 @@ import re
 from collections import Counter
 
 try:
+    from paired_session import known_failures
     from paired_session import leak_scan
 except ModuleNotFoundError:
+    import known_failures
     import leak_scan
 
 SECTIONS = (('CRITICAL', 'Critical'), ('SECURITY', 'Security'), ('MAJOR', 'Important'), ('MINOR', 'Suggestions'))
@@ -180,6 +182,7 @@ def _verdicts(state: dict) -> list:
               if receipt.get('stage') == 'SECURITY')]
 
 
+KNOWN_FAILURES_HEADING = '## 已接受的继承失败（known-failure）'
 SPLIT_RISKS = {'data-loss': 'Data loss', 'security': 'Security', 'money': 'Money'}
 
 
@@ -212,6 +215,8 @@ def delivery_section(state: dict) -> str:
                     if item['id'] in targets and item['basis'] == 'criterion']
         if criteria:
             lines += ['', '### Unmet criteria (gate FAIL)', *[f"- {criterion}" for criterion in criteria]]
+    if known := known_failures.report_lines(state):   # WI-KIF
+        lines += ['', KNOWN_FAILURES_HEADING, *known]
     if state.get('operator_rulings'):
         lines += ['', '## 操作者撤回（operator rulings）', *[
             f"- {row['id']} (operator): {', '.join(row['finding_ids'])}: {row['reason']}"
@@ -302,5 +307,7 @@ def render(state: dict) -> str:
         count = len({row['id'] for group in found for row in (group[:1] if _same_credential(group) else group)})
         lines += ['', f'## {title} ({count})']
         lines += [_line(group, severity) for group in found] or ['- none']
+    if known := known_failures.report_lines(state):   # WI-KIF
+        lines += ['', KNOWN_FAILURES_HEADING, *known]
     lines += ['', '## Recommended Actions', *(f'{index}. {text}' for index, text in enumerate(RECOMMENDED, 1)), '']
     return '\n'.join(lines)

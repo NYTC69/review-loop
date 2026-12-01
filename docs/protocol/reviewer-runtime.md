@@ -9,4 +9,5 @@ reviewer-role turn (the POLISH-Q specialists and the review-pr report mode), and
 reviewer-type turn runs workspace-write since v3.6.0 so a configured test can write build output and caches; the coordinator
 undoes any change to HEAD, the branch, the index, a tracked file or a non-ignored untracked file and dispatches the turn once
 more, while ignored paths stay free.
+A work item may declare known inherited failures with `known-failure: <test id>` lines: a configured-test run whose only failing tests are declared counts as passing evidence; a reviewer does not report a declared failure unless the change makes it fail for a different reason than on the base, and any other failing test is a finding.
 The legacy launcher scripts (`run_claude_reviewer.py`, `run_codex_reviewer.py`) were removed with the legacy workflow.

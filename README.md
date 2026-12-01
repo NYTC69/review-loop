@@ -581,6 +581,11 @@ The run freezes the declaration when it starts. For a held run, use `abort` (the
 then start a new run with the declaration in its work item. On a dirty lane, the new run uses HEAD as its base.
 Its change includes the earlier uncommitted edits, and the new PLAN author sees the already-implemented tree.
 
+**Known inherited failures** — When the base already fails some tests, declare each one with a `known-failure: <test id>` line in the work item (one per test).
+To find the ids, run the configured test command on the base and copy the ids from its `FAILED`/`ERROR` lines (pytest) or its `FAIL:`/`ERROR:` headers (unittest, as `module.Class.method`).
+The run freezes the lines at start; an edit takes effect at the next `resume`, which prints a NOTE and records the change.
+Only pytest and unittest output with one complete summary is matched; anything else (another framework, a truncated log, `-x` or `--failfast`) blocks as before. The delivery report lists the declared failures the run accepted.
+
 **Run Directory** — Each run's state, evidence, findings ledger, usage and reports live in its run
 directory under `<repo>/.review-loop/runs/<UUID>/` (gitignored); legacy `.review-loop/sessions/` files are left on disk and never read.
 
@@ -598,7 +603,8 @@ evidence, a REVISE becomes `APPROVE_WITH_ADVISORY`. EXEC requires a passing conf
 and the persistent reviewer's own evidence from checks they ran. Read-only roles can reuse the latest completed
 tool-observed pass for the exact command and tree. A newer eligible failure supersedes that pass. An intact,
 passing host record attached with `attach-verification` also supplies proof and still settles a sandbox-only
-failure. The roles review independently, and missing host verification is never a finding. When test evidence
+failure. A run that fails only on tests declared with `known-failure:` lines counts as passing; any other failing test still blocks.
+The roles review independently, and missing host verification is never a finding. When test evidence
 is the only obstacle, the run HOLDs without using a round. The coordinator rechecks reused proof before the gate.
 Open advisory rows go to the run's `backlog.md` and, at `accept`, to the workspace `BACKLOG.md` (not when it is a symbolic link,
 not a regular file or ignored by git; then they stay in `backlog.md`). Since v3.17.0 accept writes only the rows still open

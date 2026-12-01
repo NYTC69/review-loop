@@ -1,0 +1,364 @@
+"""WI-KIF (v3.21.0): `known-failure:` work-item lines. A configured-test run that fails only on declared tests counts as
+passing evidence; any other failure blocks as before; without a declaration nothing changes."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import types
+import unittest
+from unittest.mock import patch
+
+from paired_session import known_failures as kf
+from paired_session import operator_verification as opv
+from paired_session import review_report
+from paired_session import test_real_coordinator as trc
+from paired_session import test_worktree_lifecycle as twl
+
+rc = trc.rc
+HELPERS = ('tearDown', '_assert_no_real_provider_cli', '_guarded_test_popen', 'fake_codex_cli', 'fake_claude_cli', 'command')
+A, B, C = 'tests.test_m.T.test_a', 'tests.test_m.T.test_b', 'tests.test_m.T.test_c'
+HEADING = '## 已接受的继承失败（known-failure）'
+
+
+def unittest_output(*failing, new_style=True, errors=()):
+    """unittest's text output: one header per failure (3.11+ prints the full id, <=3.10 the class) and the summary."""
+    def header(kind, test):
+        owner, method = test.rsplit('.', 1)
+        return [kind + f': {method} ({test if new_style else owner})', '-' * 70, 'Traceback (most recent call last):',
+                '  File "tests/test_m.py", line 5', 'AssertionError: 1 != 2', '']
+    lines = ['F' * len(failing) + 'E' * len(errors) + '.', '=' * 70]
+    for test in failing:
+        lines += header('FAIL', test)
+    for test in errors:
+        lines += header('ERROR', test)
+    parts = [f'failures={len(failing)}'] * bool(failing) + [f'errors={len(errors)}'] * bool(errors)
+    return '\n'.join(lines + ['-' * 70, f'Ran {len(failing) + len(errors) + 1} tests in 0.002s', '',
+                              f"FAILED ({', '.join(parts)})", ''])
+
+
+def pytest_output(*failing, passed=3, errors=()):
+    lines = ['=' * 29 + ' test session starts ' + '=' * 30, f'collected {len(failing) + len(errors) + passed} items', '',
+             '=' * 35 + ' FAILURES ' + '=' * 35, '_' * 20 + ' test_x ' + '_' * 20, 'E   assert 1 == 2',
+             '=' * 27 + ' short test summary info ' + '=' * 28]
+    lines += [f'FAILED {test} - assert 1 == 2' for test in failing] + [f'ERROR {test} - fixture missing' for test in errors]
+    parts = [f'{len(failing)} failed'] * bool(failing) + [f'{passed} passed'] + [f'{len(errors)} error'
+                                                                                + ('s' if len(errors) > 1 else '')] * bool(errors)
+    return '\n'.join(lines + ['=' * 20 + f" {', '.join(parts)} in 0.12s " + '=' * 20, ''])
+
+
+class ParserTests(unittest.TestCase):
+    def test_declared_markers(self):   # S15
+        text = ('# Item\nThe old `known-failure:` lines are mentioned inline here: known-failure: x is prose.\n'
+                f'known-failure: {A}\n- known-failure: `{B}`\n> * known-failure: "{C}"\n  known-failure:   {A}  \n'
+                'known-failure:\n')
+        self.assertEqual(kf.declared(text), [A, B, C])
+        self.assertEqual(kf.declared('# Item\nnothing declared\n'), [])
+
+    def test_pytest_ids_and_counts(self):
+        self.assertEqual(kf.failing_ids(pytest_output('tests/test_x.py::test_a', 'tests/test_x.py::test_b[1-2]')),
+                         {'tests/test_x.py::test_a', 'tests/test_x.py::test_b[1-2]'})
+        self.assertEqual(kf.failing_ids(pytest_output('tests/test_x.py::test_a', errors=('tests/test_x.py::test_e',))),
+                         {'tests/test_x.py::test_a', 'tests/test_x.py::test_e'})
+        quiet = 'FAILED tests/test_x.py::test_a - assert 0\n1 failed, 2 passed, 1 warning in 0.05s\n'   # -q
+        self.assertEqual(kf.failing_ids(quiet), {'tests/test_x.py::test_a'})
+        same_test = 'FAILED t.py::test_a - x\nERROR t.py::test_a - teardown\n=== 1 failed, 1 error in 1.00s ===\n'
+        self.assertEqual(kf.failing_ids(same_test), {'t.py::test_a'})
+
+    def test_unknown_outputs_do_not_match(self):   # S4
+        ok = pytest_output('t.py::test_a')
+        for label, output in (
+                ('other framework', '--- FAIL: TestA (0.00s)\nFAIL\nexit status 1\n'),
+                ('passing pytest', '5 passed in 0.10s\n'),
+                ('truncated (no summary)', ok.rsplit('\n', 2)[0]),
+                ('summary without ids (-rN)', '=== 1 failed, 2 passed in 0.1s ===\n'),
+                ('count mismatch', 'FAILED t.py::test_a - x\n=== 2 failed in 0.1s ===\n'),
+                ('two summaries', ok + ok),
+                ('stop banner', ok.replace('short test summary info', 'x') + '!!!!!!! stopping after 1 failures !!!!!!!\n'),
+                ('collection interrupted', 'ERROR t.py\n!!!!! Interrupted: 1 error during collection !!!!!\n=== 1 error in 0.2s ===\n'),
+                ('both formats', ok + unittest_output(A)),
+                ('unexpected successes', unittest_output(A).replace('failures=1', 'failures=1, unexpected successes=1')),
+                ('unittest headers missing', 'Ran 2 tests in 0.1s\n\nFAILED (failures=1)\n'),
+                ('two unittest summaries', unittest_output(A) + unittest_output(A)),
+                ('empty', '')):
+            with self.subTest(label):
+                self.assertIsNone(kf.failing_ids(output))
+
+    def test_unittest_new_old_and_subtest_headers(self):   # S5
+        self.assertEqual(kf.failing_ids(unittest_output(A, B)), {A, B})
+        self.assertEqual(kf.failing_ids(unittest_output(A, B, new_style=False)), {A, B})
+        self.assertEqual(kf.failing_ids(unittest_output(A, errors=(C,))), {A, C})
+        subtests = unittest_output(A, A).replace(f'FAIL: test_a ({A})', f'FAIL: test_a ({A}) (i=1)', 1)
+        self.assertEqual(kf.failing_ids(subtests), {A})
+        self.assertEqual(kf.failing_ids(unittest_output(A).replace('\n', '\r\n')), {A})   # CRLF
+        skipped = unittest_output(A).replace('failures=1', 'failures=1, skipped=2, expected failures=1')
+        self.assertEqual(kf.failing_ids(skipped), {A})
+
+    def test_inherited_needs_a_completed_row_and_a_declared_subset(self):
+        row = {'exit_code': 1, 'output': unittest_output(A)}
+        self.assertEqual(kf.inherited(row, [A, B]), {'declared': [A, B], 'failed': [A], 'not_failing': [B]})
+        self.assertEqual(kf.inherited({**row, 'exit_code': -1}, [A])['failed'], [A])   # S6: Claude Bash rows carry -1
+        for label, other, declared in (('undeclared', {}, [B]), ('no declaration', {}, []), ('no exit code', {'exit_code': None}, [A]),
+                                       ('started', {'evidence_kind': 'started-only'}, [A]),
+                                       ('unparsed', {'output': 'FAILED fake test'}, [A])):
+            with self.subTest(label):
+                self.assertIsNone(kf.inherited({**row, **other}, declared))
+        self.assertIsNone(rc.inherited_test_run({**row, 'command': 'python3 -m unittest',
+                                                 'output': 'Command timed out after 10m 0s\n' + row['output']},
+                                                'python3 -m unittest', (A,)))
+        self.assertIsNone(rc.inherited_test_run({**row, 'command': 'python3 -m unittest -v'}, 'python3 -m unittest', (A,)))
+
+    def test_undeclared_text(self):
+        self.assertEqual(kf.undeclared_text(unittest_output(A, B), ()), '')
+        self.assertEqual(kf.undeclared_text(unittest_output(A, B), (A,)),
+                         '; failing tests not declared as known failures: ' + B)
+        self.assertIn('could not be matched to the declared known failures', kf.undeclared_text('FAILED fake test', (A,)))
+
+
+class KnownFailureFlow(unittest.TestCase):
+    locals().update({name: getattr(trc.RealCoordinatorTests, name) for name in HELPERS})
+
+    def setUp(self):
+        trc.RealCoordinatorTests.setUp(self)
+        passing = patch.dict(os.environ, {'FAKE_CODEX_LONG': 'yield'})
+        passing.start()
+        self.addCleanup(passing.stop)
+
+    def coordinator(self, *extra, declare=(), vendor='codex'):
+        self.workitem.write_text('# Toy\nCreate sum_ints; reject booleans.\n' + ''.join(f'- known-failure: `{test}`\n'
+                                                                                         for test in declare))
+        self.run_dir = self.root / ('run-' + str(len(list(self.root.glob('run-*')))))
+        co = rc.Coordinator(rc.parser().parse_args(self.command(
+            '--reviewer-vendor', vendor, '--gate-vendor', 'codex', '--shadow', 'off', '--adversarial-gate', 'off',
+            '--skip-probe', *extra)[2:]))
+        co.state.update(phase='EXEC', next='author')
+        co.author_turn()
+        return co
+
+    def review(self, co, output):
+        with patch.dict(os.environ, {'FAKE_REVIEW_TEST_FAILURE': '1', 'FAKE_REVIEW_TEST_OUTPUT': output}):
+            co.reviewer_turn()
+
+    @staticmethod
+    def receipt(co, role):
+        return next(turn for turn in reversed(co.state['turns']) if turn['role'] == role)
+
+    def assert_inherited_done(self, co, failed, not_failing):
+        self.assertEqual(co.state['status'], 'DONE', co.state.get('hold_reason'))
+        self.assertFalse([row for row in co.state['finding_ledger'] if row['source'] == 'test-failure'])
+        receipt = self.receipt(co, 'reviewer')
+        self.assertEqual(receipt['inherited_failures'], {'declared': sorted([*failed, *not_failing]), 'failed': failed,
+                                                         'not_failing': not_failing})
+        saved = json.loads((co.evidence / f"{receipt['sequence']:03d}-exec-reviewer.receipt.json").read_text())
+        self.assertEqual(saved['inherited_failures'], receipt['inherited_failures'])
+
+    def test_subset_approves(self):   # S1, AC2
+        co = self.coordinator(declare=(A,))
+        self.assertEqual(co.state['config']['known_failures'], [A])
+        self.assertIn(rc.KNOWN_FAILURES_RULE.format(ids=A), co._test_instruction(None))
+        self.review(co, unittest_output(A))
+        self.assert_inherited_done(co, [A], [])
+        self.assertEqual(co._test_instruction(rc.git_snapshot(self.workspace)[0]),
+                         f'The configured test passed on this tree apart from declared known failures ({A}): '
+                         'python3 -m unittest\n' + rc.KNOWN_FAILURES_RULE.format(ids=A))
+
+    def test_new_failure_blocks(self):   # S2, AC3
+        for output, named in ((unittest_output(A, B), 'failing tests not declared as known failures: ' + B),
+                              ('FAILED fake test', 'could not be matched to the declared known failures')):
+            with self.subTest(named=named):
+                co = self.coordinator(declare=(A,))
+                self.review(co, output)
+                self.assertEqual((co.state['status'], co.state['next'], co.state['hold_reason']),
+                                 ('HOLD', 'reviewer', rc.TEST_EVIDENCE_HOLD))
+                [row] = co.blocking_open_findings()
+                self.assertEqual(row['source'], 'test-failure')
+                self.assertIn(named, row['failure_scenario'])
+                self.assertNotIn('inherited_failures', self.receipt(co, 'reviewer'))
+
+    def test_declared_now_passing_noted(self):   # S3
+        co = self.coordinator(declare=(A, C))
+        self.review(co, unittest_output(A))
+        self.assert_inherited_done(co, [A], [C])
+        lines = kf.report_lines(co.state)
+        self.assertIn(f'- EXEC #{self.receipt(co, "reviewer")["sequence"]} reviewer：失败 {A}（均已声明）；未失败（已修复或未运行） {C}', lines)
+
+    def test_claude_bash_row(self):   # S6
+        co = self.coordinator(declare=(A,), vendor='claude')
+        self.review(co, pytest_output(A, passed=4))
+        self.assert_inherited_done(co, [A], [])
+        co = self.coordinator(declare=(A,), vendor='claude')
+        self.review(co, pytest_output(A, B))
+        self.assertEqual(co.state['hold_reason'], rc.TEST_EVIDENCE_HOLD)
+
+    def attach(self, co, output, exit_code=1):
+        log = self.root / 'host-tests.log'
+        log.write_text(output)
+        args = types.SimpleNamespace(command=co.args.test_command, cwd=None, exit_code=exit_code, log=str(log),
+                                     log_sha256=hashlib.sha256(log.read_bytes()).hexdigest(), note='ran on the host')
+        return opv.attach(co, args, rc.git_snapshot(self.workspace)[0], rc.atomic_json)
+
+    def test_operator_record_inherited(self):   # S7, AC4
+        co = self.coordinator(declare=(A,))
+        tree = rc.git_snapshot(self.workspace)[0]
+        self.attach(co, unittest_output(A, B))
+        self.assertIsNone(co._operator_test_record(tree))
+        self.attach(co, unittest_output(A))
+        self.assertEqual(co._operator_test_record(tree)['id'], 'V002')
+        self.review(co, 'FAILED fake test')   # the sandbox run is unparsed: the record settles it
+        self.assertEqual(co.state['status'], 'DONE', co.state.get('hold_reason'))
+        receipt = self.receipt(co, 'reviewer')
+        self.assertEqual((receipt['operator_test_evidence'], receipt['inherited_failures']['failed']), ('V002', [A]))
+        plain = self.coordinator()   # no declaration: an exit-1 record never settles anything (v3.20)
+        self.attach(plain, unittest_output(A))
+        self.assertIsNone(plain._operator_test_record(rc.git_snapshot(self.workspace)[0]))
+
+    def test_gate_recheck_inherited(self):   # S8, AC4
+        co = self.coordinator('--adversarial-gate', 'on', declare=(A,))
+        self.review(co, unittest_output(A))
+        self.assertEqual((co.state['status'], co.state['next']), ('ACTIVE', 'gate'), co.state.get('hold_reason'))
+        tree = rc.git_snapshot(self.workspace)[0]
+        reviewer = self.receipt(co, 'reviewer')
+        self.assertFalse(co._exec_split_test_failed(tree, reviewer['answer']))
+        reviewer['reused_test_evidence'] = reviewer['sequence'] - 1   # as a receipt that reused the evidence
+        self.assertFalse(co._gate_lacks_test_proof(reviewer['sequence']))
+        co.state['config'].pop('known_failures')
+        self.assertTrue(co._exec_split_test_failed(tree, reviewer['answer']))
+
+    def test_docs_stage_inherited(self):   # S9, AC4
+        co = self.coordinator(declare=(A,))
+        tree = rc.git_snapshot(self.workspace)[0]
+        answer = {'status': 'APPROVE', 'full_review': [], 'observed_commands': [
+            {'command': co.args.test_command, 'exit_code': 1, 'output': unittest_output(A), 'source': 'command_execution'}]}
+
+        def invoke(role, phase, prompt, schema, fresh=False):
+            co.state['turns'].append({'sequence': 99, 'role': role, 'phase': phase, 'snapshot_before': tree})
+            return {'sequence': 99, 'answer': answer, 'snapshot': tree}   # an invoke result carries its tree
+
+        def docs_review():
+            with patch.object(co, 'invoke', side_effect=invoke), patch.object(co, 'materialize_review_context'), \
+                    patch.object(co, '_docs_budget'), patch.object(co, 'render'):
+                return co._docs_review_turn(tree, ['docs/guide.md'])
+
+        self.assertEqual(docs_review()['status'], 'APPROVE')
+        self.assertEqual(self.receipt(co, 'reviewer')['inherited_failures']['failed'], [A])
+        co.state['config'].pop('known_failures')   # the same run without the declaration fails as in v3.20
+        with self.assertRaisesRegex(RuntimeError, 'DOCS reviewer did not observe a successful run'):
+            docs_review()
+
+    def test_report_run_section(self):   # S10, AC5
+        co = self.coordinator(declare=(A,))
+        co.state['config']['review_report'] = True
+        rows = {'observed_commands': [{'command': co.args.test_command, 'exit_code': 1, 'output': unittest_output(A),
+                                       'source': 'command_execution'}]}
+        self.assertTrue(co.configured_test_succeeded(rows))
+        self.assertFalse(co.configured_test_failed(rows))
+        self.assertEqual(co._report_inherited(rows)['failed'], [A])
+        co.state['turns'].append({'sequence': 7, 'role': 'reviewer', 'phase': 'EXEC',
+                                  'inherited_failures': co._report_inherited(rows)})
+        report = review_report.render(co.state)
+        self.assertIn(HEADING + f'\n- 声明：`{A}`\n- EXEC #7 reviewer：失败 {A}（均已声明）\n', report)
+        mixed = {'observed_commands': [{**rows['observed_commands'][0], 'output': unittest_output(A, B)}]}
+        self.assertFalse(co.configured_test_succeeded(mixed))
+        co.state['config']['test_command'] = None   # a no-test report run ignores the declaration
+        self.assertNotIn(HEADING, review_report.render(co.state))
+
+    def test_no_declaration_byte_identical(self):   # S12, AC7
+        co = self.coordinator()
+        self.assertNotIn('known_failures', co.state['config'])
+        self.assertEqual(co._test_instruction(None), 'Run this test command exactly as written in one Bash call: python3 -m unittest')
+        self.review(co, unittest_output(A))
+        [row] = co.blocking_open_findings()
+        self.assertEqual(row['failure_scenario'].split(':\n')[0],
+                         'the configured tests do not pass; repair the failure and rerun the configured command')
+        self.assertEqual(co.state['hold_reason'], rc.TEST_EVIDENCE_HOLD)
+        self.assertNotIn('inherited_failures', self.receipt(co, 'reviewer'))
+        self.assertEqual(kf.report_lines(co.state), [])
+        self.assertIsNone(kf.summary(co.state))
+        self.assertNotIn(HEADING, review_report.delivery_section(co.state))
+        self.assertFalse([key for key in json.loads(co.state_path.read_text()) if 'known_failure' in key])
+
+
+class KnownFailureResumeTests(unittest.TestCase):   # S11, S13, S14 through the coordinator CLI, both lifecycle modes
+    locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in twl._HELPERS})
+
+    def state(self):
+        return json.loads((self.run_dir / 'state.json').read_text())
+
+    def test_resume_refreeze_and_accept_report(self):   # S11, S14, AC6, AC8
+        env = {'FAKE_REVIEW_TEST_FAILURE': '1', 'FAKE_REVIEW_TEST_OUTPUT': unittest_output(A, B)}
+        for mode in (('--lifecycle-mode', 'off', '--shadow', 'off'), ('--lifecycle-mode', 'on', '--max-invocations', '80')):
+            with self.subTest(mode=mode[1]), patch.dict(os.environ, env):
+                self.run_dir = self.root / ('run-' + mode[1])
+                self.workitem.write_text(f'# Toy\nCreate sum_ints; reject booleans.\nknown-failure: {A}\n')
+                held = self.run_coordinator(*mode)
+                self.assertIn('HOLD', held.stdout, held.stdout + held.stderr)
+                state = self.state()
+                self.assertEqual(state['hold_reason'], rc.TEST_EVIDENCE_HOLD)
+                [row] = [row for row in state['finding_ledger'] if row['source'] == 'test-failure']
+                self.assertIn('failing tests not declared as known failures: ' + B, row['failure_scenario'])
+                self.workitem.write_text(self.workitem.read_text() + f'known-failure: {B}\n')
+                resumed = self.run_operator_action('resume', *mode)
+                note = f'NOTE: known-failure lines changed: +{B} (recorded; applies from this resume)'
+                self.assertEqual(resumed.stdout.count(note), 1, resumed.stdout + resumed.stderr)
+                self.assertIn(twl.DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+                state = self.state()
+                self.assertEqual(state['config']['known_failures'], [A, B])
+                [change] = state['known_failure_refreezes']
+                self.assertEqual((change['from'], change['to']), ([A], [A, B]))
+                self.assertEqual(state['role_dispatch_manifest']['config_sha256'], rc.hashlib.sha256(json.dumps(
+                    state['config'], sort_keys=True, separators=(',', ':')).encode()).hexdigest())
+                accepted = self.run_operator_action('accept', *mode)
+                self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+                [report] = list(self.run_dir.rglob('delivery-report.md'))
+                text = report.read_text()
+                self.assertIn(HEADING + f'\n- 声明：`{A}`、`{B}`\n- resume 时变更（', text)
+                self.assertIn(f'reviewer：失败 {A}, {B}（均已声明）', text)
+                [acceptance] = list(self.run_dir.rglob('acceptance.json'))
+                record = json.loads(acceptance.read_text())['known_failures']
+                self.assertEqual(record['declared'], [A, B])
+                self.assertIn({'failed': [A, B], 'not_failing': []},
+                              [{key: row[key] for key in ('failed', 'not_failing')} for row in record['receipts']])
+
+    def test_refused_to_author_saves_nothing(self):   # AC6
+        self.workitem.write_text(f'# Toy\nknown-failure: {A}\n')
+        mode = ('--lifecycle-mode', 'off', '--shadow', 'off')
+        done = self.run_coordinator(*mode)
+        self.assertIn(twl.DONE, done.stdout, done.stdout + done.stderr)
+        before = self.state()
+        self.workitem.write_text(self.workitem.read_text() + f'known-failure: {B}\n')
+        refused = self.run_operator_action('resume', '--to-author', *mode)
+        self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+        self.assertNotIn('known-failure lines changed', refused.stdout)
+        self.assertEqual(self.state()['config'], before['config'])
+        self.assertNotIn('known_failure_refreezes', self.state())
+
+    def test_quality_writer_local_test_honours_the_declaration(self):   # the coordinator's own run (D09 §2 executor)
+        output = self.root / 'host-output.txt'
+        for declare, passed in (((A,), True), ((B,), False), ((), False)):
+            with self.subTest(declare=declare):
+                self.workitem.write_text('# Toy\n' + ''.join(f'known-failure: {test}\n' for test in declare))
+                self.run_dir = self.root / ('local-' + str(len(declare)) + ''.join(declare))
+                co = rc.Coordinator(rc.parser().parse_args(self.command('--lifecycle-mode', 'on')[2:]))
+                output.write_text(unittest_output(A))
+                script = self.root / 'red.sh'
+                script.write_text(f'cat {output}\nexit 1\n')
+                co.args.test_command = '/bin/sh ' + str(script)
+                run = co._test_run('baseline')
+                self.assertEqual((run['passed'], run['exit'], run['reason']), (passed, 1, '' if passed else 'exit 1'))
+                self.assertEqual(run.get('inherited_failures', {}).get('failed'), [A] if passed else None)
+
+    def test_old_run_resume_unchanged(self):   # S13, AC7
+        mode = ('--lifecycle-mode', 'off', '--shadow', 'off')
+        held = self.run_coordinator(*mode, '--stop-after-plan')
+        self.assertIn('HOLD', held.stdout, held.stdout + held.stderr)
+        before = self.state()
+        self.assertNotIn('known_failures', before['config'])
+        resumed = self.run_operator_action('resume', *mode)
+        self.assertIn(twl.DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        self.assertNotIn('known-failure', resumed.stdout)
+        state = self.state()
+        self.assertEqual(state['config'], before['config'])
+        self.assertNotIn('known_failure_refreezes', state)
+
+
+if __name__ == '__main__':
+    unittest.main()

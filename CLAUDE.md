@@ -27,7 +27,8 @@ in the same commit and name the change in the commit or report.
 
 Read-only roles reuse a passing configured test from the latest eligible completed tool observation for the exact
 command and workspace snapshot; a later eligible failure supersedes it. A current, intact, passing
-`attach-verification` record also supplies proof and settles sandbox-only failures. The persistent EXEC reviewer
+`attach-verification` record also supplies proof and settles sandbox-only failures. A run (or record) that fails only
+on tests the work item declares with `known-failure:` lines counts as passing. The persistent EXEC reviewer
 still reports commands it ran itself in `self_run_evidence`, also when approval uses a reused result. Missing host
 verification is never a finding.
 
