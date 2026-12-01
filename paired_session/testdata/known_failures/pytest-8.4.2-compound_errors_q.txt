@@ -1,0 +1,22 @@
+E
+==================================== ERRORS ====================================
+___________________________ ERROR at setup of test_s ___________________________
+
+    @pytest.fixture
+    def broken():
+>       raise RuntimeError('setup boom')
+E       RuntimeError: setup boom
+
+test_setup.py:5: RuntimeError
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+____________________________________ test_d ____________________________________
+
+    def test_d():
+>       assert 0
+E       assert 0
+
+test_declared.py:2: AssertionError
+=========================== short test summary info ============================
+FAILED test_declared.py::test_d - assert 0
+1 failed, 1 passed in 0.02s

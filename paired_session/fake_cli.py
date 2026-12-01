@@ -295,8 +295,8 @@ def main():
     prompt = sys.stdin.read()
     if '--print=' in args:   # ADR-21: agy, the prompt in one stream-json user event
         prompt = gemini_prompt(prompt)
-    reused_test = next((line.removeprefix('The configured test passed on this tree: ') for line in prompt.splitlines()
-                        if line.startswith('The configured test passed on this tree: ')), '')
+    reused_test = next((match.group(1) for line in prompt.splitlines() if (match := re.match(   # WI-KIF R3: the inherited form too
+        r'The configured test passed on this tree(?: apart from declared known failures \(.*?\))?: (.*)$', line))), '')
     append_commands = os.environ.get('FAKE_APPEND_REVIEWER_COMMAND')
     if append_commands and 'implementer. Phase: EXEC.' in prompt:
         with Path(os.environ['FAKE_APPEND_REVIEWER_COMMAND_FILE']).open('a') as target:

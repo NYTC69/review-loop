@@ -37,9 +37,15 @@ def unittest_output(*failing, new_style=True, errors=()):
 
 
 def pytest_output(*failing, passed=3, errors=()):
-    lines = ['=' * 29 + ' test session starts ' + '=' * 30, f'collected {len(failing) + len(errors) + passed} items', '',
-             '=' * 35 + ' FAILURES ' + '=' * 35, '_' * 20 + ' test_x ' + '_' * 20, 'E   assert 1 == 2',
-             '=' * 27 + ' short test summary info ' + '=' * 28]
+    """pytest's default output: as real pytest, one traceback header per erroring and per failing test (R3)."""
+    def head(test, prefix=''):
+        return ['_' * 20 + f" {prefix}{test.split('::', 1)[-1].replace('::', '.')} " + '_' * 20, 'E   assert 1 == 2']
+    lines = ['=' * 29 + ' test session starts ' + '=' * 30, f'collected {len(failing) + len(errors) + passed} items', '']
+    if errors:
+        lines += ['=' * 36 + ' ERRORS ' + '=' * 36] + [line for test in errors for line in head(test, 'ERROR at setup of ')]
+    if failing:
+        lines += ['=' * 35 + ' FAILURES ' + '=' * 35] + [line for test in failing for line in head(test)]
+    lines += ['=' * 27 + ' short test summary info ' + '=' * 28]
     lines += [f'FAILED {test} - assert 1 == 2' for test in failing] + [f'ERROR {test} - fixture missing' for test in errors]
     parts = [f'{len(failing)} failed'] * bool(failing) + [f'{passed} passed'] + [f'{len(errors)} error'
                                                                                 + ('s' if len(errors) > 1 else '')] * bool(errors)
@@ -116,10 +122,44 @@ class ParserTests(unittest.TestCase):
                 ('pytest-8.4.2-coll_continue', ['test_good.py::test_g', 'test_bad.py'])):
             with self.subTest(name, declared=declared):
                 self.assertIsNone(kf.inherited({'exit_code': 1, 'output': real(name)}, declared))
-                self.assertIn('could not be matched to the declared known failures', kf.undeclared_text(real(name), declared))
+                # R3: the FAILURES header of param_one corroborates the exact failing id, which the text then names
+                self.assertIn('failing tests not declared as known failures: test_p1.py::test_price[basic] - premium]'
+                              if name == 'pytest-8.4.2-param_one' else
+                              'could not be matched to the declared known failures', kf.undeclared_text(real(name), declared))
         long_id = 'test_p1.py::test_price[basic] - premium]'
         self.assertEqual(kf.inherited({'exit_code': 1, 'output': real('pytest-8.4.2-param_one')}, [long_id])['failed'], [long_id])
         self.assertEqual(kf.failing_ids(real('unittest-py3.9-one-run'), ['ut.T.test_a']), {'ut.T.test_a'})
+
+    def test_real_outputs_round_three(self):   # R3: real pytest 8.4.2 / Python 3.9 unittest output
+        # 1: an earlier invocation printed an ERRORS section (undeclared setup error) but no summary of its own
+        for name in ('pytest-8.4.2-compound_errors', 'pytest-8.4.2-compound_errors_q'):
+            with self.subTest(name):
+                self.assertIsNone(kf.inherited({'exit_code': 1, 'output': real(name)}, ['test_declared.py::test_d']))
+                self.assertIsNone(kf.failing_ids(real(name), ['test_declared.py::test_d']))
+        # 3a: a parameterized id whose message ends in ']': the FAILURES header names the exact node id
+        for name in ('pytest-8.4.2-param_list', 'pytest-8.4.2-param_list_q'):
+            with self.subTest(name):
+                self.assertEqual(kf.inherited({'exit_code': 1, 'output': real(name)}, ['test_pl.py::test_list[1]'])['failed'],
+                                 ['test_pl.py::test_list[1]'])
+                self.assertIsNone(kf.inherited({'exit_code': 1, 'output': real(name)}, ['test_pl.py::test_list[2]']))
+        # 3b: -v prints [100%] twice when the last test passes and then errors in teardown
+        both = ['test_td.py::test_a', 'test_td.py::test_last']
+        self.assertEqual(kf.inherited({'exit_code': 1, 'output': real('pytest-8.4.2-teardown_v')}, both)['failed'], both)
+        self.assertIsNone(kf.inherited({'exit_code': 1, 'output': real('pytest-8.4.2-teardown_v')}, both[:1]))
+        klass = ['test_c.py::TestK::test_m[1]', 'test_c.py::test_last']   # class header `TestK.test_m[1]`; FAILED then ERROR
+        self.assertEqual(kf.inherited({'exit_code': 1, 'output': real('pytest-8.4.2-class_v')}, klass)['failed'], klass)
+        self.assertIsNone(kf.inherited({'exit_code': 1, 'output': real('pytest-8.4.2-class_v')}, klass[:1]))
+        twice = real('pytest-8.4.2-teardown_v').replace('test_td.py::test_last ERROR', 'test_td.py::test_other ERROR')
+        self.assertIsNone(kf.failing_ids(twice, both))   # a second [100%] of another test still means a second run
+        # 3c: a test's print() flushed after the unittest summary (merged stdout/stderr)
+        printed = real('unittest-py3.9-print-after')
+        self.assertEqual(kf.failing_ids(printed, ['ut.T.test_a']), {'ut.T.test_a'})
+        one = real('unittest-py3.9-one-run')
+        for label, tail in (('second Ran', 'Ran 1 test in 0.000s\n'), ('second OK', 'OK\n'),
+                            ('second FAILED', 'FAILED (failures=1)\n'), ('second run start', 'F.\n' + '=' * 70 + '\n'),
+                            ('second run', one)):
+            with self.subTest(label):
+                self.assertIsNone(kf.failing_ids(printed + tail, ['ut.T.test_a']))
 
     def test_unittest_new_old_and_subtest_headers(self):   # S5
         self.assertEqual(kf.failing_ids(unittest_output(A, B)), {A, B})
@@ -248,6 +288,33 @@ class KnownFailureFlow(unittest.TestCase):
         plain = self.coordinator()   # no declaration: an exit-1 record never settles anything (v3.20)
         self.attach(plain, unittest_output(A))
         self.assertIsNone(plain._operator_test_record(rc.git_snapshot(self.workspace)[0]))
+
+    def test_later_undeclared_failure_beats_inherited_record(self):   # R3 blocker 2
+        co = self.coordinator(declare=(A,))
+        tree = rc.git_snapshot(self.workspace)[0]
+        self.attach(co, unittest_output(A))   # exit 1, only the declared A
+        self.assertEqual(co._operator_test_record(tree)['id'], 'V001')
+        self.review(co, unittest_output(A, B))   # the reviewer then observes A and the undeclared B on the same tree
+        self.assertEqual((co.state['status'], co.state['next'], co.state['hold_reason']),
+                         ('HOLD', 'reviewer', rc.TEST_EVIDENCE_HOLD))
+        [row] = co.blocking_open_findings()
+        self.assertEqual(row['source'], 'test-failure')
+        self.assertIn('failing tests not declared as known failures: ' + B, row['failure_scenario'])
+        receipt = self.receipt(co, 'reviewer')
+        self.assertNotIn('operator_test_evidence', receipt)
+        self.assertNotIn('inherited_failures', receipt)
+        self.assertFalse(co._test_proof(tree))
+        self.assertTrue(co._exec_split_test_failed(tree, receipt['answer']))
+        earlier = self.coordinator(declare=(A,))   # an observation before the attachment: the host record settles it
+        self.review(earlier, unittest_output(A, B))
+        self.assertEqual(earlier.state['hold_reason'], rc.TEST_EVIDENCE_HOLD)
+        self.attach(earlier, unittest_output(A))
+        self.assertEqual(earlier._test_proof(tree)['operator_test_evidence'], 'V001')
+        plain = self.coordinator()   # control without a declaration: an exit-1 record settles nothing, the run holds
+        self.attach(plain, unittest_output(A))
+        self.review(plain, unittest_output(A, B))
+        self.assertEqual((plain.state['status'], plain.state['hold_reason']), ('HOLD', rc.TEST_EVIDENCE_HOLD))
+        self.assertNotIn('operator_test_evidence', self.receipt(plain, 'reviewer'))
 
     def test_attached_timeout_record_refused(self):   # R2 blocker 6: the role classifier's guards apply to a record too
         co = self.coordinator(declare=(A,))

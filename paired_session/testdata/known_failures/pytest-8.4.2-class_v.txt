@@ -1,0 +1,56 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0 -- /usr/bin/python3
+rootdir: /work/proj
+plugins: anyio-4.12.1
+collecting ... collected 4 items
+
+test_c.py::TestK::test_m[1] FAILED                                       [ 25%]
+test_c.py::TestK::test_m[2] PASSED                                       [ 50%]
+test_c.py::TestK::test_n PASSED                                          [ 75%]
+test_c.py::test_last FAILED                                              [100%]
+test_c.py::test_last ERROR                                               [100%]
+
+==================================== ERRORS ====================================
+________________________ ERROR at teardown of test_last ________________________
+
+    @pytest.fixture
+    def res():
+        yield 1
+>       raise RuntimeError('teardown boom')
+E       RuntimeError: teardown boom
+
+test_c.py:14: RuntimeError
+=================================== FAILURES ===================================
+_______________________________ TestK.test_m[1] ________________________________
+
+self = <test_c.TestK object at 0x116d5ec40>, x = 1
+
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_m(self, x):
+>       assert [x] == [2]
+E       AssertionError: assert [1] == [2]
+E
+E         At index 0 diff: 1 != 2
+E
+E         Full diff:
+E           [
+E         -     2,
+E         ?     ^...
+E
+E         ...Full output truncated (3 lines hidden), use '-vv' to show
+
+test_c.py:6: AssertionError
+__________________________________ test_last ___________________________________
+
+res = 1
+
+    def test_last(res):
+>       assert 0
+E       assert 0
+
+test_c.py:17: AssertionError
+=========================== short test summary info ============================
+FAILED test_c.py::TestK::test_m[1] - AssertionError: assert [1] == [2]
+FAILED test_c.py::test_last - assert 0
+ERROR test_c.py::test_last - RuntimeError: teardown boom
+===================== 2 failed, 2 passed, 1 error in 0.03s =====================

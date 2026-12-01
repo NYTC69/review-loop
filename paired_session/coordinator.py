@@ -9246,6 +9246,21 @@ class Coordinator:
         return inherited_test_run({'command': row.get('command', ''), 'exit_code': row.get('exit_code'), 'output': text},
                                   self.args.test_command, self.known_failures)   # R2: the role classifier's completion and timeout guards
 
+    def _record_superseded(self, record: dict, row: Optional[dict], turn: Optional[dict]) -> bool:
+        """WI-KIF R3: an attached run that failed only on declared known failures does not settle a completed observation
+        of the configured test on the same tree whose failing ids include an undeclared one, when the observing turn
+        started after the attachment (attach needs an idle run); a turn without a start time counts as later. A passing
+        record and an unparsed sandbox failure keep their v3.20 behaviour."""
+        if not row or record.get('exit_code') == 0:
+            return False
+        failed = known_failures.failing_ids(row.get('output'), self.known_failures)
+        if failed is None or failed <= set(self.known_failures):
+            return False
+        start = (turn or {}).get('start')
+        try: attached = datetime.fromisoformat(record['time']).timestamp()
+        except (KeyError, TypeError, ValueError): return True
+        return not isinstance(start, (int, float)) or start > attached
+
     def _test_proof(self, tree: str, current: Optional[dict] = None, *, result: Optional[dict] = None) -> dict:
         """Passing proof for the exact tree and configured command. Only tool observations count."""
         command = self.args.test_command
@@ -9258,7 +9273,7 @@ class Coordinator:
         current_sequence = current['sequence'] if current is not None else None
         if result is not None:
             current_sequence = result['sequence']
-        observation, source = None, None
+        observation, source, observer = None, None, None
         for turn in reversed(turns):
             sequence = turn.get('sequence')
             # Qualify a review with the evidence available when it finished, including on replay.
@@ -9287,13 +9302,13 @@ class Coordinator:
                 continue
             rows = (result['answer'] if result_matches else turn).get('observed_commands', [])
             if observation := self._latest_test_observation(rows):
-                source = sequence
+                source, observer = sequence, turn
                 break
         if (observation and observed_test_succeeded(observation, command, self.known_failures)
                 and (not record or source == current_sequence)):
             inherited = observation['exit_code'] != 0 and inherited_test_run(observation, command, self.known_failures)
             return {'reused_test_evidence': source, **({'inherited_failures': inherited} if inherited else {})}
-        if not record:
+        if not record or self._record_superseded(record, observation, observer):
             return {}
         inherited = self._record_inherited(record)
         return {'operator_test_evidence': record['id'], **({'inherited_failures': inherited} if inherited else {})}
@@ -11048,8 +11063,13 @@ class Coordinator:
     def _exec_split_test_failed(self, tree: str, *answers: dict) -> bool:
         """A role's latest sandbox run of the configured test failed, and no current passing operator record for this
         exact tree settles it (WI-V3183, token-meter 3b44c551)."""
-        return (any(self._latest_completed_test_failure(answer.get('observed_commands', [])) for answer in answers)
-                and not self._operator_test_record(tree))
+        record = self._operator_test_record(tree)
+        for answer in answers:
+            row = self._latest_completed_test_failure(answer.get('observed_commands', []))
+            turn = next((turn for turn in reversed(self.state.get('turns', [])) if turn.get('answer') is answer), None)
+            if row and (not record or self._record_superseded(record, row, turn)):   # WI-KIF R3
+                return True
+        return False
 
     def _exec_split_lacks_shadow_proof(self, shadow: Optional[dict], tree: str) -> bool:
         answer = shadow['answer'] if shadow else {}

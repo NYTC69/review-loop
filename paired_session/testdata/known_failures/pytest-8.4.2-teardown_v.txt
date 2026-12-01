@@ -1,0 +1,32 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0 -- /usr/bin/python3
+rootdir: /work/proj
+plugins: anyio-4.12.1
+collecting ... collected 2 items
+
+test_td.py::test_a FAILED                                                [ 50%]
+test_td.py::test_last PASSED                                             [100%]
+test_td.py::test_last ERROR                                              [100%]
+
+==================================== ERRORS ====================================
+________________________ ERROR at teardown of test_last ________________________
+
+    @pytest.fixture
+    def res():
+        yield 1
+>       raise RuntimeError('teardown boom')
+E       RuntimeError: teardown boom
+
+test_td.py:6: RuntimeError
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+
+    def test_a():
+>       assert 0
+E       assert 0
+
+test_td.py:9: AssertionError
+=========================== short test summary info ============================
+FAILED test_td.py::test_a - assert 0
+ERROR test_td.py::test_last - RuntimeError: teardown boom
+===================== 1 failed, 1 passed, 1 error in 0.03s =====================

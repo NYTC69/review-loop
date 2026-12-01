@@ -1,0 +1,18 @@
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+_________________________________ test_list[1] _________________________________
+
+x = 1
+
+    @pytest.mark.parametrize('x', [1, 2])
+    def test_list(x):
+>       assert [x] == [2]
+E       assert [1] == [2]
+E
+E         At index 0 diff: 1 != 2
+E         Use -v to get more diff
+
+test_pl.py:5: AssertionError
+=========================== short test summary info ============================
+FAILED test_pl.py::test_list[1] - assert [1] == [2]
+1 failed, 1 passed in 0.02s

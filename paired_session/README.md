@@ -269,17 +269,25 @@ REPORTED report has the same section. A run without a test command ignores the d
 
 Parsing limits: the failing ids come from one complete invocation. For pytest that is one `short test summary info`
 section (the pytest >= 6 default) followed by its single final summary line and then only blank lines; every
-`FAILED`/`ERROR` status line lies inside that section and their count matches the summary. For unittest it is one
-`Ran N tests` line, then one `FAILED (...)` line and then only blank lines, with the `FAIL:`/`ERROR:` headers before
-`Ran` and their count matching. A pytest status line is matched against the declared ids exactly (`<id>` alone or
-followed by ` - `), because a parameter id may itself contain ` - `; a line that matches more than one declared id, or
-whose message could continue a longer parameter id (a `]` at its end or before ` - `), is ambiguous. Unknown, and so
+`FAILED`/`ERROR` status line lies inside that section and their count matches the summary. The session start, `ERRORS`, `FAILURES` and
+short-summary headers appear in pytest's order, and every test header in the `ERRORS` (`FAILURES`) section names an
+`ERROR` (`FAILED`) id of the summary, at most once per id, so an earlier invocation's traceback without a summary of
+its own never passes. A `-v` `ERROR [100%]` line that repeats the previous line's test id is that test's teardown
+error. For unittest it is one `Ran N tests` line, then one `FAILED (...)` line, with the `FAIL:`/`ERROR:` headers
+before `Ran` and their count matching; test output flushed after the summary is allowed, but no progress line or
+separator line. A pytest status line `FAILED <id> - <message>` names the one prefix (ending before a ` - `, or the
+whole line) that the same run's traceback headers or `-v` FAILED/ERROR lines corroborate; without exactly one such
+prefix it is matched against the declared ids exactly (`<id>` alone or followed by ` - `), because a parameter id may
+itself contain ` - `; a line that matches more than one declared id, or whose message could continue a longer
+parameter id (a `]` at its end or before ` - `), is ambiguous. Unknown, and so
 never matching: another framework, a second invocation in any form (a second summary, section, session, FAILURES
-section or 100% progress mark, any output after the summary, a status line outside the section, a passing unittest run
-before the failing one), a collection error (`ERROR collecting`, an `Interrupted:` banner in any width,
+section or 100% progress mark, any output after the pytest summary, a traceback header without its summary id, a
+status line outside the section, a passing unittest run before the failing one), a collection error (`ERROR collecting`, an `Interrupted:` banner in any width,
 `--continue-on-collection-errors`), a pytest stop banner (`-x`), `unexpected successes`, an ambiguous line, or a
 truncated output (a Claude Bash tool result is cut at about 30k characters). The same completion and timeout checks
-apply to an `attach-verification` record's log as to a role's own run. In a report run with a declaration, the latest
+apply to an `attach-verification` record's log as to a role's own run. Such a record does not settle a completed
+observation of the configured test on the same tree that started after the attachment and names an undeclared failing
+id; a passing record, an earlier observation and an unparsed sandbox failure keep the record's v3.20 behaviour. In a report run with a declaration, the latest
 completed run of the configured test decides the approval and the receipt's `inherited_failures` (without one, any
 successful run approves, as before). A resume that changes the declaration re-seals the role dispatch manifest only
 when the saved manifest and its config binding verify; otherwise lifecycle on refuses before saving anything and
