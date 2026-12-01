@@ -101,7 +101,8 @@ class AuthorRulingTests(unittest.TestCase):
         self.assertNotIn(NOT_AGAIN, reviewer)
 
     def test_without_a_ruling_the_exec_author_prompt_is_unchanged(self):
-        co = g1.TextTests.exec_run(self)
+        with g1.saved_legacy_policy(rc):
+            co = g1.TextTests.exec_run(self)
         co.state['phase'] = 'EXEC'
         co.state['delivered_review'] = delivered = json.dumps({'source': 'persistent-reviewer', 'status': 'REVISE',
                                                               'findings': []})

@@ -117,7 +117,7 @@ invocations). A writer is skipped with a recorded reason: `no-test-command` (no
 explicit `--test-command` or profile `test_command`), `small` (under 20 changed
 code lines), `no-test-file`, `budget` (no invocation room for one replay) or
 `no-green-baseline` (the test command fails before any writer). A kept change
-(`wrote`) passed the test command and is reviewed again (EXEC reviewer, shadow,
+(`wrote`) passed the test command and is reviewed again (EXEC reviewer, any scheduled shadow,
 FINISH, specialists; the gate runs once per work item) before DOCS, without using an EXEC round (round rule R5);
 otherwise the change is rolled
 back: `rolled-back:tests` (the command failed, or the test writer lowered the
@@ -130,7 +130,9 @@ files stay open for EXEC repair with the usual round-limit HOLD; writer-file blo
 withdrawn, and operator-withdrawn rows stay withdrawn.
 
 The fresh gate records one PASS or FAIL per work item. Each FAIL item gives an unmet acceptance
-criterion or blocking class, evidence, the smallest change, and proof it is fixed. Before dispatch, an
+criterion or blocking class, evidence, the smallest change, and proof it is fixed. With a declared usage
+context, explicitly theoretical blocking-class observations enter the backlog. A raw FAIL based solely
+on those observations can become PASS with every criterion met and passing proof on the gate's tree. Before dispatch, an
 EXEC approval that relied on host verification HOLDs for `attach-verification` if the current tree has
 no associated record. After FAIL, the EXEC reviewer checks the open items and regressions introduced by
 the repair. The automatic budget is one repair round and at most one more, within the 5-round hard cap.
@@ -152,6 +154,9 @@ An explicit operator-chosen run dir wins. Resume existing runs at their original
 Persistent output is gitignored; scratch stays outside the repo. Do not run `git clean -x` on the
 workspace while a run is active: it would delete the run.
 The first line is the title, `# <one-line summary of the task>`: `accept` uses it as the commit title and the delivery report names the work item with it, so never a generic heading such as `# Work item`.
+Add `usage-context: single-user local tool` as an unindented metadata line below the title and before the
+first blank line to declare the supported usage context. It overrides the selected profile's `usage_context`.
+The coordinator freezes the effective declaration and its source at creation.
 Add a `secret-scan-allow: <path or glob>` line (one per path) only when the user says a secret-like literal under that path is a deliberate test fixture; the coordinator's secret scan otherwise blocks it.
 Declare exemptions before starting the run. If a deliberate fixture or false positive appears later, start a new run with the exemption; resume uses the frozen work item.
 Add a `known-failure: <test id>` line (one per test) only when the user says the base branch already fails that test; the coordinator then counts a configured-test run that fails only on declared tests as passing, and any other failure still blocks.

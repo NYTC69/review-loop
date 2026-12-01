@@ -4,6 +4,7 @@ import os
 import unittest
 from unittest import mock
 
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 from paired_session import test_gate_once as gate
 from paired_session import test_worktree_lifecycle as lifecycle
 
@@ -323,10 +324,12 @@ class RoundSplitTests(unittest.TestCase):
                 self.clean()
 
     def test_automatic_rounds_fit_the_default_invocation_budget(self):
+        self.saved_legacy_policy = True
         flags = ('--lifecycle-mode', 'off')
         env = {**self.script('PLAN', 'security:deferred input path', *(['keep'] * 4)),
                'FAKE_EXEC_MIXED_REVISE': '1'}
-        co = rc.Coordinator(rc.parser().parse_args(self.command(*flags)[2:]))
+        with saved_legacy_policy(rc):
+            co = rc.Coordinator(rc.parser().parse_args(self.command(*flags)[2:]))
         invoke = co.invoke
 
         def interrupt(role, phase, *args, **kwargs):
@@ -639,6 +642,7 @@ class RoundSplitTests(unittest.TestCase):
                 self.clean()
 
     def test_terminal_post_gate_shadow_blocker_gets_same_tree_confirmation(self):
+        self.saved_legacy_policy = True
         marker = self.root / 'gate-failed'
         env = {'FAKE_GATE_BLOCK_ONCE': str(marker), 'FAKE_EXEC_STILL_OPEN': '[gate FAIL]',
                'FAKE_SHADOW_BLOCKER_IF_FILE': str(marker), 'FAKE_SHADOW_BLOCKER_REPEATS': '4',

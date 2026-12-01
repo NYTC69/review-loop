@@ -322,6 +322,7 @@ class ThresholdRunTests(unittest.TestCase):
                 self.clean()
 
     def test_r2f2_a_shadow_blocker_in_the_gate_repair_is_confirmed_by_the_reviewer_first(self):
+        self.saved_legacy_policy = True
         for confirm, rounds in (('withdrawn', 2), ('still_open', 3)):
             with self.subTest(confirm=confirm):
                 self.run_dir = self.root / confirm
@@ -354,6 +355,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertIsNone(co._update_stop_rules(4, {'prior_findings': []}, 'REVISE'))   # a non-blocking row resets it
 
     def test_r3f7_two_distinct_confirmed_shadow_regressions_stop_at_r4c(self):
+        self.saved_legacy_policy = True
         marker = str(self.root / 'gate-failed')
         flags = ('--auto-split-rounds', 'false', '--lifecycle-mode', 'off', '--max-exec-rounds', '1')
         keep = {**FAIL, 'FAKE_EXEC_STILL_OPEN': '[gate FAIL]'}
@@ -371,6 +373,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertEqual(state['stop_rules']['new_blocking_streak'], 2)
 
     def test_r3f12_a_valid_shadow_finding_outside_the_gate_repair_stays_open_in_both_backlogs(self):
+        self.saved_legacy_policy = True
         marker = str(self.root / 'gate-failed')
         env = {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker,
                'FAKE_CONFIRM_SHADOW': 'non_blocking', 'FAKE_REVIEW_PROMPT_LOG': str(self.root / 'reviews.jsonl')}
@@ -391,6 +394,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertIn('- shadow regression (review-loop run', (self.workspace / 'BACKLOG.md').read_text())
 
     def test_r4f14_a_non_blocking_shadow_disposition_approves_at_the_gate_repair_limit(self):
+        self.saved_legacy_policy = True
         marker = str(self.root / 'gate-failed')
         env = {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker,
                'FAKE_EXEC_WITHDRAW_GATE_ONCE': str(self.root / 'first-repair'),
@@ -414,6 +418,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertIn('shadow regression', self.backlog())
 
     def test_mixed_shadow_non_blocking_dispositions_proceed_after_gate_repair(self):
+        self.saved_legacy_policy = True
         marker = str(self.root / 'gate-failed')
         env = {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker,
                'FAKE_SHADOW_INCLUDE_MINOR': '1', 'FAKE_CONFIRM_SHADOW': 'non_blocking',

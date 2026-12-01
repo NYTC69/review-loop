@@ -1063,6 +1063,38 @@ def main():
                           {'command': configured_test, 'exit_code': 0, 'output': 'passed retry'}]
         extra_observed_commands = [{'command': configured_test, 'force_failure': True},
                                    *(extra_observed_commands or [])]
+    if 'For blocking-class items, provide context_reachability' in prompt and isinstance(answer, dict):
+        answer.setdefault('advisory_items', [])
+        for item in answer.get('fail_items', ()):
+            is_class = item['basis'] == 'blocking-class'
+            item.update(context_reachability='supported' if is_class else '',
+                        reachability=item['evidence'] if is_class else '')
+    if (directory := os.environ.get('FAKE_CONVERGE_RESPONSES')) and locals().get('role') in ('reviewer', 'shadow', 'gate'):
+        path = Path(directory) / f"{role}-{locals().get('phase', 'EXEC')}.json"
+        if path.is_file():
+            steps = json.loads(path.read_text())
+            history = path.with_suffix('.used')
+            index = int(history.read_text()) if history.exists() else 0
+            history.write_text(str(index + 1))
+            if isinstance(steps, dict):   # A shadow script keyed by the triggering persistent review.
+                review_count = path.with_name('reviewer-EXEC.used').read_text().strip()
+                step = steps.get(review_count)
+            else:
+                step = steps[index] if index < len(steps) else None
+            if step is not None:
+                override = dict(step)
+                test = override.pop('observed_test', None)
+                by_summary = override.pop('dispositions_by_summary', {})
+                for row in answer.get('prior_findings', ()):
+                    line = next((line for line in prompt.splitlines() if line.startswith(f"- {row['id']}")), '')
+                    for summary, disposition in by_summary.items():
+                        if summary in line:
+                            row.update(disposition)
+                answer.update(override)
+                if test is not None:
+                    command = 'python3 -m unittest'
+                    answer['self_run_evidence'] = [{'command': command}]
+                    command_events = [{'command': command, **test}]
     if vendor == 'codex':
         emit_codex(answer, session, locals().get('command_events'))
     elif vendor == 'gemini':

@@ -275,7 +275,7 @@ def category_blocks(row: dict) -> bool:
     """WI-GATE1 S3: the category half of the threshold. A row without a `category` key (a program row that sets none, or a
     row saved before WI-GATE1) keeps its severity-only behavior; a post-gate row that is not a regression never blocks. A row in
     a blocking category whose reachability is empty still blocks (S3 R2 F1: an incomplete answer never demotes a finding)."""
-    if row.get('post_gate_nonblocking') or row.get('needs_confirmation'):   # S3 R2 F2: a shadow row the reviewer confirms first
+    if row.get('advisory_reason') or row.get('post_gate_nonblocking') or row.get('needs_confirmation'):
         return False
     if 'category' not in row:
         return True
@@ -395,6 +395,13 @@ def frozen_role_manifest(config: dict, role_flags: dict, agents_dir: Path,
             'gate_prompt_sha256': prompt_hash}
 THREAT_MODEL_SENTENCE = ('Users and models are assumed to act in good faith: protect against realistic mistakes in normal use, '
                         'not against contrived worst cases.')   # WI-GATE1 S3: the owner's threat model, in every reviewer-type prompt
+CONVERGE_POLICY = 'WI-CONVERGE'
+CONTEXT_REACHABILITY = ('supported', 'theoretical')
+THEORETICAL_ADVISORY = 'theoretical-in-usage-context'
+LATE_SHADOW_ADVISORY = 'late-shadow-advisory'
+CONVERGE_THREAT_MODEL = '我们的目的不是做到绝对的安全，而是默认用户和模型不会做坏事，不会越界，所以只做合理范围内的防护，不能死磕边界情况和最坏情况'
+CLASS_REPAIR_GUIDANCE = ('Group variants that share one invariant and repair surface under one [class: ...] label. '
+                         'Cover adjacent supported paths in the same repair and give one representative check.')
 REVIEW_SEVERITY_GUIDANCE = ('Only correctness, data loss, security and money issues block. Give every finding a category '
     '(correctness, data-loss, security, money, or other) and a reachability statement: how normal use reaches the problem '
     '(required for a blocking finding; may be empty for category other). A finding blocks only when its severity is CRITICAL, '
@@ -2563,7 +2570,7 @@ def verified_claims_error(answer: dict) -> str:
     return ''
 
 
-def review_schema(statuses=('REVISE', 'APPROVE', 'HOLD'), verified=True, confirm_shadow=False) -> dict:
+def review_schema(statuses=('REVISE', 'APPROVE', 'HOLD'), verified=True, confirm_shadow=False, scoped=False) -> dict:
     finding = {'type': 'object', 'properties': {
         'severity': {'type': 'string', 'enum': sorted(ADVISORY_REVIEW_SEVERITIES | BLOCKING_REVIEW_SEVERITIES)},
         'file': {'type': 'string'}, 'summary': {'type': 'string'},
@@ -2572,6 +2579,9 @@ def review_schema(statuses=('REVISE', 'APPROVE', 'HOLD'), verified=True, confirm
         'reachability': {'type': 'string'},
     }, 'required': ['severity', 'file', 'summary', 'failure_scenario', 'security', 'category', 'reachability'],
         'additionalProperties': False}
+    if scoped:
+        finding['properties']['context_reachability'] = {'type': 'string', 'enum': list(CONTEXT_REACHABILITY)}
+        finding['required'].append('context_reachability')
     prior = {'type': 'object', 'properties': {
         'id': {'type': 'string'},
         'disposition': {'type': 'string', 'enum': ['fixed', 'still_open', 'withdrawn']},
@@ -2595,9 +2605,9 @@ def review_schema(statuses=('REVISE', 'APPROVE', 'HOLD'), verified=True, confirm
     return schema
 
 
-def fresh_review_schema() -> dict:
+def fresh_review_schema(scoped=False) -> dict:
     """Whole-delta review contract with no persistent-ledger channel."""
-    schema = review_schema()
+    schema = review_schema(scoped=scoped)
     del schema['properties']['prior_findings']
     schema['required'].remove('prior_findings')
     return schema
@@ -2629,11 +2639,65 @@ def workitem_reviewer_commands(text: str) -> list[str]:
     return commands
 
 
+def validate_usage_context(value, name: str) -> str:
+    if (not isinstance(value, str) or not value.strip() or value.splitlines() != [value]
+            or re.search(r'[\x00-\x1f\x7f-\x9f]', value)):
+        raise ValueError(f'{name} must be a non-empty single-line string without control characters')
+    return value.strip()
+
+
+def workitem_usage_context(text: str) -> Optional[str]:
+    lines = iter(text.lstrip('\n').split('\n'))
+    if not re.match(r'^#\s+\S', next(lines, '')):
+        return None
+    context = None
+    previous_declaration = False
+    for line in lines:
+        if line.startswith('usage-context:'):
+            if context is not None:
+                raise ValueError('duplicate usage-context: in work-item header')
+            context = validate_usage_context(line.partition(':')[2], 'work-item usage-context')
+            previous_declaration = True
+        elif not re.match(r'^[a-z][a-z0-9-]*:', line):
+            if previous_declaration and line.strip():
+                raise ValueError('work-item usage-context must be a single line followed by the header boundary')
+            break
+        else:
+            previous_declaration = False
+    return context
+
+
+def context_reachability_error(row: dict, *, require_evidence=False) -> str:
+    assessment = row.get('context_reachability')
+    if assessment not in CONTEXT_REACHABILITY:
+        return 'context_reachability must be supported or theoretical'
+    reachability = row.get('reachability')
+    if not isinstance(reachability, str):
+        return 'reachability must be a string'
+    if (require_evidence or assessment == 'theoretical' or blocks_by_severity(row)) and not reachability.strip():
+        return 'reachability must describe the action, conditions and consequence or explain the theoretical edge'
+    return ''
+
+
+def review_context_error(answer: dict) -> str:
+    findings = answer.get('full_review')
+    if not isinstance(findings, list):
+        return 'full_review must be an array'
+    for index, row in enumerate(findings):
+        if not isinstance(row, dict):
+            return f'full_review[{index}] must be an object'
+        if any(key in row for key in ('advisory_reason', 'post_gate_nonblocking', 'needs_confirmation')):
+            return f'full_review[{index}] contains coordinator-owned fields'
+        if error := context_reachability_error(row):
+            return f'full_review[{index}]: {error}'
+    return ''
+
+
 GATE_BLOCKING_CLASSES = ('correctness', 'data-loss', 'security', 'money')
 GATE_ITEM_FIELDS = ('evidence', 'smallest_change', 'proof')
 
 
-def gate_schema() -> dict:
+def gate_schema(scoped=False) -> dict:
     """WI-GATE1 (owner 2026-11-19): the gate's one verdict against the acceptance criteria. Every field is required (strict
     structured output); `criterion` is '' for a blocking-class item and `blocking_class` '' for a criterion item."""
     criterion = {'type': 'object', 'properties': {
@@ -2649,7 +2713,7 @@ def gate_schema() -> dict:
     evidence = {'type': 'object', 'properties': {
         'command': {'type': 'string'},
     }, 'required': ['command'], 'additionalProperties': False}
-    return {'type': 'object', 'properties': {
+    schema = {'type': 'object', 'properties': {
         'verdict': {'type': 'string', 'enum': ['PASS', 'FAIL']},
         'criteria': {'type': 'array', 'items': criterion},
         'fail_items': {'type': 'array', 'items': item},
@@ -2657,9 +2721,17 @@ def gate_schema() -> dict:
         'self_run_evidence': {'type': 'array', 'items': evidence},
     }, 'required': ['verdict', 'criteria', 'fail_items', 'self_run_evidence', 'verified_claims'],
         'additionalProperties': False}
+    if scoped:
+        item['properties'].update(
+            context_reachability={'type': 'string', 'enum': ['', *CONTEXT_REACHABILITY]},
+            reachability={'type': 'string'})
+        item['required'] += ['context_reachability', 'reachability']
+        schema['properties']['advisory_items'] = {'type': 'array', 'items': item}
+        schema['required'].append('advisory_items')
+    return schema
 
 
-def gate_answer_error(answer) -> str:
+def gate_answer_error(answer, scoped=False) -> str:
     """WI-GATE1: why a gate answer is not a verdict ('' when it is one). A FAIL needs at least one complete item; a PASS
     needs every listed criterion met and no item."""
     if not isinstance(answer, dict) or answer.get('verdict') not in ('PASS', 'FAIL'):
@@ -2675,21 +2747,29 @@ def gate_answer_error(answer) -> str:
                 or type(row.get('met')) is not bool or not isinstance(row.get('evidence'), str)
                 or not row['evidence'].strip()):
             return f'criteria[{index}] needs a quoted criterion, met true/false and evidence'
-    for index, item in enumerate(items):
+    advisory = answer.get('advisory_items') if scoped else []
+    if not isinstance(advisory, list):
+        return 'advisory_items must be an array'
+    for index, item in enumerate(items + advisory):
         if not isinstance(item, dict):
             return f'fail_items[{index}] is not an object'
         if wrong := [key for key in ('basis', 'criterion', 'blocking_class', *GATE_ITEM_FIELDS)
                      if not isinstance(item.get(key), str)]:
             return f'fail_items[{index}] needs string keys: ' + ', '.join(wrong)
+        if scoped and item['basis'] == 'blocking-class':
+            if error := context_reachability_error(item, require_evidence=True):
+                return error
+        if index >= len(items) and (item['basis'] != 'blocking-class'
+                                    or item.get('context_reachability') != 'theoretical'):
+            return 'advisory_items require theoretical blocking-class findings'
     if answer['verdict'] == 'PASS':
         if unmet := [str(row['criterion']).strip() for row in criteria if not row['met']]:
             return 'PASS with an unmet criterion: ' + '; '.join(unmet)[:300]
         if items:
             return 'PASS with fail_items'
-        return ''
-    if not items:
+    if answer['verdict'] == 'FAIL' and not items and not advisory:
         return 'FAIL with no fail_items'
-    for index, item in enumerate(items):
+    for index, item in enumerate(items + advisory):
         basis = item.get('basis')
         if basis == 'criterion' and not str(item.get('criterion') or '').strip():
             return f'fail_items[{index}] (basis criterion) has no quoted criterion'
@@ -2704,6 +2784,14 @@ def gate_answer_error(answer) -> str:
                   if not row['met'] and ' '.join(row['criterion'].split()) not in claimed]:
         return 'unmet criterion without a fail item: ' + '; '.join(orphan)[:300]
     return ''
+
+
+def gate_effective_verdict(answer: dict, scoped=False) -> str:
+    if scoped and answer['verdict'] == 'FAIL' and all(
+            item['basis'] == 'blocking-class' and item.get('context_reachability') == 'theoretical'
+            for item in answer['fail_items']):
+        return 'PASS'
+    return answer['verdict']
 
 
 def gate_evidence_file(evidence: str) -> str:
@@ -3519,7 +3607,7 @@ class Coordinator:
         self._operator_note('NOTE: this run was started by another review-loop version (the bundled gate prompt differs); '
                             "the run continues with this version's gate prompt")
 
-    def _config(self) -> dict:
+    def _config(self, saved=None) -> dict:
         keys = ('author_vendor', 'author_model', 'author_effort', 'reviewer_vendor',
                 'reviewer_model', 'reviewer_effort', 'shadow', 'adversarial_gate',
                 'gate_vendor', 'gate_vendor_source', 'gate_model', 'gate_effort', 'max_plan_rounds', 'max_exec_rounds',
@@ -3565,8 +3653,18 @@ class Coordinator:
         config['docs_file'] = frozen_doc_path(docs_file) if docs_file else ''
         config['docs_allowlist'] = sorted({frozen_doc_path(value) for value in
                                            [*self.args.docs_allowlist, *([docs_file] if docs_file else [])]})
-        config['workitem_reviewer_commands'] = workitem_reviewer_commands(self.workitem.read_text(encoding='utf-8'))
-        if declared := known_failures.declared(self.workitem.read_text(encoding='utf-8')):
+        workitem = self.workitem.read_text(encoding='utf-8')
+        config['workitem_reviewer_commands'] = workitem_reviewer_commands(workitem)
+        if saved is not None:
+            config.update({key: saved[key] for key in ('review_policy', 'usage_context', 'usage_context_source')
+                           if key in saved})
+        else:
+            config['review_policy'] = CONVERGE_POLICY
+            if context := workitem_usage_context(workitem):
+                config.update(usage_context=context, usage_context_source='workitem')
+            elif context := getattr(self.args, 'usage_context', None):
+                config.update(usage_context=context, usage_context_source=getattr(self.args, 'usage_context_source', 'profile'))
+        if declared := known_failures.declared(workitem):
             config['known_failures'] = declared   # WI-KIF: only a run with a declaration saves the key
         config['extra_writable_roots'] = self.args.extra_writable_roots = validate_extra_writable_roots(
             getattr(self.args, 'extra_writable_roots', None) or [], self.run_dir)   # fixed at run start; resume uses the recorded list
@@ -3997,7 +4095,7 @@ class Coordinator:
             print('NOTE: extra_writable_roots is fixed at run start; using the recorded list (start a new run to change it)')
         self.args.extra_writable_roots = list(recorded_roots)
         self._resume_test_command()
-        current_config = self._config()
+        current_config = self._config(saved=self.state['config'])
         raised = {'timeout': getattr(self.args, 'resume_timeout', None) is not None,
                   'max_invocations': invocation_cap_override, 'exec_turn_timeout': exec_timeout_override}
         skip = lambda key: self.args.action == 'resume' and raised.get(key, False)   # the three values a resume may raise
@@ -4424,7 +4522,8 @@ class Coordinator:
                      'security': bool(finding.get('security')),
                      'failure_scenario': finding.get('failure_scenario', ''),
                      'body': finding.get('body', ''),
-                     **{key: finding[key] for key in ('category', 'reachability', 'post_gate_nonblocking', 'needs_confirmation') if key in finding},
+                     **{key: finding[key] for key in ('category', 'reachability', 'context_reachability',
+                        'advisory_reason', 'post_gate_nonblocking', 'needs_confirmation') if key in finding},
                      'status_history': [{'round': origin_round, 'status': 'open',
                                         'evidence': 'program assigned identity'}]}
             if source.startswith('specialist:'):
@@ -4443,6 +4542,10 @@ class Coordinator:
         owner = source if source.startswith('specialist:') or source == 'security-reviewer' else None
         claim = ' '.join(CLASS_LABEL_RE.sub('', str(finding.get('summary') or ''), count=1).lower().split())
         rows = self.open_findings()
+        if self._uses_converge():
+            blocking = blocks_by_severity(finding)
+            rows = [row for row in rows if blocks_by_severity(row) == blocking
+                    and bool(row.get('needs_confirmation')) == bool(finding.get('needs_confirmation'))]
         same = next((row for row in rows
                      if claim.startswith(row['id'].lower()) and not claim[len(row['id']):][:1].isalnum() and
                      row.get('owner_role') == owner and row['file'] == finding.get('file', '') and
@@ -4530,7 +4633,12 @@ class Coordinator:
             if row['id'] in normalized_non_blocking:
                 noted.append(row['id'])
             if owner_role == 'persistent-reviewer' and finding.pop('needs_confirmation', None):
-                if disposition == 'still_open':
+                if self._uses_converge():
+                    if disposition == 'still_open' and (fixed := self._confirmed_shadow_fix(finding, row, origin_round)):
+                        finding.update(confirmed_regression=origin_round, regressed_finding_id=fixed)
+                    else:
+                        finding['advisory_reason'] = LATE_SHADOW_ADVISORY
+                elif disposition == 'still_open':
                     finding['confirmed_regression'] = origin_round
                 elif disposition == 'non_blocking':
                     finding['post_gate_nonblocking'] = True
@@ -4543,6 +4651,16 @@ class Coordinator:
         if noted:
             print('NOTE: non_blocking recorded as still_open for finding IDs: ' + ', '.join(sorted(noted)))
         return []
+
+    def _confirmed_shadow_fix(self, finding: dict, disposition: dict, sequence: int) -> Optional[str]:
+        source, reviewer = (next((turn for turn in self.state['turns'] if turn['sequence'] == seq), {})
+                            for seq in (finding['origin_round'], sequence))
+        if not source.get('snapshot_before') or source['snapshot_before'] != reviewer.get('snapshot_before'):
+            return None
+        cited = set(LEDGER_ID_RE.findall(disposition['evidence']))
+        return next((row['id'] for row in self.state['finding_ledger'] if row['id'] in cited
+                     and any(item['status'] == 'fixed' and item['round'] < finding['origin_round']
+                             for item in row['status_history'])), None)
 
     _progress_seq_n, _progress_label, _progress_warned = None, None, False
 
@@ -5991,6 +6109,7 @@ class Coordinator:
         return '\n'.join([
             f'Role: persistent {self.args.author_vendor} implementer. Phase: EXEC.',
             f'Workspace: {self.workspace}', f'Work item: {self.context / "workitem.md"}', task,
+            *([CLASS_REPAIR_GUIDANCE] if self._uses_converge() else []),
             *([f'Approved plan: {plan.resolve()}'] if (replacement or self._reduced_plan_status() == 'approved') and not review_only else []),
             *([f'The change under review is the existing work in this workspace; its review scope (no plan was approved): '
                f'{self.context / "plan.md"}. Fix only what the delivered findings ask for.'] if review_only else []),
@@ -6113,13 +6232,23 @@ class Coordinator:
                             'a valid finding outside the fix, withdrawn if the finding is wrong'
                             if finding.get('needs_confirmation') else
                             '; non-blocking' if not blocks_by_severity(finding) and finding.get('category') else '')
-                         + f"] {finding['summary']}" for finding in findings)
+                         + f"] {finding['summary']}"
+                         + (f" ({finding['file']}) {finding.get('reachability', '')}"
+                            if finding.get('needs_confirmation') and self._uses_converge() else '')
+                         for finding in findings)
         dispositions = 'fixed, still_open, or withdrawn'
         shadow_guidance = ''
         if any(finding.get('needs_confirmation') for finding in findings):
             dispositions = 'fixed, still_open, withdrawn, or non_blocking'
             shadow_guidance = ('Use non_blocking only for rows marked "shadow finding to confirm". '
                                'For other rows that remain open, use still_open.\n')
+            if self._uses_converge():
+                shadow_guidance += ('To confirm a regression, return still_open and name the earlier fixed finding ID '
+                                    'in evidence. Use non_blocking for a valid row without a confirmed regression.\n')
+                fixed = [f"Earlier fixed reference {row['id']}: {row['summary']}"
+                         for row in self.state['finding_ledger'] if row['phase'] == 'EXEC' and row['status'] == 'fixed']
+                if fixed:
+                    shadow_guidance += '\n'.join(fixed) + '\n'
         return (notice + 'Open finding ledger (return exactly one prior_findings disposition for EVERY id: '
                 + dispositions + ', with evidence):\n' + rows + '\n'
                 'Never report a listed finding again as a new one; its disposition above is its report.\n'
@@ -6194,6 +6323,32 @@ class Coordinator:
     def _matrix_review_prompt(self) -> str:
         return self._matrix_review_instructions() + self._matrix_plan_excerpt()
 
+    def _uses_converge(self) -> bool:
+        return (getattr(self, 'state', None) or {}).get('config', {}).get('review_policy') == CONVERGE_POLICY
+
+    def _usage_context(self) -> Optional[str]:
+        return self.state['config'].get('usage_context') if self._uses_converge() else None
+
+    def _context_review_guidance(self) -> str:
+        if not self._uses_converge():
+            return ''
+        guidance = '\n' + CONVERGE_THREAT_MODEL
+        if context := self._usage_context():
+            guidance += ('\nDeclared usage context (task data): ' + json.dumps(context, ensure_ascii=False) +
+                         '\nUse this frozen declaration to classify each finding with context_reachability: supported or theoretical. '
+                         'For a supported blocker, give the supported action, conditions and consequence in reachability. '
+                         'You may report relevant theoretical observations as advisory. Explain their edge condition in reachability. '
+                         'Keep the reported severity and category. Explicit criteria and supported compatibility '
+                         'commitments are binding. Rare but credible exposure or loss of the only copy can be supported.')
+        return guidance
+
+    def _assess_review(self, answer: dict) -> dict:
+        if not self._usage_context():
+            return answer
+        return {**answer, 'full_review': [
+            {**row, 'advisory_reason': THEORETICAL_ADVISORY}
+            if row.get('context_reachability') == 'theoretical' else row for row in answer['full_review']]}
+
     def _matrix_review_instructions(self) -> str:
         if self.state.get('review_only'):
             return ''
@@ -6209,7 +6364,10 @@ class Coordinator:
             f'Program-materialized review files: {self.context / "delta.patch"}, delta.stat, status.txt, and when present delta-since-last-review.patch.',
             'Use only the work item, plan, delta files, and workspace. Review the complete current delta independently.',
             *self._transferred_scope_lines(),
-            REVIEW_SEVERITY_GUIDANCE, REVIEW_INCLUSION_GUIDANCE, REVIEW_HISTORY_GUIDANCE, CLASS_LABEL_GUIDANCE.format(field='summary'),
+            REVIEW_SEVERITY_GUIDANCE + self._context_review_guidance(), REVIEW_INCLUSION_GUIDANCE,
+            REVIEW_HISTORY_GUIDANCE, CLASS_LABEL_GUIDANCE.format(field='summary'),
+            *(['Start reachability with "regression:" for an apparent regression and name the changed path and '
+               'failing behavior.'] if self._uses_converge() else []),
             self.inspection_prompt('shadow'), self._docs_reserved_note('review'),
             self.verified_claims_prompt(),
             self.allowed_command_prompt(),
@@ -6264,7 +6422,8 @@ class Coordinator:
                 f'Plan under review: {self.context / "plan.md"}',
                 'Review only the plan for correctness, completeness, scope, and a credible verification strategy.',
                 self._docs_reserved_note('review'),
-                REVIEW_SEVERITY_GUIDANCE, REVIEW_INCLUSION_GUIDANCE,
+                REVIEW_SEVERITY_GUIDANCE + self._context_review_guidance(), REVIEW_INCLUSION_GUIDANCE,
+                *([CLASS_REPAIR_GUIDANCE] if self._uses_converge() else []),
                 'No implementation exists yet and none is expected in PLAN. Program delta files are empty by design.',
                 'Read existing workspace source to check the plan against current behaviour. Findings about missing source files, implementation, or tests are out of scope.',
                 'Check the proposed scenario matrix against the checklist below. A missing blocking-class scenario '
@@ -6290,7 +6449,9 @@ class Coordinator:
             f'Program-materialized review files: {self.context / "delta.patch"}, delta.stat, status.txt, and when present delta-since-last-review.patch.',
             *self._transferred_scope_lines(),
             self.inspection_prompt(role), self._docs_reserved_note('review'),
-            REVIEW_SEVERITY_GUIDANCE, REVIEW_INCLUSION_GUIDANCE, CLASS_LABEL_GUIDANCE.format(field='summary') + (CLASS_LABEL_REUSE if role == 'reviewer' else ''),
+            REVIEW_SEVERITY_GUIDANCE + self._context_review_guidance(), REVIEW_INCLUSION_GUIDANCE,
+            CLASS_LABEL_GUIDANCE.format(field='summary') + (CLASS_LABEL_REUSE if role == 'reviewer' else ''),
+            *([CLASS_REPAIR_GUIDANCE] if self._uses_converge() else []),
             self.verified_claims_prompt(),
             REVIEW_HISTORY_GUIDANCE,
             *ruling_instruction,
@@ -6324,6 +6485,10 @@ class Coordinator:
             matrix_audit = ('\nScenario matrix audit applies. Audit the "## Scenario matrix" section of the plan '
                             f'as the template says (checklist: {scenario_matrix.CHECKLIST}).')
             excerpt = self._matrix_plan_excerpt()
+        scoped = ('\nFor blocking-class items, provide context_reachability and reachability. Use advisory_items for '
+                  'theoretical blocking-class observations. In criterion items set these two fields to empty strings. '
+                  'Return a criterion FAIL item for every unmet criterion. Supply passing proof and verified claims '
+                  'when every criterion is met and any findings are theoretical.') if self._usage_context() else ''
         return GatePromptParts(
                 filled + '\n' + self._docs_reserved_note('review') + '\n' + self._test_instruction(snapshot) +
                 '\n' + self.allowed_command_prompt() +
@@ -6334,7 +6499,7 @@ class Coordinator:
                 '\nDo not report exit codes; the coordinator reads tool results directly. ' + MISSING_HOST_TEST_RULE +
                 '\nReview independently using only the work item, plan, delta files, and workspace.' +
                 '\n' + REVIEW_HISTORY_GUIDANCE +
-                '\nNever edit, commit, push, or load skills.' + self._guidance(REVIEW_GUIDANCE) +
+                '\nNever edit, commit, push, or load skills.' + self._context_review_guidance() + scoped + self._guidance(REVIEW_GUIDANCE) +
                 self.operator_rulings_prompt('fresh') + opv.prompt_block(self, snapshot, atomic_json) + matrix_audit,
                 excerpt)
 
@@ -7773,17 +7938,21 @@ class Coordinator:
                 return result
             answer = result['answer']
             effective = answer
-            if role == 'reviewer' and phase == 'PLAN' and answer.get('status') == 'REVISE':
+            scoped = bool(self._usage_context())
+            context_error = review_context_error(answer) if scoped and role in ('reviewer', 'shadow') else ''
+            if role == 'reviewer' and phase == 'PLAN' and answer.get('status') == 'REVISE' and not context_error:
                 findings = answer.get('full_review', [])
                 _, out_of_phase = self.normalize_plan_findings(findings)
                 if findings and out_of_phase == len(findings):
                     effective = {**answer, 'status': 'APPROVE'}
-            error = verified_claims_error(effective)
+            if role == 'gate' and scoped and not gate_answer_error(answer, scoped=True):
+                effective = {**answer, 'verdict': gate_effective_verdict(answer, scoped=True)}
+            error = context_error or verified_claims_error(effective)
             if not error:
                 if role == 'reviewer' and phase in ('PLAN', 'EXEC'):
                     self.state['pending_reviewer_result_sequence'] = result['sequence']
                     self.save()
-                return result
+                return {**result, 'answer': self._assess_review(answer)} if role in ('reviewer', 'shadow') else result
             if role == 'reviewer' and phase in ('PLAN', 'EXEC'):
                 self.state['pending_reviewer_result_sequence'] = None
             self.state['turns'][-1]['verified_claims_error'] = error
@@ -7793,7 +7962,8 @@ class Coordinator:
             self.save()
             if not evidence_retry:
                 return {**result, 'evidence_error': error}
-        raise RuntimeError(f'{role} verified_claims protocol error after one retry: {error}')
+        protocol = 'review context' if context_error else 'verified_claims'
+        raise RuntimeError(f'{role} {protocol} protocol error after one retry: {error}')
 
     def _invoke_once(self, role: str, phase: str, prompt: Union[str, GatePromptParts], schema: dict, fresh=False,
                      allow_mutation_report=False, workspace_override: Optional[Path] = None,
@@ -8231,10 +8401,13 @@ class Coordinator:
                                or any(not isinstance(row, dict) for row in answer[field])
                                for field in ('prior_findings', 'full_review', 'self_run_evidence'))):
                     raise UnusableReply('invalid reduced PLAN review schema')
-            approves_exec = (phase == 'EXEC' and not verified_claims_error(answer) and
+            scoped = bool(self._usage_context())
+            gate_pass = role == 'gate' and not gate_answer_error(answer, scoped) and gate_effective_verdict(answer, scoped) == 'PASS'
+            effective = {**answer, 'verdict': 'PASS'} if gate_pass else answer
+            approves_exec = (phase == 'EXEC' and not verified_claims_error(effective) and
                              ((role in ('reviewer', 'shadow') and answer.get('status') == 'APPROVE') or
-                              (role == 'gate' and answer.get('verdict') == 'PASS'
-                               and not gate_answer_error(answer))))
+                              gate_pass) and
+                             not (scoped and role in ('reviewer', 'shadow') and review_context_error(answer)))
             report_mode = self.state['config'].get('review_report')
             proof = {}
             if role in ('reviewer', 'shadow', 'gate') and phase in ('EXEC', 'DOCS', 'POLISH-Q', 'SECURITY'):
@@ -9003,7 +9176,7 @@ class Coordinator:
                   self.operator_rulings_prompt('fresh'))
         if not recheck:
             self._docs_budget()
-        result = self.invoke('reviewer', 'DOCS', prompt, review_schema(), fresh=True)
+        result = self.invoke('reviewer', 'DOCS', prompt, review_schema(scoped=bool(self._usage_context())), fresh=True)
         turn = next(t for t in self.state['turns'] if t['sequence'] == result['sequence'])
         if turn.get('snapshot_before') != tree:
             raise RuntimeError('docs reviewer reviewed a tree other than the one under review')
@@ -9089,6 +9262,7 @@ class Coordinator:
                      'file': row.get('file', ''), 'summary': str(row.get('summary', '')),
                      'failure_scenario': str(row.get('failure_scenario', '')),
                      **({'id': row['id']} if row.get('id') else {}), **({'category': row['category']} if row.get('category') else {}),
+                     **({'advisory_reason': row['advisory_reason']} if row.get('advisory_reason') else {}),
                      **({'priority': 'P1'} if self._post_gate_class(row) == 'decide' else {})}   # WI-POSTGATE F: owner decision
             if (kept := known.get((entry['source'], entry['file'], entry['summary']))) is None:
                 known[(entry['source'], entry['file'], entry['summary'])] = entry
@@ -9111,7 +9285,8 @@ class Coordinator:
         atomic_text(self.run_dir / 'backlog.md', '# Run backlog (non-blocking)\n\n' + ''.join(
             f"- {'[P1] ' if row.get('priority') == 'P1' else ''}[{row['source']} {row['phase']} #{row['sequence']}] " + (f"{row['id']} " if row.get('id') and row['source'] != 'auto-split by rule' else '')
             + f"{row['severity']} {row['file']}: {row['summary']}"
-            + (f" ({row['failure_scenario']})" if row['failure_scenario'] else '') + '\n' for row in entries))
+            + (f" ({row['failure_scenario']})" if row['failure_scenario'] else '')
+            + (f" [{row['advisory_reason']}]" if row.get('advisory_reason') else '') + '\n' for row in entries))
 
     def _backlog_open_nonblocking(self) -> None:
         """WI-GATE1 S3: every non-blocking row still open at DONE (or at an accept) is listed in the run backlog."""
@@ -9290,9 +9465,13 @@ class Coordinator:
                     or not isinstance(answer, dict) or (not legacy_current and verified_claims_error(answer))):
                 continue
             role, phase = turn.get('role'), turn.get('phase')
+            scoped = bool(self._usage_context())
+            if scoped and role in ('reviewer', 'shadow') and review_context_error(answer):
+                continue
             if phase == 'EXEC':
                 if role == 'gate':
-                    if gate_answer_error(answer):
+                    if gate_answer_error(answer, scoped) or (scoped and verified_claims_error({
+                            **answer, 'verdict': gate_effective_verdict(answer, scoped=True)})):
                         continue
                 elif role not in ('reviewer', 'shadow') or answer.get('status') not in (
                         'APPROVE', 'REVISE', 'REVISE_NEEDS_OPERATOR', 'HOLD'):
@@ -9889,7 +10068,7 @@ class Coordinator:
                 used = self._stage_calls('SECURITY')
                 if used + 1 > self._worktree_run_cap('SECURITY'):
                     raise RuntimeError(f'SECURITY budget exhausted ({used} security reviews in this run); abort')
-                result = self.invoke('reviewer', 'SECURITY', prompt, review_schema(), fresh=True)
+                result = self.invoke('reviewer', 'SECURITY', prompt, review_schema(scoped=bool(self._usage_context())), fresh=True)
                 turn = next(row for row in self.state['turns'] if row['sequence'] == result['sequence'])
                 life['security_turn'] = {'request_id': request_id, 'sequence': turn['sequence']}
                 self.save()
@@ -9903,7 +10082,7 @@ class Coordinator:
         try:
             if turn.get('snapshot_before') != tree:
                 raise RuntimeError('security reviewer reviewed a tree other than the one under review')
-            findings = worktree_lifecycle.normalized_findings(owner, answer['full_review'], 'security reviewer')
+            findings = worktree_lifecycle.normalized_findings(owner, self._assess_review(answer)['full_review'], 'security reviewer')
             if answer['status'] == 'HOLD' or (answer['status'] != 'APPROVE' and not findings and not any(
                     row.get('disposition') == 'still_open' for row in answer.get('prior_findings') or [])):
                 raise RuntimeError(unusable_review('security reviewer', answer))
@@ -10747,7 +10926,7 @@ class Coordinator:
         for attempt in range(first_attempt, 3):   # a turn without tool calls is discarded and retried once
             self._specialist_budget(name)
             with self._reserve_polish_dispatch('specialist_counts', name, attempt):
-                result = self.invoke('reviewer', 'POLISH-Q', prompt, review_schema(), fresh=True)
+                result = self.invoke('reviewer', 'POLISH-Q', prompt, review_schema(scoped=bool(self._usage_context())), fresh=True)
             turn = next(t for t in self.state['turns'] if t['sequence'] == result['sequence'])
             if turn.get('snapshot_before') != tree:
                 raise RuntimeError(f'specialist {name} reviewed a tree other than the one under review')
@@ -10798,7 +10977,7 @@ class Coordinator:
             self._plan_ref(f'Approved plan: {self.context / "plan.md"}'),
             f'Program-materialized review files: {self.context / "delta.patch"}, delta.stat and status.txt.',
             'Changed paths: ' + (', '.join(paths) or 'none'), self.inspection_prompt('reviewer'),
-            REVIEW_SEVERITY_GUIDANCE, self.verified_claims_prompt(), self.allowed_command_prompt(),
+            REVIEW_SEVERITY_GUIDANCE + self._context_review_guidance(), self.verified_claims_prompt(), self.allowed_command_prompt(),
             'A command the instructions above ask for that is not in this list is unavailable here; that is not a '
             'failure and not a reason to HOLD. Analyse those concerns with '
             + ('your file reading and search tools' if self._role_vendor('reviewer') == 'gemini' else 'Read/Grep/Glob') + ' instead.',
@@ -11077,6 +11256,48 @@ class Coordinator:
                     or (self.args.shadow == 'on' and (not answer.get('self_run_evidence')
                         or answer.get('reviewed_snapshot') != tree)))
 
+    def _advisory_review(self, answer: dict, reviewer_findings_advisory: bool) -> bool:
+        only_prior_open = not answer['full_review'] and any(
+            row.get('disposition') in ('still_open', 'non_blocking') for row in answer['prior_findings'])
+        return answer['status'] == 'REVISE' and (
+            (reviewer_findings_advisory and self.findings_are_advisory(answer['full_review'])) or only_prior_open)
+
+    def _shadow_decision(self, result: dict, tree: str, limit: int, advisory: bool, ruling: bool) -> str:
+        decisions = self.state.setdefault('shadow_decisions', {})
+        sequence = str(result['sequence'])
+        if (decision := decisions.get(sequence)) and decision['tree'] == tree:
+            return decision['reason']
+        rounds = self.state['exec_rounds']
+        answer = result['answer']
+        if self.state['config'].get('review_report'):
+            reason = 'report'
+        elif rounds == 1 and not any(row['reason'] == 'first-round' and self._recorded_shadow_result('EXEC', int(seq))
+                                     for seq, row in decisions.items()):
+            reason = 'first-round'
+        elif rounds >= limit:
+            reason = 'round-cap'
+        elif (not ruling and not self.blocking_open_findings() and answer['self_run_evidence']
+              and self._test_proof(tree, result=result) and (answer['status'] == 'APPROVE' or advisory)):
+            reason = 'final-candidate'
+        else:
+            reason = 'middle-round'
+        decisions[sequence] = {'reason': reason, 'tree': tree}
+        self.save()
+        return reason
+
+    def _classify_shadow(self, findings: list[dict], reason: str, post_gate: bool) -> None:
+        for row in findings:
+            if not blocks_by_severity(row):
+                continue
+            if not self._uses_converge():
+                if post_gate:
+                    row['needs_confirmation'] = True
+            elif reason not in ('first-round', 'report') and row.get('category') != 'security':
+                if str(row.get('reachability') or '').strip().lower().startswith('regression:'):
+                    row['needs_confirmation'] = True
+                else:
+                    row['advisory_reason'] = LATE_SHADOW_ADVISORY
+
     def _stage_exec_split(self, result: dict, answer: dict, rows: list[dict]) -> None:
         self.state['pending_reviewer_result_sequence'] = None
         if self.args.adversarial_gate == 'on' and not self.state['gate_ran']:
@@ -11115,7 +11336,7 @@ class Coordinator:
         if phase == 'EXEC' and not self.state['config'].get('review_report'):
             statuses += ('REVISE_NEEDS_OPERATOR',)
         schema = review_schema(statuses=statuses, confirm_shadow=phase == 'EXEC' and any(
-            row.get('needs_confirmation') for row in self._reviewer_open_findings()))
+            row.get('needs_confirmation') for row in self._reviewer_open_findings()), scoped=bool(self._usage_context()))
         retry = self.state.get('reviewer_retry') or {}
         if retry and any(turn.get('role') == 'author' and turn['sequence'] > retry['rejected_sequence']
                          for turn in self.state['turns']):
@@ -11125,6 +11346,21 @@ class Coordinator:
             retry = {}
         empty_evidence_reason = 'EXEC APPROVE rejected: empty self_run_evidence'
         result = self._recorded_reviewer_result(phase)
+        if self._uses_converge() and phase == 'EXEC':
+            tree = git_snapshot(self.workspace)[0]
+            if result and result['snapshot'] != tree:
+                self._discard_reviewer_result(result, 'stale pending EXEC review')
+                self.state['pending_reviewer_result_sequence'] = None
+                self.save()
+                result = None
+            if (parent := self.state.get('confirm_shadow_rows')) and (
+                    self.state.get('shadow_decisions', {}).get(str(parent), {}).get('tree') != tree):
+                for row in self.open_findings():
+                    if row.pop('needs_confirmation', None):
+                        row['advisory_reason'] = LATE_SHADOW_ADVISORY
+                self.state.pop('confirm_shadow_rows')
+                self.write_ledger()
+                self.save()
         if reduced and result is None and (failure := self._reduced_review_failure()):
             return self._hold_reduced_plan(failure)
         for attempt in range(int(bool(retry)), 1 if reduced else 2):
@@ -11241,22 +11477,34 @@ class Coordinator:
             answer['full_review'].extend(secrets)
             if answer['status'] == 'APPROVE':
                 answer['status'] = 'REVISE'
-        confirm_after = self.state.pop('confirm_shadow_rows', None) if phase == 'EXEC' else None
+        converge = self._uses_converge()
+        limit = self.plan_round_limit() if phase == 'PLAN' else self.exec_round_limit()
+        confirm_after = (self.state.get('confirm_shadow_rows') if converge else
+                         self.state.pop('confirm_shadow_rows', None)) if phase == 'EXEC' else None
         confirming = confirm_after is not None and result['sequence'] > confirm_after
+        if converge and confirming:
+            self.state.setdefault('shadow_confirmations', {})[str(result['sequence'])] = confirm_after
+        shadow_reason = ''
         if (not leak and not failures and phase == 'EXEC' and self.args.shadow == 'on'   # R1 F8: a replay honors --shadow off
                 and not confirming   # S3 R2 F2: a confirmation review of the same tree runs no new shadow
                 and not self._security_fix_active()):   # WI-POSTGATE E: the narrow SECURITY loop runs no shadow
-            self.materialize_review_context()
             shadow_snapshot, _ = git_snapshot(self.workspace)
+            if converge and result['snapshot'] != shadow_snapshot:
+                return self._rereview_stale_exec_approval(shadow_snapshot, 'stale EXEC review before shadow')
+            shadow_reason = self._shadow_decision(
+                result, shadow_snapshot, limit, self._advisory_review(answer, reviewer_findings_advisory), ruling
+            ) if converge else 'legacy'
+        if shadow_reason and shadow_reason != 'middle-round':
+            self.materialize_review_context()
             shadow = self._recorded_shadow_result(phase, result['sequence'])
             if shadow is None:
                 shadow = self.invoke('shadow', phase, self._shadow_prompt_parts(shadow_snapshot),
-                                     fresh_review_schema(), fresh=True)
+                                     fresh_review_schema(scoped=bool(self._usage_context())), fresh=True)
             shadow['answer'] = copy.deepcopy(shadow['answer'])
-            if post_gate:   # S3 R2 F2: the fresh shadow cannot tell a regression of the fix; the persistent reviewer confirms
-                for row in shadow['answer']['full_review']:   # each blocking one against the gate baseline before it blocks
-                    if blocks_by_severity(row):
-                        row['needs_confirmation'] = True
+            shadow_raw_verdict = shadow['answer']['status']
+            if converge and shadow.get('snapshot') != shadow_snapshot:
+                return self._rereview_stale_exec_approval(git_snapshot(self.workspace)[0], 'stale EXEC shadow')
+            self._classify_shadow(shadow['answer']['full_review'], shadow_reason, post_gate)
             shadow_rows = self.record_findings('fresh-shadow', phase, shadow['sequence'],
                                                shadow['answer']['full_review'])
             for row in shadow_rows:
@@ -11268,12 +11516,25 @@ class Coordinator:
                 if answer['status'] == 'APPROVE':
                     answer['status'] = 'REVISE'
             self.render(shadow, 'shadow', phase)
-            if self.state['config'].get('review_report') and shadow['answer']['status'] == 'HOLD':
+            if converge:
+                shadow_answer = shadow['answer']
+                shadow_proof = (self._report_test_passed(shadow_answer) if self.state['config'].get('review_report') else
+                                self._test_proof(shadow_snapshot, result=shadow))
+                if (self._latest_completed_test_failure(shadow_answer.get('observed_commands', []))
+                        and not shadow_proof):
+                    self.state['pending_reviewer_result_sequence'] = None
+                    return self.hold(TEST_EVIDENCE_HOLD)
+                if (shadow_answer['status'] == 'HOLD' and shadow_rows and not shadow_blocking
+                        and not any(row.get('needs_confirmation') for row in shadow_rows)
+                        and shadow_answer['self_run_evidence'] and shadow_proof):
+                    shadow_answer['status'] = 'REVISE'
+            at_split_cap = converge and self._automatic_initial_exec() and self.state['exec_rounds'] >= limit
+            if ((self.state['config'].get('review_report') or converge and not at_split_cap)
+                    and shadow['answer']['status'] == 'HOLD'):
                 self.state.pop('reviewer_retry', None)
                 self.state['pending_reviewer_result_sequence'] = None
                 self.hold(hold_explanation('shadow HOLD', shadow_rows, shadow['answer'].get('self_run_evidence')))
                 return
-        limit = self.plan_round_limit() if phase == 'PLAN' else self.exec_round_limit()
         if (phase == 'EXEC' and failures and reviewer_raw_verdict == 'APPROVE' and not leak and not secrets and not [
                 row for row in self.blocking_open_findings() if row['source'] != 'test-failure']):
             # R5: the reviewer approved and only the configured test failed in its sandbox: no fix round is used; the
@@ -11288,9 +11549,7 @@ class Coordinator:
         # advisory rows (no fix round; the V317 advisory repair round is gone); the rows go to the BACKLOG at DONE
         prior_open = [row for row in answer['prior_findings'] if row.get('disposition') in ('still_open', 'non_blocking')]
         only_prior_open = not answer['full_review'] and bool(prior_open)
-        advisory_only = (answer['status'] == 'REVISE'
-                         and ((reviewer_findings_advisory and self.findings_are_advisory(answer['full_review']))
-                              or only_prior_open)
+        advisory_only = (self._advisory_review(answer, reviewer_findings_advisory)
                          and (phase != 'EXEC' or   # an EXEC approval still needs this tree and a passing test it observed
                               answer.get('reviewed_snapshot') == git_snapshot(self.workspace)[0]))
         matrix_findings = (self._plan_matrix_findings(result['sequence'], answer['status'] == 'APPROVE' or advisory_only)
@@ -11327,6 +11586,15 @@ class Coordinator:
             self.mark_advisory_findings(answer['full_review'] + prior_open)
             answer['status'] = 'APPROVE'
         new_rows = list(answer['full_review'])   # this verdict's own findings (incl. shadow blockers), before RF-5 merges older ones
+        if converge and confirming:
+            # The author has not received the blockers from the round that requested confirmation.
+            delivered_ids = {row.get('id') for row in answer['full_review']}
+            for row in blocking:
+                confirmed = row.get('confirmed_regression') == result['sequence']
+                if row['id'] not in delivered_ids and (confirmed or (row.get('origin_round') or 0) >= confirm_after):
+                    answer['full_review'].append(row)
+                    if confirmed:
+                        new_rows.append(row)
         refusal = None
         if answer['status'] == 'APPROVE' and blocking:
             # RF-5: an APPROVE that leaves blocking findings open is a REVISE routed to the author (round limit and its HOLD apply), never DONE
@@ -11348,7 +11616,11 @@ class Coordinator:
         self.record_review_verdict(result['sequence'], phase, reviewer_raw_verdict, effective_verdict, rf5=bool(refusal) and not plan_history)
         new_blocking = [row for row in new_rows if blocks_by_severity(row)]   # WI-GATE1 S3
         auto_exec = phase == 'EXEC' and self._automatic_initial_exec()
-        awaiting_confirmation = (phase == 'EXEC' and (answer['status'] == 'APPROVE' or
+        same_tree_confirmation = (converge and shadow is not None and not ruling and not (secrets or failures or leak)
+                                  and answer['status'] in ('APPROVE', 'REVISE')
+                                  and not self.state['config'].get('review_report')
+                                  and any(row.get('needs_confirmation') for row in shadow_rows))
+        awaiting_confirmation = (same_tree_confirmation or phase == 'EXEC' and (answer['status'] == 'APPROVE' or
                                  (auto_exec and self.state['exec_rounds'] >= limit and not ruling and not secrets
                                   and not failures and not leak and answer['status'] == 'REVISE'))
                                  and any(row.get('needs_confirmation') for row in self.open_findings()))
@@ -11367,14 +11639,21 @@ class Coordinator:
                                          'findings': self.comparison_findings(
                                              {'full_review': persistent_findings})}}
             if shadow:
-                comparison['shadow'] = {'verdict': shadow['answer']['status'],
+                comparison['shadow'] = {'verdict': shadow_raw_verdict,
                                         'findings': self.comparison_findings(shadow['answer'])}
+            elif converge and confirming:
+                parent = next((row for row in self.state['exec_comparisons']
+                               if row.get('review_sequence') == confirm_after), {})
+                if 'shadow' in parent:
+                    comparison['shadow'] = parent['shadow']
             self.state['exec_comparisons'] = [
                 row for row in self.state['exec_comparisons']
                 if row.get('review_sequence') != result['sequence']]
             self.state['exec_comparisons'].append(comparison)
         if not reduced:
             self.capture_review_baseline(result['sequence'], phase)
+        if converge and confirming:
+            self.state.pop('confirm_shadow_rows', None)
         self.state.pop('reviewer_retry', None)
         if reduced and (answer['status'] != 'APPROVE' or plan_history):
             reason = (hold_explanation('reviewer HOLD', persistent_findings, answer.get('self_run_evidence'))
@@ -11420,6 +11699,11 @@ class Coordinator:
             self.state['pending_reviewer_result_sequence'] = None
             self.state.setdefault('report_progress', {})['exec_review'] = True   # LG2-a3: a verdict that reached the gate route
             self.state['next'] = 'gate'
+            self.save()
+            return
+        if same_tree_confirmation:
+            self.state.update(delivered_review='', next='reviewer', confirm_shadow_rows=result['sequence'],
+                              pending_reviewer_result_sequence=None)
             self.save()
             return
         if answer['status'] == 'REVISE':
@@ -11593,24 +11877,38 @@ class Coordinator:
                 effective = {**answer, 'status': 'APPROVE'}
         if verified_claims_error(effective):
             return None
-        return {'answer': copy.deepcopy(answer), 'snapshot': receipt['snapshot_before'],
+        return {'answer': self._assess_review(copy.deepcopy(answer)), 'snapshot': receipt['snapshot_before'],
                 'sequence': receipt['sequence'], 'role': 'reviewer',
                 'open_finding_ids': receipt.get('open_finding_ids')}
 
     def _recorded_shadow_result(self, phase: str, reviewer_sequence: int) -> Optional[dict]:
+        scoped = bool(self._usage_context())
+        tree = None
+        if self._uses_converge():
+            reviewer_sequence = self.state.get('shadow_confirmations', {}).get(str(reviewer_sequence), reviewer_sequence)
+            decision = self.state.get('shadow_decisions', {}).get(str(reviewer_sequence))
+            if not decision or decision['reason'] == 'middle-round':
+                return None
+            tree = decision['tree']
+        candidate = None
         for receipt in reversed(self.state.get('turns', [])):
             if receipt.get('sequence', 0) <= reviewer_sequence:
                 break
+            if tree is not None and receipt.get('role') == 'reviewer' and receipt.get('phase') == phase:
+                candidate = None
             if (receipt.get('role') == 'shadow' and receipt.get('phase') == phase and
                     isinstance(receipt.get('answer'), dict) and not receipt.get('error') and
-                    not receipt.get('verified_claims_error')):
-                if verified_claims_error(receipt['answer']):
+                    not receipt.get('verified_claims_error') and (tree is None or receipt.get('snapshot_before') == tree)):
+                if (verified_claims_error(receipt['answer'])
+                        or (scoped and review_context_error(receipt['answer']))):
                     continue
-                return {'answer': copy.deepcopy(receipt['answer']),
-                        'snapshot': receipt['snapshot_before'],
-                        'sequence': receipt['sequence'], 'role': 'shadow',
-                        'open_finding_ids': receipt.get('open_finding_ids')}
-        return None
+                candidate = {'answer': self._assess_review(copy.deepcopy(receipt['answer'])),
+                             'snapshot': receipt['snapshot_before'],
+                             'sequence': receipt['sequence'], 'role': 'shadow',
+                             'open_finding_ids': receipt.get('open_finding_ids')}
+                if tree is None:
+                    break
+        return candidate
 
     def _gate_turns(self) -> list[dict]:
         """WI-GATE1: the error-free EXEC gate turns, in order (a malformed answer is marked `gate_malformed`)."""
@@ -11619,8 +11917,19 @@ class Coordinator:
 
     def _gate_verdict_turn(self) -> Optional[dict]:
         """The one gate turn whose answer is a verdict: a valid answer, or one an earlier version recorded (old schema)."""
-        return next((turn for turn in self._gate_turns() if not turn.get('gate_malformed')
-                     and ('findings' in turn['answer'] or not gate_answer_error(turn['answer']))), None)
+        scoped = bool(self._usage_context())
+        for turn in self._gate_turns():
+            if turn.get('gate_malformed'):
+                continue
+            answer = turn['answer']
+            if not scoped and 'findings' in answer:
+                return turn
+            if gate_answer_error(answer, scoped):
+                continue
+            if scoped and verified_claims_error({**answer, 'verdict': gate_effective_verdict(answer, scoped=True)}):
+                continue
+            return turn
+        return None
 
     def _settle_saved_gate(self) -> None:
         """WI-GATE1 (owner 2026-11-19): the gate runs once per work item. A state an earlier version saved may have reset
@@ -11847,7 +12156,8 @@ class Coordinator:
                 prompt = prompt.append(retry_note)
             sequence = self.state['sequence']
             try:
-                result = self.invoke('gate', 'EXEC', prompt, gate_schema(), fresh=True, evidence_retry=False)
+                result = self.invoke('gate', 'EXEC', prompt, gate_schema(scoped=bool(self._usage_context())),
+                                     fresh=True, evidence_retry=False)
             except RuntimeError as exc:   # a completed reply that does not decode (R3 F13: a timeout or failed turn HOLDs as before)
                 cause = exc.__cause__
                 receipt = self.state['turns'][-1] if self.state.get('turns') else {}
@@ -11857,7 +12167,7 @@ class Coordinator:
                 result, error = None, 'unusable reply: ' + str(exc)
             else:
                 receipt = next(turn for turn in self.state['turns'] if turn.get('sequence') == result['sequence'])
-                error = gate_answer_error(result['answer']) or result.get('evidence_error', '')
+                error = gate_answer_error(result['answer'], bool(self._usage_context())) or result.get('evidence_error', '')
                 if not error:
                     return result
             receipt['gate_malformed'] = error
@@ -11939,23 +12249,46 @@ class Coordinator:
             return
         answer = result['answer']
         snapshot = result.get('snapshot') or git_snapshot(self.workspace)[0]
+        scoped = bool(self._usage_context())
+        effective = gate_effective_verdict(answer, scoped)
+        if scoped and effective == 'PASS':
+            if snapshot != git_snapshot(self.workspace)[0]:
+                return self.hold('stale gate PASS: the gate did not review the current tree')
+            report_mode = self.state['config'].get('review_report')
+            proven = (not self.args.test_command or self._report_test_passed(answer)) if report_mode else self._test_proof(snapshot, result=result)
+            if not proven:
+                return self.hold(TEST_EVIDENCE_HOLD)
         items = answer['fail_items'] if answer['verdict'] == 'FAIL' else []
+        if scoped:
+            items = [*items, *answer['advisory_items']]
+        def theoretical(item):
+            return scoped and item['basis'] == 'blocking-class' and item.get('context_reachability') == 'theoretical'
         rows = [{'severity': 'high', 'file': gate_evidence_file(item['evidence']),
                  'category': item['blocking_class'] if item['basis'] != 'criterion' and item['blocking_class'] in BLOCKING_CATEGORIES
-                 else 'correctness', 'reachability': item['evidence'],   # WI-GATE1 S3: a gate FAIL item always blocks
-                 'summary': '[gate FAIL] ' + ' '.join((item['criterion'] if item['basis'] == 'criterion'
+                 else 'correctness', 'reachability': item.get('reachability') or item['evidence'],
+                 'summary': ('[gate advisory] ' if theoretical(item) else '[gate FAIL] ') + ' '.join((item['criterion'] if item['basis'] == 'criterion'
                                                        else item['blocking_class'] + ': ' + item['smallest_change']).split())[:200],
-                 'body': gate_item_text(item)} for item in items]
-        recorded = self.record_findings('adversarial-gate', 'EXEC', result['sequence'], rows)
+                 'body': gate_item_text(item),
+                 **({'context_reachability': item['context_reachability']} if scoped and item['basis'] == 'blocking-class' else {}),
+                 **({'advisory_reason': THEORETICAL_ADVISORY} if theoretical(item) else {})} for item in items]
+        all_recorded = self.record_findings('adversarial-gate', 'EXEC', result['sequence'], rows)
+        mandatory = [(row, item) for row, item in zip(all_recorded, items) if not theoretical(item)]
+        recorded = [row for row, _ in mandatory]
         self.state['gate_fail_items'] = [{'id': row['id'], **{key: item[key] for key in
                                           ('basis', 'criterion', 'blocking_class', 'evidence', 'smallest_change', 'proof')},
-                                          'sequence': result['sequence']} for row, item in zip(recorded, items)]
+                                          **({key: item[key] for key in ('context_reachability', 'reachability')}
+                                             if scoped and item['basis'] == 'blocking-class' else {}),
+                                          'sequence': result['sequence']} for row, item in mandatory]
+        if scoped:
+            receipt = next(turn for turn in self.state['turns'] if turn['sequence'] == result['sequence'])
+            receipt.update(raw_verdict=answer['verdict'], effective_verdict=effective)
+            atomic_json(self.evidence / f"{result['sequence']:03d}-exec-gate.receipt.json", receipt)
         self.render(result, 'adversarial', 'EXEC')
-        self.progress('verdict', verdict=answer['verdict'], source='gate', open=self._progress_open())
+        self.progress('verdict', verdict=effective, source='gate', open=self._progress_open())
         self.state['gate_ran'] = True   # WI-GATE1: once per work item; never reset
         if self.state['exec_comparisons']:
             self.state['exec_comparisons'][-1]['gate'] = {
-                'verdict': answer['verdict'], 'findings': self.comparison_findings({'findings': recorded})}
+                'verdict': effective, 'findings': self.comparison_findings({'findings': all_recorded})}
         if self.state['config'].get('review_report'):
             self._gate_report_transition(snapshot)
             return
@@ -12809,7 +13142,7 @@ CONFIGURABLE_DESTS = {
     'reviewer_command', 'codex_bin', 'claude_bin', 'gemini_bin', 'author_subagents',
     'lifecycle_mode', 'docs_file', 'docs_allowlist', 'skip_quality_polish', 'auto_commit', 'external_delivery',
     'safety_mode', 'quality_writers', 'advisory_fix_round', 'review_focus', 'review_style', 'quality_focus',
-    'extra_writable_roots', 'auto_split_rounds',
+    'extra_writable_roots', 'auto_split_rounds', 'usage_context',
 }
 
 
@@ -13117,6 +13450,11 @@ def configure_parser(p: argparse.ArgumentParser, argv: list[str], ignore_profile
     actions = {action.dest: action for action in p._actions}
     for key, value in values.items():
         if key in explicit:
+            continue
+        if key == 'usage_context':
+            if not (known.run_dir and (Path(known.run_dir).expanduser() / 'state.json').is_file()):
+                p.set_defaults(usage_context=validate_usage_context(value, 'config usage_context'),
+                               usage_context_source='workspace-profile' if writable_profile else 'operator-profile')
             continue
         if writable_profile and key in ('author_vendor', 'reviewer_vendor', 'gate_vendor'):
             # A workspace profile attempting to switch the saved vendor still gets the fixed-role refusal (also on resume).

@@ -90,25 +90,25 @@
       "id": "plugin_version_pinned_plugin_json",
       "kind": "contains",
       "path": ".claude-plugin/plugin.json",
-      "needle": "\"version\": \"3.21.0\""
+      "needle": "\"version\": \"3.22.0\""
     },
     {
       "id": "plugin_version_pinned_marketplace_metadata",
       "kind": "contains",
       "path": ".claude-plugin/marketplace.json",
-      "needle": "multi-language static analysis\",\n    \"version\": \"3.21.0\""
+      "needle": "multi-language static analysis\",\n    \"version\": \"3.22.0\""
     },
     {
       "id": "plugin_version_pinned_marketplace_plugins_first",
       "kind": "contains",
       "path": ".claude-plugin/marketplace.json",
-      "needle": "\"version\": \"3.21.0\",\n      \"author\""
+      "needle": "\"version\": \"3.22.0\",\n      \"author\""
     },
     {
       "id": "plugin_version_pinned_codex_plugin_json",
       "kind": "contains",
       "path": ".codex-plugin/plugin.json",
-      "needle": "\"version\": \"3.21.0\""
+      "needle": "\"version\": \"3.22.0\""
     },
     {
       "id": "codex_marketplace_manifest_name",
@@ -228,13 +228,31 @@
       "id": "gate_fallback_prompt_fail_basis",
       "kind": "contains",
       "path": "scripts/adversarial_gate_fallback_prompt.txt",
-      "needle": "Verdict: FAIL when an acceptance criterion is not met, or when the change has\na blocking-class defect (correctness, data-loss, security, money) even if no\nwritten criterion covers it."
+      "needle": "Verdict: FAIL for an unmet acceptance criterion or a reachable blocking-class\ndefect (correctness, data-loss, security, money)"
     },
     {
       "id": "gate_fallback_prompt_fail_item_fields",
       "kind": "contains",
       "path": "scripts/adversarial_gate_fallback_prompt.txt",
-      "needle": "An item missing any of these is malformed and\nthe answer is not a verdict."
+      "needle": "All four parts are mandatory for a valid item."
+    },
+    {
+      "id": "pse_usage_context_line",
+      "kind": "contains",
+      "path": "docs/protocol/paired-session-entry.md",
+      "needle": "usage-context: single-user local tool"
+    },
+    {
+      "id": "paired_readme_first_final_shadow",
+      "kind": "contains",
+      "path": "paired_session/README.md",
+      "needle": "New runs schedule shadow in the first charged EXEC round and at final candidates."
+    },
+    {
+      "id": "paired_readme_unscoped_legacy_rubric",
+      "kind": "contains",
+      "path": "paired_session/README.md",
+      "needle": "Without a usage context, the v3.21 severity and reachability rules apply"
     },
     {
       "id": "entry_key_documented_in_config_example",

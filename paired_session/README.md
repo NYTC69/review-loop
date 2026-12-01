@@ -91,8 +91,8 @@ APPROVE then HOLDs with `EXEC APPROVE rejected: empty self_run_evidence`. Its re
 Blocking findings retain the normal repair loop or round-limit HOLD. The opt-in advisory fix round (code-quality-loop) keeps its own single
 round; its eligible advisory re-review exits immediately.
 Blocking means a CRITICAL, MAJOR or SECURITY finding whose category is correctness,
-data-loss, security or money. Findings carry a reachability statement, and an empty statement leaves an otherwise
-blocking finding blocking. Gate FAIL items are mandatory checks. Category `other` (wording, style,
+data-loss, security or money. Without a usage context, the v3.21 severity and reachability rules apply,
+including an empty statement leaving an otherwise blocking finding blocking. Gate FAIL items are mandatory checks. Category `other` (wording, style,
 docs polish, extra robustness) never blocks. Program rows (test failure, secret scan, independence scan, sensitive paths)
 set their own blocking category. A MINOR or LOW security-flagged finding is listed but advisory. Eligible blockers at the cap follow the
 [automatic delivery round rules](#acceptance-rejection-and-round-limits). Legacy round-limit HOLDs name the
@@ -100,9 +100,15 @@ rule that stopped the run in a NOTE line.
 Review comparison shows each reviewer decision separately from the final coordinator
 status, which may still be HOLD after later checks.
 
+With a declared usage context, every reviewer classifies findings as `supported` or `theoretical` in
+`context_reachability`. A supported blocker describes the action, conditions and consequence in
+`reachability`. A theoretical observation explains the edge condition and goes to the backlog with its
+original severity, category and security flag. Explicit criteria and supported compatibility commitments
+remain binding. Credible exposure or loss of the only saved copy can be supported even when rare.
+
 Delivery PLAN drafts include a [scenario matrix](../docs/protocol/scenario-matrix.md).
 The coordinator rejects a missing or malformed matrix at approval, and the PLAN reviewer
-checks that it covers blocking-class scenarios. The per-round EXEC reviewer and fresh shadow
+checks that it covers blocking-class scenarios. The per-round EXEC reviewer and scheduled fresh shadows
 own robustness and corner-case depth, including checking that each row's named test exists
 and passes. The gate makes a single verdict and audits coverage and gaps. An unmet acceptance
 criterion or a blocking-class defect can cause FAIL, including a defect outside the written
@@ -376,6 +382,10 @@ when that profile is selected, before any run state is created, and an existing 
 holds. `--config` replaces the workspace profile; copy any desired limits
 into the external profile because the two files are not layered. The CLI loads the selected profile for run
 and resume; explicit CLI options override it. Resume uses saved role models and efforts for omitted flags.
+The selected JSON profile may set `"usage_context": "single-user local tool"`. An unindented
+`usage-context: single-user local tool` line in the work-item header below the title and before the
+body overrides it. Supply one nonempty line without control characters. The declaration and its source
+are frozen at creation and reused on resume, reviewer replacement, and reduced PLAN.
 See [resume settings and relocation](#changing-role-settings-or-moving-an-install) for the explicit overrides.
 A changed binary or PATH is recorded with a NOTE
 (`operator program or PATH changed since run start (changed: path_env); the run continues with the new state`)
@@ -494,7 +504,7 @@ default `both` for `--review-only`, `off` otherwise) runs a fresh author session
 that simplifies the changed code, then one that consolidates the changed tests.
 The explicit test command runs first on the reviewed tree (a red baseline skips
 both) and again after each change. A kept change (`wrote`) replays EXEC review,
-shadow, FINISH and the specialists before DOCS without using an EXEC round
+any scheduled shadow, FINISH and the specialists before DOCS without using an EXEC round
 (round rule R5).
 An eligible advisory-only replay REVISE keeps the change as `APPROVE_WITH_ADVISORY`;
 other non-approvals roll it back (`rolled-back:review`), only the named writer
@@ -513,7 +523,7 @@ outcome in the delivery report.
 Advisory fix round (ADVFIX, owner 2026-10-06): `--advisory-fix-round true` (default false, frozen; refused
 with `--review-report` and, WI-GATE1, without `--review-only`) gives the author one fix round, at the first clean POLISH-Q exit, for the non-blocking
 findings still open, before the quality writers: fix what is reasonable,
-dismiss the rest with a reason; then EXEC review, shadow, FINISH and the specialists run again. Once per
+dismiss the rest with a reason; then EXEC review, any scheduled shadow, FINISH and the specialists run again. Once per
 run, on its own round outside `--max-exec-rounds`; without invocation headroom it is skipped with the reason.
 Findings still open afterwards stay advisory. The delivery report says ran (N of M addressed), skipped or off.
 
@@ -895,7 +905,7 @@ When a blocking finding's owner has exhausted its per-epoch POLISH-Q budget, app
 workspace and use plain `resume` on v3.16.2 or later with the original workspace, work item, and run directory.
 This also works for runs saved on v3.15.6. You can attach host verification for the edited tree before resuming.
 The run-wide POLISH-Q allowance must have room for two calls per owner. The owners recheck the edit
-directly. If they clear the blockers, the EXEC reviewer and configured shadow replay with the saved gate
+directly. If they clear the blockers, the EXEC reviewer and any scheduled shadow replay with the saved gate
 verdict, followed by the rest of the lifecycle. If blockers remain, the run HOLDs on the rechecked tree.
 The coordinator detects this post-recheck state as `operator_hold`.
 The recheck used one call of the owners' reset budget, so a second operator edit after that HOLD is not
@@ -910,6 +920,13 @@ enters a round-limit HOLD. Use
 `resume --add-rounds N` to continue from that HOLD.
 
 ## Acceptance, rejection and round limits
+
+New runs schedule shadow in the first charged EXEC round and at final candidates.
+A final candidate is an EXEC review that would otherwise advance, including a tested advisory-only
+approval, or one at the effective round cap. The persistent reviewer handles intermediate repair reviews.
+Gate repairs, rejection repairs, and uncharged lifecycle replays can qualify as final candidates. Report
+mode gets one configured shadow. Same-tree confirmation and the narrow SECURITY loop use only the
+persistent reviewer. `--shadow off` disables shadow. A run saved before v3.22 keeps its per-round cadence.
 
 Automatic continuation and splitting default to on for newly created delivery runs in both lifecycle modes.
 Pass `--auto-split-rounds false` or set `"auto_split_rounds": false` in the JSON profile for the legacy rules.
@@ -933,7 +950,8 @@ that round. Unresolved reviewer blockers and a valid gate FAIL can ship at round
 independence, shadow and lifecycle checks pass. The gate FAIL receipt and exact unmet criteria stay in the
 audit and follow-up. Lifecycle reviews, including EXEC re-reviews on writer replay and after rejection, treat
 the transferred scope as out of scope and still review regressions within retained scope.
-A round-five shadow HOLD stops the run, also after an approval; resume dispatches the reviewer and shadow again.
+A shadow HOLD for missing evidence or inspection stops the run, including at round five. A HOLD based
+only on advisory findings can proceed with passing evidence. Resume dispatches the reviewer and scheduled shadow again.
 When the remaining invocations cannot cover both, the HOLD reason names the `resume --max-invocations` value.
 
 Each phase that splits records one follow-up in the run backlog and the delivery report using
@@ -960,15 +978,21 @@ If an EXEC approval is stale on resume, the run routes to the persistent reviewe
 the same resume. Configured shadow review follows the usual rules, and a completed gate verdict still applies.
 A repeat stale approval on the same tree HOLDs with `stale EXEC approval`.
 The four required parts of a FAIL item are the quoted unmet acceptance criterion or blocking class, evidence,
-the smallest change, and proof it is fixed. PASS requires every listed criterion met and an empty FAIL list.
+the smallest change, and proof it is fixed. With a usage context, blocking-class items also carry
+`context_reachability` and `reachability`. The gate can use `advisory_items` for explicitly theoretical observations.
+A raw FAIL based only on theoretical findings can become an effective PASS with all criteria met and
+the same exact-tree evidence required for a PASS. The receipt keeps both verdicts.
 The EXEC reviewer checks each open FAIL item in full every round and may close it only as fixed.
 A saved verdict also counts when an earlier version reset `gate_ran`. Under the legacy round rules, a FAIL gets one automatic fix round and at most one more,
 wherever the EXEC cap stood (round rule R2); a FAIL item still open after them HOLDs and recommends splitting the open
 gate items into a new work item. From the FAIL until a repair review passes, only the open FAIL items and blocking
 regressions introduced by the fix (the reviewer starts their reachability with `regression:`) keep a review from
-passing; other new findings go to the BACKLOG. A shadow blocker in that scope waits for the persistent reviewer, who
-confirms a blocking regression with `still_open`, marks a valid finding outside the fix as `non_blocking`, or
-withdraws an incorrect finding. Use `non_blocking` only for a row marked "shadow finding to confirm" and use
+passing; other new persistent findings go to the BACKLOG. After the first charged round, qualifying shadow security
+findings can block directly, including during a gate repair. Other late shadow findings are advisory unless
+confirmed as regressions. A `regression:` reachability statement nominates a finding for same-tree confirmation.
+The persistent reviewer confirms it with `still_open` and the earlier fixed finding ID in the evidence.
+For a gate repair, confirm only regressions of that repair. Mark a valid unconfirmed finding `non_blocking` or
+withdraw an incorrect finding. Use `non_blocking` only for a row marked "shadow finding to confirm" and use
 `still_open` for other rows that remain open. The coordinator records an inapplicable `non_blocking` as `still_open`
 and prints a NOTE listing the affected IDs. The confirmation uses the same tree and no author round. The automatic hard cap is
 5 EXEC rounds whatever `--max-exec-rounds` says. Explicit extensions, counted rejections and the opt-in advisory fix

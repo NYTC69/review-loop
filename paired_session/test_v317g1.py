@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from paired_session import test_v317_once as once
 from paired_session import test_worktree_lifecycle as twl
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 from paired_session.test_field11_plan_ledger_ids import PLAN_WITH_IDS
 
 rc = twl.rc
@@ -291,7 +292,8 @@ class TextTests(unittest.TestCase):
                                                   ('stale-tree', None, {'reviewed_snapshot': '0' * 40}, [])):
             with self.subTest(name=name):
                 self.run_dir = self.root / name
-                co = self.exec_run()
+                with saved_legacy_policy(rc):
+                    co = self.exec_run()
                 co.record_findings('persistent-reviewer', 'EXEC', 0, [   # WI-GATE1: an open non-blocking row, F001
                     {'severity': 'MINOR', 'file': 'tracked.txt', 'summary': 'advisory note', 'failure_scenario': 'small detail'}])
                 co.state['exec_rounds'] = 2

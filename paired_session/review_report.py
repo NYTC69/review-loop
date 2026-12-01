@@ -177,7 +177,9 @@ def _verdicts(state: dict) -> list:
     return [('EXEC reviewer', f'{raw} → {effective}' if raw and effective and effective != raw else raw),
             *(('specialist ' + str(turn.get('name')), turn.get('status')) for turn in (polish[-1:] or [{}])[0].get('specialist_turns') or []),
             ('shadow', (comparison.get('shadow') or {}).get('verdict')),
-            ('gate', (comparison.get('gate') or {}).get('verdict')),
+            ('gate', next((turn['effective_verdict'] for turn in state.get('turns', [])
+                           if turn.get('role') == 'gate' and 'effective_verdict' in turn),
+                          (comparison.get('gate') or {}).get('verdict'))),
             *(('security reviewer', (receipt.get('review') or {}).get('status')) for receipt in life.get('receipts', [])
               if receipt.get('stage') == 'SECURITY')]
 

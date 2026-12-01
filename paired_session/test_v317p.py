@@ -1,4 +1,5 @@
 """V317-P: prompt inclusion and disposition guidance, with fake CLIs only."""
+from pathlib import Path
 import unittest
 from unittest import mock
 
@@ -6,6 +7,7 @@ from paired_session import test_review_report_b1 as b1
 from paired_session import test_real_coordinator as trc
 from paired_session import worktree_lifecycle as wl
 from paired_session.fake_cli import FAKE_SCENARIO_MATRIX
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
 
 rc = trc.rc
@@ -40,7 +42,9 @@ class PromptTests(unittest.TestCase):
                 ('report', b1.FLAGS + ('--no-test-command',))):
             with self.subTest(route=name):
                 self.run_dir = self.root / name
-                co = self.coordinator(*flags)
+                legacy_gate = Path(__file__).with_name('testdata') / 'gate-prompt-v3.21.0.txt'
+                with saved_legacy_policy(rc):
+                    co = self.coordinator(*flags, '--gate-prompt', str(legacy_gate))
                 rows = self.rows(co)
                 self.assertEqual({row['id'] for row in co.blocking_open_findings()},
                                  {rows[1]['id'], rows[3]['id']})   # v3.8.1: a LOW security-tagged row is advisory

@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from paired_session import test_d09_c1b2 as d09
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 
 rc = d09.rc
 
@@ -71,7 +72,8 @@ class WriterRollbackTests(unittest.TestCase):
         self.repaired('reviewer')
 
     def test_shadow_blocker_on_original_code_is_delivered_and_fixed(self):
-        self.repaired('shadow')
+        with saved_legacy_policy(rc):
+            self.repaired('shadow')
 
     def test_a_writer_replay_is_never_gated_so_a_gate_cannot_roll_writers_back(self):
         # WI-GATE1: the gate ran once before the writers; their replay goes to the reviewer and shadow only.

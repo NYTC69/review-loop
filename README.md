@@ -208,7 +208,7 @@ through its four skills (`review-loop`, `guide`, `paired-session`, `review-pr`).
 /review-loop <work item>
 │
 ├── PLAN       the author drafts a plan → an independent reviewer reviews it → revise until approved
-├── EXEC       the author implements → the reviewer and a fresh shadow reviewer review → fix until approved
+├── EXEC       implement → persistent review each round, fresh shadow at first/final decisions → fix until approved
 ├── GATE       a fresh adversarial gate checks the approved change once against the acceptance criteria
 ├── FINISH     a fresh finisher runs the tests and fixes only what blocks delivery inside the plan
 ├── POLISH-Q   read-only specialists: language reviewers by file type, code-reviewer, silent-failure-hunter,
@@ -259,7 +259,7 @@ The author still drafts a plan and scenario matrix. If the first draft fails val
 review takes over. `status` prints the decision and reason on stderr. Review-only routes refuse the flag.
 
 Delivery plans include a [scenario matrix](docs/protocol/scenario-matrix.md) for blocking-class scenarios.
-The per-round EXEC reviewer and fresh shadow check the rows and own corner-case depth. The gate
+The per-round EXEC reviewer and each scheduled fresh shadow check the rows and own corner-case depth. The gate
 makes one verdict and audits coverage and gaps, including blocking defects outside written criteria.
 Non-blocking corner cases go to BACKLOG. Review-only, code-quality-loop, and review-pr skip the matrix.
 
@@ -281,7 +281,7 @@ flowchart TD
   RUN -->|"review-only / review-pr (see below)"| REV
   PLAN -.->|"--plan-only"| HP["HOLD: plan for you to read"]
   PLAN --> AUTH["EXEC: author implements or fixes"]
-  AUTH --> REV["EXEC review: persistent reviewer + fresh shadow"]
+  AUTH --> REV["EXEC review: persistent reviewer and scheduled fresh shadow"]
   REV -->|"blocking finding"| AUTH
   REV -->|"first approval"| G["GATE: one fresh PASS/FAIL verdict"]
   G -->|"FAIL: repair and EXEC re-review"| AUTH
@@ -455,6 +455,7 @@ tree. A repeat stale approval on the same tree HOLDs. A completed gate verdict s
 | `docs_file` | `CHANGELOG.md` | File to append delivery summary; `""` to skip |
 | `handsfree` | `false` | Nobody answers questions: a stage A question fails the entry, and `accept` / `reject` / `withdraw-findings` are never run |
 | `review_focus` | `""` | Project-specific review priorities (free text); paired-session: `--review-focus` (L105), frozen at run start, for the reviewer, shadow and gate |
+| `usage_context` | absent | Paired-session reviewer scope, e.g. `"usage_context": "single-user local tool"`. A `usage-context:` work-item header takes precedence. The coordinator freezes the selected value at run creation. |
 | `quality_focus` | `""` | Paired-session: `--quality-focus` (L105), frozen at run start, for the POLISH-Q specialists |
 | `review_style` | `""` | Tone and rules for all reviews (free text); paired-session: `--review-style` (L105), frozen at run start, for every review role |
 | `skip_quality_polish` | `false` | With lifecycle on, `true` skips the POLISH-Q specialists and the quality writers; docs and security still run |

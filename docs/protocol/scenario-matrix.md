@@ -29,14 +29,15 @@ section. Domain-specific extensions are future BACKLOG work.
 PLAN review checks that all dimensions are addressed and all blocking-class
 scenarios are covered. On a successful `run --fast-plan` handoff, the coordinator
 validates the first draft's matrix structure before entering EXEC. Each EXEC
-review and the fresh shadow check that the implementation handles every row and
+review and every scheduled fresh shadow check that the implementation handles every row and
 that its named test exists and passes.
 
 The gate makes one verdict and audits coverage and gaps. An unmet acceptance
 criterion or a blocking-class defect is grounds for FAIL, including defects
 outside the written criteria. The gate checks passing evidence for each row,
 whether a trivial exemption is justified, and any blocking-class gap it spots.
-The per-round reviewer and fresh shadow own robustness and corner-case depth.
+The per-round reviewer and scheduled shadows own robustness and corner-case depth.
+The declared usage context informs reachability. Required rows and their passing evidence remain mandatory.
 Non-blocking corner cases go to BACKLOG.
 
 When the gate finds a missing row, add the supplemental row alongside its test

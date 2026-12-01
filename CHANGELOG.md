@@ -1,5 +1,11 @@
 # Changelog
 
+### v3.22.0：按声明的使用场景判定发现，独立 shadow 只在 EXEC 决策点运行（WI-CONVERGE）
+
+- 新增：工作项标题下可写 `usage-context: single-user local tool`，覆盖所选 JSON 配置的 `usage_context`。协调器在启动时冻结有效声明和来源，各阶段审查共用。审查者用 `context_reachability` 标记 `supported` 或 `theoretical`，并填写可达性证据。理论问题保留原严重度、类别和安全标签，作为建议进入待办。验收标准、兼容承诺及可达的泄露或数据丢失仍须检查。
+- EXEC：首个计费轮及有望收敛或达到轮数上限时运行 shadow。中间轮由持久审查者处理。后期 shadow 中达到阈值的安全问题可直接阻断，其余发现进入待办，回归候选可由持久审查者在同一棵树上引用先前已修复的发现确认。协调器保存 shadow 决策，恢复运行时复用对应回执。旧运行继续使用原审查节奏。
+- 门审：每个工作项记录一个有效判定。只由明确标记为理论问题的发现产生的 FAIL，在所有验收标准满足且当前树有通过证据时可转为 PASS。回执保留原始和有效判定，只有实际阻断问题和未满足的验收标准进入后续必查项。
+
 ### v3.21.0：工作项可以用 `known-failure:` 声明基线上本来就失败的测试，只因这些测试失败的配置测试算通过（WI-KIF）
 
 - 新增（gg-pipeline 2026-10-19 现场反馈）：基线分支上已有失败的测试时，EXEC 批准原来要求配置测试命令完全通过，只能改用 `--deselect` 开新运行。现在工作项里每个已知失败写一行 `known-failure: <test id>`（与 `secret-scan-allow:` 一样容忍列表符号、引号，去掉反引号；正文里顺带提到不算声明）。运行开始时冻结进 `config.known_failures`（有声明才写这个键）。协调器把一次已完成的配置测试运行判为"继承失败"，条件是能从输出里解析出失败的测试 id，且它们全部在声明里；这时它在所有判定测试证据的地方都算通过：EXEC reviewer / shadow / 门审的批准、R5 测试证据 HOLD、`test-failure` 发现、门审前和拆分时的复查、DOCS / POLISH-Q / SECURITY 阶段审查、报告模式，以及 `attach-verification` 记录（只在退出码非 0 且有声明时读日志）。回执（或记录证明）带 `inherited_failures`（`declared`、`failed`、`not_failing`，声明了但这次没失败的测试列为未失败）。

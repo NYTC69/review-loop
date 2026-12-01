@@ -23,6 +23,7 @@ from paired_session import timeout_scale as tsc
 from paired_session import scratch_test_helpers
 from paired_session.docs_policy import validate_candidate_docs_change
 from paired_session.fake_cli import FAKE_SCENARIO_MATRIX
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 
 
 MODULE_PATH = Path(__file__).with_name('coordinator.py')
@@ -771,7 +772,8 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         return path
 
     def command(self, *extra):
-        return [sys.executable, str(MODULE_PATH), 'run', '--workspace', str(self.workspace),
+        launcher = MODULE_PATH.with_name('legacy_policy_fixture.py') if getattr(self, 'saved_legacy_policy', False) else MODULE_PATH
+        return [sys.executable, str(launcher), 'run', '--workspace', str(self.workspace),
                 '--workitem', str(self.workitem), '--run-dir', str(self.run_dir),
                 '--codex-bin', str(self.fake_codex_cli()), '--claude-bin', str(self.fake_claude_cli()), '--timeout', tsc.scaled_arg(10),
                 '--author-effort', 'low', '--reviewer-effort', 'low', '--gate-effort', 'low',
@@ -4667,7 +4669,8 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertEqual([row['role'] for row in recovered.state['turns']].count('reviewer'), 2)
 
     def test_shadow_receipt_replay_revalidates_verified_claims(self):
-        co = self.coordinator()
+        with saved_legacy_policy(rc):
+            co = self.coordinator()
         co.state['turns'].append({'sequence': 3, 'role': 'shadow', 'phase': 'EXEC',
             'snapshot_before': 'snapshot', 'answer': {'status': 'APPROVE', 'verified_claims': [],
             'full_review': [], 'prior_findings': [], 'self_run_evidence': [{'command': 'test'}]}})

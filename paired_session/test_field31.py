@@ -3,10 +3,12 @@ check rejected history in context/delta-since-last-review.patch: F010". The pers
 its own code: a test title "... account-scoped page state (F010)" and a comment "// F010: Range keeps ...". The author prompt
 now forbids that, and review history in the run's own change is a blocking author finding that costs a normal EXEC round;
 every other source, and the last EXEC round, still HOLD."""
+from contextlib import nullcontext
 import unittest
 from unittest.mock import patch
 
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 from paired_session import test_field23_repo_text_scan as f23
 
 rc = f23.rc
@@ -25,7 +27,13 @@ class AuthorDeltaHistoryTests(unittest.TestCase):
         self.t.setUp()
         self.addCleanup(self.t.doCleanups)
         use_lifecycle_on(self, self.t.h)
-        self.co = self.t.coordinator()
+        legacy_cadence = (
+            'test_ids_in_the_authors_test_title_and_comment_become_an_author_finding_and_the_run_continues',
+            'test_ids_in_two_files_are_one_finding_and_one_reword_round_reaches_the_shadow',
+        )
+        policy = saved_legacy_policy(rc) if self._testMethodName in legacy_cadence else nullcontext()
+        with policy:
+            self.co = self.t.coordinator()
         self.co.state['exec_rounds'] = 1
         self.co.save()
         self.shadows = []

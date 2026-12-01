@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from paired_session import operator_verification as opv
 from paired_session import test_real_coordinator as trc
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 
 rc = trc.rc
 HELPERS = ('tearDown', '_assert_no_real_provider_cli', '_guarded_test_popen',
@@ -369,7 +370,8 @@ class FailedTestApprovalTests(unittest.TestCase):
         self.assertNotIn('discarded', second)
 
     def test_shadow_confirmation_reuses_the_repair_reviews_passing_test_on_the_same_tree(self):
-        co = self.coordinator('--shadow', 'on', '--adversarial-gate', 'on')
+        with saved_legacy_policy(rc):
+            co = self.coordinator('--shadow', 'on', '--adversarial-gate', 'on')
         marker = str(self.root / 'gate-failed')
         with patch.dict(os.environ, {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker,
                                      'FAKE_CONFIRM_SHADOW': 'withdrawn'}):

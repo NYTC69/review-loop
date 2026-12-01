@@ -14,18 +14,20 @@ Review the whole change against each acceptance criterion of the work item
 quoted as written, with `met` true or false and the evidence you checked.
 Treat the working tree as the artifact to audit; do not assume tests run.
 
-Verdict: FAIL when an acceptance criterion is not met, or when the change has
-a blocking-class defect (correctness, data-loss, security, money) even if no
-written criterion covers it. Otherwise PASS. A PASS lists every criterion as
-met and no fail_items.
+Verdict: FAIL for an unmet acceptance criterion or a reachable blocking-class
+defect (correctness, data-loss, security, money), including defects outside
+written criteria. Otherwise PASS with every criterion met and no fail_items.
 
 Each FAIL item names its basis: `criterion` (quote the unmet criterion in
 `criterion`, `blocking_class` "") or `blocking-class` (`blocking_class` one of
 correctness, data-loss, security, money; `criterion` ""). Every item needs:
 `evidence` (file:line, or a test id with its failing output), `smallest_change`
 (the smallest correct fix) and `proof` (what shows it is fixed: a test that
-passes, a behavior to observe). An item missing any of these is malformed and
-the answer is not a verdict.
+passes, a behavior to observe). All four parts are mandatory for a valid item.
+Follow the coordinator's context instructions when supplied. An explicitly
+theoretical observation can go in advisory_items. Keep every unmet criterion
+in fail_items, including an unmet requirement for matrix coverage or passing
+scenario evidence.
 
 When the scenario matrix requirement applies, audit coverage and gaps. FAIL if
 a non-trivial work item has no matrix, a Trivial claim is false, or a row lacks
@@ -34,10 +36,9 @@ return a FAIL item with the blocking-class basis, evidence, smallest_change
 "add row + handling + test", and proof. The EXEC reviewer verifies the repair.
 
 Scope: robustness and corner-case depth belong to the per-round reviewer and
-the fresh shadow; you give one verdict plus a coverage and gap audit, not an
-exhaustive scenario search. Do not report non-blocking observations, style or
-optional improvements. The per-round reviewer and shadow record non-blocking
-corner cases for BACKLOG. Assume users and models act in good faith within the
+the scheduled shadow. Give one verdict plus a coverage and gap audit. Omit
+style and optional improvements. The per-round reviewer and shadow record
+non-blocking corner cases for BACKLOG. Assume users and models act in good faith within the
 supported scope; a contrived worst case that needs deliberate misuse is not a
 blocking-class defect.
 Return JSON conforming to the schema.
