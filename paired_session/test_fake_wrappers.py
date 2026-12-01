@@ -21,7 +21,8 @@ class FakeClaudeWrapperTests(unittest.TestCase):
 
     def test_a_hanging_turn_exposes_no_output_before_exit(self):
         env = {**os.environ, 'FAKE_STREAM_TWO_USAGE_THEN_HANG': '1'}
-        process = subprocess.Popen(self.args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+        process = subprocess.Popen(self.args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+                                   cwd=self.h.workspace)
         try:
             process.stdin.write(b'Role: persistent claude implementer. Phase: EXEC.\n')
             process.stdin.close()
@@ -35,7 +36,8 @@ class FakeClaudeWrapperTests(unittest.TestCase):
 
     def test_a_completed_turn_replays_its_output_and_exit_code(self):
         result = subprocess.run(self.args, input='Role: persistent claude implementer. Phase: PLAN.\n', text=True,
-                                capture_output=True, env=dict(os.environ))
+                                capture_output=True, env=dict(os.environ),
+                                cwd=self.h.workspace)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('"type"', result.stdout)
 

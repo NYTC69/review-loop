@@ -14,6 +14,9 @@ from paired_session import readonly_guard
 
 class FilterScopeTests(unittest.TestCase):
     def setUp(self):
+        env = unittest.mock.patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
+        env.start()   # a host or CI runner global config (e.g. git-lfs filters) must not leak into the baseline
+        self.addCleanup(env.stop)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(os.path.realpath(temp.name))
