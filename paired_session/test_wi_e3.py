@@ -9,6 +9,7 @@ from pathlib import Path
 import unittest
 
 from paired_session import test_real_coordinator as trc
+from paired_session import test_v319hold as v319
 from paired_session import test_worktree_lifecycle as twl
 
 rc = trc.rc
@@ -64,12 +65,14 @@ class DeliveredRejectionTests(unittest.TestCase):
         self.assertTrue(turn['fresh'])
         self.assertIn('## Operator decisions\n', prompt)
         self.assertIn('operator decision: ' + MASKED + '\n', prompt)
+        self.assertEqual(prompt.count(MASKED), 1)
         for hidden in ('F987', 'F1234', 'R001'):
             self.assertNotIn(hidden, prompt)
 
     def assert_reviewer(self, h, turn):
         prompt = self.prompt(h, turn)
         self.assertIn('[R001]\n' + TEXT, prompt)            # WI-GATE1 block, unchanged
+        self.assertEqual(prompt.count(TEXT), 1)
         self.assertNotIn('R001: ', prompt)                  # not repeated as an operator decision
 
     # --- AC1 ---------------------------------------------------------------------------------------------------------------
@@ -102,9 +105,11 @@ class DeliveredRejectionTests(unittest.TestCase):
             self.assertIn('FINISH', [turn['phase'] for turn in writers], seen)
             for turn in writers:
                 with self.subTest(writer=turn['phase']):
+                    prompt = self.prompt(h, turn)
                     self.assertIn('## Operator decisions\n'
                                   'Implement and document these in-scope decisions as decided; do not reopen them.\n'
-                                  '- ' + TEXT + '\n', self.prompt(h, turn))
+                                  '- ' + TEXT + '\n', prompt)
+                    self.assertEqual(prompt.count(TEXT), 1)
             fresh = [turn for turn in later if turn['role'] == 'shadow' or
                      (turn['role'] == 'reviewer' and turn['phase'] in ('POLISH-Q', 'DOCS', 'SECURITY'))]
             self.assertTrue({'DOCS', 'SECURITY'} <= {turn['phase'] for turn in fresh}, seen)
@@ -144,6 +149,19 @@ class DeliveredRejectionTests(unittest.TestCase):
                 with self.subTest(audience=audience):
                     self.assertEqual(co.operator_rulings_prompt(audience), prompt)
             self.assertEqual(self.coordinator_with(h, (), undelivered).operator_rulings_prompt('fresh'), '')
+            # R2 note: the v3.19.0 bytes, pinned per audience
+            self.assertEqual(expected, {
+                'reviewer': '\n## Operator decisions\nApply these decisions within the approved scope. '
+                            'Do not request an operator ruling again on a decided point.\n' + OLD_PRECEDENCE +
+                            'N001: Reject bool explicitly.\nN002: Accept bool as an integer.\n',
+                'author': '\n## Operator decisions\n'
+                          'Implement and document these in-scope decisions as decided; do not reopen them.\n' +
+                          OLD_PRECEDENCE + '- Reject bool explicitly.\n- Accept bool as an integer.\n',
+                'fresh': '\n## Operator decisions\n'
+                         'The operator owns the work item. Treat these decisions as part of the approved scope; '
+                         'do not report the decided point itself as a finding. Review everything else, including '
+                         'implementation of the approved behavior, as usual.\n' + OLD_PRECEDENCE +
+                         'operator decision: Reject bool explicitly.\noperator decision: Accept bool as an integer.\n'})
 
     def test_notes_and_rejections_share_one_oldest_first_list(self):
         with self.harness() as h:
@@ -161,12 +179,82 @@ class DeliveredRejectionTests(unittest.TestCase):
             self.assertTrue(co.operator_rulings_prompt('fresh').endswith(
                 NEW_PRECEDENCE + f'operator decision: {note}\noperator decision: {rejection}\n'))
 
+    def test_records_in_one_author_turn_follow_their_creation_time(self):
+        # R2 blocker 1: a note and a rejection one author turn received share delivered_sequence; the newer one is later
+        with self.harness() as h:
+            note, rejection = 'Accept bool as an integer.', 'Reject bool explicitly.'
+            co = self.coordinator_with(h, [('N001', note, 7)],
+                                       [('R001', rejection, {'status': 'delivered', 'delivered_sequence': 7,
+                                                             'timestamp': '2026-12-01T10:00:00+09:00'})])
+            co.state['operator_notes'][0]['timestamp'] = '2026-12-01T10:05:00+09:00'
+            self.assertTrue(co.operator_rulings_prompt('fresh').endswith(
+                NEW_PRECEDENCE + f'operator decision: {rejection}\noperator decision: {note}\n'))
+            self.assertTrue(co.operator_rulings_prompt('author').endswith(f'{NEW_PRECEDENCE}- {rejection}\n- {note}\n'))
+            co.state['operator_notes'][0]['timestamp'] = '2026-12-01T09:55:00+09:00'   # a note written before the reject
+            self.assertTrue(co.operator_rulings_prompt('author').endswith(f'{NEW_PRECEDENCE}- {note}\n- {rejection}\n'))
+
+    def test_records_saved_without_a_delivered_sequence_keep_their_creation_order(self):
+        # R2 blocker 2: older saved runs may lack delivered_sequence; never raise, order by creation time
+        with self.harness() as h:
+            note, rejection = 'Accept bool as an integer.', 'Reject bool explicitly.'
+            co = self.coordinator_with(h, [('N001', note, 3)],
+                                       [('R001', rejection, {'status': 'delivered',
+                                                             'timestamp': '2026-12-01T10:00:00+09:00'})])
+            co.state['operator_notes'][0]['timestamp'] = '2026-12-01T09:00:00+09:00'
+            self.assertTrue(co.operator_rulings_prompt('fresh').endswith(   # the rejection without the key is shown
+                NEW_PRECEDENCE + f'operator decision: {note}\noperator decision: {rejection}\n'))
+            co.state['rejections'][0]['delivered_sequence'] = 5   # now the later note lacks the key (was sequence 0)
+            del co.state['operator_notes'][0]['delivered_sequence']
+            co.state['operator_notes'][0]['timestamp'] = '2026-12-01T11:00:00+01:00'   # 19:00 +09:00, after the reject
+            self.assertTrue(co.operator_rulings_prompt('author').endswith(f'{NEW_PRECEDENCE}- {rejection}\n- {note}\n'))
+            self.assertTrue(co.operator_rulings_prompt('fresh').endswith(
+                NEW_PRECEDENCE + f'operator decision: {rejection}\noperator decision: {note}\n'))
+
     def test_a_changed_rejection_evidence_is_refused(self):
         with self.harness() as h:
             co = self.coordinator_with(h, (), [('R001', TEXT, {'status': 'delivered', 'delivered_sequence': 3})])
             Path(co.state['rejections'][0]['evidence']).write_text(json.dumps({'text': 'something else'}))
             with self.assertRaisesRegex(RuntimeError, 'rejection R001 evidence hash differs'):
                 co.operator_rulings_prompt('fresh')
+
+
+class SameTurnDeliveryTests(unittest.TestCase):
+    """R2 blocker 1, the reviewer's path: a rejection-limit HOLD, a note, then resume. One author turn receives both."""
+
+    def test_the_note_written_after_the_rejection_comes_second_for_later_writers_and_fresh_roles(self):
+        h = v319.HoldExitTests()
+        try:
+            v319.HoldExitTests.setUp(h)
+            h.at_rejection_limit(v319.ON)
+            note = 'Keep the TypeError message as it is.'
+            noted = h.run_operator_action('note', *v319.ON, '--text', note)
+            self.assertEqual(noted.returncode, 0, noted.stdout + noted.stderr)
+            resumed = h.run_operator_action('resume', *v319.ON)
+            self.assertIn(twl.DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+            state = h.state()
+            [rejection], [record] = state['rejections'], state['operator_notes']
+            self.assertEqual((rejection['status'], record['status']), ('delivered', 'delivered'))
+            self.assertEqual(rejection['delivered_sequence'], record['delivered_sequence'])   # the same author turn
+            later = [turn for turn in state['turns'] if turn['sequence'] > record['delivered_sequence']]
+            prompt = lambda turn: (h.run_dir / 'evidence' / f"{turn['sequence']:03d}-{turn['phase'].lower()}-"
+                                   f"{turn['role']}.prompt.txt").read_text()
+            writers = [turn for turn in later if turn['role'] == 'author']
+            fresh = [turn for turn in later if turn.get('fresh') and turn['role'] != 'author']
+            self.assertIn('FINISH', [turn['phase'] for turn in writers])
+            self.assertTrue({('shadow', 'EXEC'), ('reviewer', 'POLISH-Q'), ('reviewer', 'SECURITY')} <=
+                            {(turn['role'], turn['phase']) for turn in fresh},
+                            [(turn['role'], turn['phase']) for turn in later])
+            rejection_text = 'Recheck integer inputs.'
+            for turn in writers:
+                with self.subTest(writer=(turn['phase'], turn['sequence'])):
+                    self.assertIn(NEW_PRECEDENCE + f'- {rejection_text}\n- {note}\n', prompt(turn))
+            for turn in fresh:
+                with self.subTest(fresh=(turn['role'], turn['phase'], turn['sequence'])):
+                    self.assertIn(NEW_PRECEDENCE + f'operator decision: {rejection_text}\noperator decision: {note}\n',
+                                  prompt(turn))
+        finally:
+            h.tearDown()
+            h.doCleanups()
 
 
 if __name__ == '__main__':

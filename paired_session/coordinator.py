@@ -5440,18 +5440,30 @@ class Coordinator:
             raise RuntimeError(f"rejection {row['id']} evidence hash differs: {row['evidence']}")
         return text.strip()
 
+    @staticmethod
+    def _record_time(row: dict) -> float:
+        """An operator record's creation time; an unreadable timestamp sorts first (stable sort keeps list order)."""
+        try:
+            return datetime.fromisoformat(str(row['timestamp']).replace('Z', '+00:00')).timestamp()
+        except (KeyError, ValueError, TypeError):
+            return 0.0
+
     def operator_rulings_prompt(self, audience: str = 'reviewer') -> str:
         """Show withdrawals and delivered notes in the format for each audience. WI-E3: a rejection an author turn received
         joins the notes oldest-first for the writers and fresh roles; the EXEC reviewer has every rejection in its own block."""
         rulings = self.state.get('operator_rulings', [])
-        entries = [(row.get('delivered_sequence', 0), row['id'], self._read_operator_note(row))
+        entries = [(row, self._read_operator_note(row))
                    for row in self.state.get('operator_notes', []) if row['status'] == 'delivered']
         rejections = ([row for row in self.state.get('rejections', []) if row.get('status') == 'delivered']
                       if audience != 'reviewer' else [])
         if rejections:   # without one the notes keep their list order
-            entries = sorted(entries + [(row['delivered_sequence'], row['id'], self._read_rejection_text(row))
-                                        for row in rejections], key=lambda entry: entry[0])
-        notes = [(entry_id, text) for _, entry_id, text in entries]
+            entries += [(row, self._read_rejection_text(row)) for row in rejections]
+            # E3 R2: one author turn can receive a note and a rejection (same delivered_sequence); the record created
+            # later is later. A record saved without delivered_sequence (older runs) orders the list by creation time.
+            by_sequence = all('delivered_sequence' in row for row, _ in entries)
+            entries.sort(key=lambda entry: ((entry[0]['delivered_sequence'],) if by_sequence else ()) +
+                         (self._record_time(entry[0]),))
+        notes = [(row['id'], text) for row, text in entries]
         precedence = ('' if len(notes) < 2 else
                       'Delivered notes and rejections follow in oldest-first order. '
                       'If two of them conflict, follow the later one on that point.\n' if rejections else
