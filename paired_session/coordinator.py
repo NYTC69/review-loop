@@ -4194,14 +4194,20 @@ class Coordinator:
         refreeze_known = (self.args.action == 'resume'   # WI-KIF: the operator changes the declaration only at resume
                           and declared != self.state['config'].get('known_failures', []))
         reseal_known = refreeze_known and self._known_failure_refreeze_bound()   # R2: before anything is mutated or saved
-        if self.args.action == 'resume' and not self.args.polish:
-            self._check_resume_route()
-            if (self.state['status'] not in ('DONE', 'ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED')
-                    and not (self.state.get('active') or self.state.get('uncertain_active') or self.state.get('rate_limit_wait')
-                             or self.state.get('terminal_hold_kind') == 'rejection_limit'
-                             or self._reduced_plan_status() == 'held')):
-                self._refuse_past_deadline('resume')
-                self._resume_deadline_checked = True
+        if allow_overrides:
+            try:
+                self._check_resume_route()
+                if (self.state['status'] not in ('DONE', 'ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED')
+                        and not (self.state.get('active') or self.state.get('uncertain_active') or self.state.get('rate_limit_wait')
+                                 or self.state.get('terminal_hold_kind') == 'rejection_limit'
+                                 or self._reduced_plan_status() == 'held')):
+                    self._refuse_past_deadline('resume')
+                    self._resume_deadline_checked = True
+            except ValueError:
+                # These refusals occur before the CLI enters its resume notice handler.
+                requested_roles, requested_polish = self._requested_resume_options()
+                self._ignored_options_note(list(requested_roles), unsaved_polish=requested_polish)
+                raise
         if refreeze_known:
             self._refreeze_known_failures(declared, reseal=reseal_known)
         if refreeze_gate_prompt:
@@ -12858,6 +12864,15 @@ class Coordinator:
         print(text, file=sys.stderr if getattr(self.args, 'intent_only', False) or getattr(self.args, 'action', None) == 'status'
               else sys.stdout)
 
+    def _requested_resume_options(self) -> tuple[dict[str, str], bool]:
+        config, args = self.state['config'], self.args
+        explicit_roles = getattr(args, 'explicit_role_flags', ())
+        roles = {key: getattr(args, key) for key in ROLE_RESUME_DESTS
+                 if key in explicit_roles and getattr(args, key) != config[key]}
+        polish = (getattr(args, 'skip_quality_polish_explicit', False) and args.skip_quality_polish
+                  and not config['skip_quality_polish'])
+        return roles, polish
+
     def _ignored_options_note(self, role_keys: list[str], *, unsaved_polish=False) -> None:
         messages = []
         if unsaved_polish:
@@ -13799,11 +13814,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
     elif args.polish:
         status = co.resume_polish()
     else:
-        config = co.state['config']
-        requested_roles = {key: getattr(args, key) for key in ROLE_RESUME_DESTS
-                           if key in args.explicit_role_flags and getattr(args, key) != config[key]}
-        requested_polish = (getattr(args, 'skip_quality_polish_explicit', False) and args.skip_quality_polish
-                            and not config['skip_quality_polish'])
+        requested_roles, requested_polish = co._requested_resume_options()
         try:
             status = co.resume(args.retry_uncertain)
         finally:
