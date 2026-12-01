@@ -535,9 +535,9 @@ class LegacyGateResumeTests(unittest.TestCase):
                 self.assert_repaired_without_a_gate(state['sequence'], [])
                 self.clean()
 
-    def test_every_saved_v386_gate_verdict_is_imported_and_an_undelivered_one_is_repaired(self):
-        # R2 F1: a second verdict (after a rejection) saved before its findings were recorded is not lost
-        self.run_dir, self.released = self.root / 'v386-second', self.released_launcher()
+    def second_verdict_fixture(self, name):
+        """v3.8.6 stopped right after a second gate verdict (after a rejection), before its findings were recorded."""
+        self.run_dir, self.released = self.root / name, self.released_launcher()
         done = self.run_coordinator(*OFF, env={'FAKE_GATE_BLOCK_ONCE': str(self.run_dir) + '.blocked'})
         self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
         saved = self.state()
@@ -552,6 +552,11 @@ class LegacyGateResumeTests(unittest.TestCase):
         state['finding_ledger'] = [r for r in state['finding_ledger'] if r.get('origin_round') != second['sequence']]
         state.update(next='gate', delivered_review='', gate_ran=False)
         self.write_state(state)
+        return state, second
+
+    def test_every_saved_v386_gate_verdict_is_imported_and_an_undelivered_one_is_repaired(self):
+        # R2 F1: a second verdict (after a rejection) saved before its findings were recorded is not lost
+        state, second = self.second_verdict_fixture('v386-second')
         before = {r['id'] for r in state['finding_ledger'] if r['source'] == 'adversarial-gate'}
         resumed = self.run_operator_action('resume', *OFF, '--max-invocations', '80', env={'FAKE_AUTHOR_WRITE_NEW_TREE': '1'})
         self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
@@ -563,6 +568,18 @@ class LegacyGateResumeTests(unittest.TestCase):
         self.assertTrue(before <= set(items))   # the first verdict's rows keep their ids
         [new] = [i for i, seq in items.items() if seq == second['sequence'] and i not in before]
         self.assertEqual(next(r for r in after['finding_ledger'] if r['id'] == new)['status'], 'fixed')
+
+    def test_to_author_refuses_an_unrouted_second_v386_gate_verdict(self):   # V319 review R2 #4
+        state, _ = self.second_verdict_fixture('v386-second-to-author')
+        state['config']['max_invocations'] = 80   # a note needs an invocation left for the author turn
+        self.write_state(state)
+        noted = self.run_operator_action('note', *OFF, '--max-invocations', '80', '--text', 'Keep the TypeError message.')
+        self.assertEqual(noted.returncode, 0, noted.stdout + noted.stderr)
+        saved = (self.run_dir / 'state.json').read_bytes()
+        refused = self.run_operator_action('resume', *OFF, '--max-invocations', '80', '--to-author')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn('REFUSED: a recorded role result is still pending; plain resume settles it first', refused.stdout)
+        self.assertEqual((self.run_dir / 'state.json').read_bytes(), saved)
 
     def test_a_v386_report_gate_verdict_saved_before_routing_goes_to_polish_q(self):
         # R2 F10: a saved report-mode verdict takes the report transition (POLISH-Q), never FINISH or an author turn

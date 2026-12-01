@@ -148,6 +148,14 @@ class LoginPreflightTests(unittest.TestCase):
         again = self.run_operator_action('resume', env={'FAKE_LOGGED_OUT': 'codex,claude'})
         self.assertEqual((again.returncode, again.stdout.strip().splitlines()[-1]), (0, DONE), again.stdout + again.stderr)
 
+    def test_run_reissued_on_a_finished_run_is_not_checked(self):   # review R2 #3
+        self.assertIn(DONE, self.run_coordinator().stdout)
+        before, log = self.state_bytes(), self.root / 'status.log'
+        again = self.run_coordinator(env={'FAKE_LOGGED_OUT': 'codex,claude', 'FAKE_LOGIN_STATUS_LOG': str(log)})
+        self.assertEqual((again.returncode, again.stdout.strip().splitlines()[-1]), (0, DONE), again.stdout + again.stderr)
+        self.assertEqual(self.logged_calls(log), [])   # no status query: nothing is dispatched
+        self.assertEqual(self.state_bytes(), before)
+
 
 class LoginStateTests(unittest.TestCase):
     """AC2: only a positive logged-out answer counts; everything else is 'unknown' and silent."""
@@ -347,6 +355,16 @@ class ToAuthorTests(unittest.TestCase):
         done = self.resume('--to-author')   # the unchanged HOLD still takes the route
         self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
         self.assert_author_first(before)
+
+    def test_a_refused_to_author_saves_no_reviewer_command_change_first(self):   # review R2 #1: lifecycle off re-freezes on load
+        self.reviewer_hold()
+        self.workitem.write_text(self.workitem.read_text() + '\n```reviewer-commands\npython3 -m unittest\n```\n')
+        saved = (self.run_dir / 'state.json').read_bytes()
+        self.assert_refused(self.resume('--to-author'), 'needs an undelivered EXEC operator note')
+        self.assertEqual((self.run_dir / 'state.json').read_bytes(), saved)
+        done = self.resume()   # plain resume records the new block and goes on
+        self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
+        self.assertEqual(self.state()['config']['workitem_reviewer_commands'], ['python3 -m unittest'])
 
     def test_a_lifecycle_hold_after_exec_refuses_and_names_plain_resume(self):   # AC4: FINISH..SECURITY
         held = self.run_coordinator('--lifecycle-mode', 'on', '--auto-split-rounds', 'false', env={'FAKE_FINISH_HOLD': '1'})

@@ -4012,6 +4012,9 @@ class Coordinator:
                     continue   # every other key is still compared before anything is recorded
                 raise ValueError(('role models are fixed for this run: ' if key in ROLE_DESTS else
                                   'resume configuration differs: ') + key)
+        if ((refreeze_gate_prompt or refreeze_commands) and getattr(self.args, 'to_author', False)
+                and (issue := self._to_author_refusal())):   # V319 R3: a refused --to-author saves no re-freeze first
+            raise ValueError(issue)
         if refreeze_gate_prompt:
             self._refreeze_bundled_gate_prompt()
         if refreeze_commands and self.args.action != 'abort':
@@ -11716,26 +11719,31 @@ class Coordinator:
         """V319-B: a gate verdict recorded after the last EXEC review that gate_turn has not routed yet (a stop between the
         gate's receipt and its findings); plain resume settles it from the receipt."""
         verdict = self._gate_verdict_turn()
-        return bool(verdict) and not self.state.get('gate_ran') and verdict['sequence'] > self._last_exec_review_sequence()
+        return bool(self._pending_legacy_verdict()) or (bool(verdict) and not self.state.get('gate_ran')
+                                                         and verdict['sequence'] > self._last_exec_review_sequence())
+
+    def _pending_legacy_verdict(self) -> Optional[dict]:
+        """An earlier version's last gate verdict on the reviewed tree, not yet routed (gate_turn settles it first)."""
+        legacy = self._legacy_verdict_turns()
+        return legacy[-1] if legacy and legacy[-1]['sequence'] > self._last_exec_review_sequence() else None
 
     def gate_turn(self) -> None:
         verdict = self._gate_verdict_turn()
         reviewed = self._last_exec_review_sequence()
-        legacy = self._legacy_verdict_turns()
-        if legacy and legacy[-1]['sequence'] > reviewed:
+        if pending_legacy := self._pending_legacy_verdict():
             # R1/R2 F1: an earlier version's last verdict on the reviewed tree, not yet routed (a HOLD or a stop before
             # delivery); every legacy verdict's blockers are FAIL items, the open ones go to the repair
             self._settle_saved_gate()
             self.state['gate_ran'] = True
             if self.state['config'].get('review_report'):   # R2 F10: the report transition, as for a new verdict
-                self._gate_report_transition(legacy[-1].get('snapshot_before') or git_snapshot(self.workspace)[0])
+                self._gate_report_transition(pending_legacy.get('snapshot_before') or git_snapshot(self.workspace)[0])
                 return
             ids = {item['id'] for item in self.state.get('gate_fail_items') or []}
             rows = [row for row in self.state['finding_ledger'] if row['id'] in ids and row['status'] == 'open']
             if not rows:
                 self.start_polish_or_done()
                 return
-            self._route_gate_fail(rows, legacy[-1]['sequence'], None)
+            self._route_gate_fail(rows, pending_legacy['sequence'], None)
             return
         if self.state.get('gate_ran') or (verdict and verdict['sequence'] < reviewed):
             self.state['gate_ran'] = True   # WI-GATE1: a re-gate an earlier version queued; the reviewer approved this tree
@@ -12444,7 +12452,7 @@ def run_login_preflight(args: argparse.Namespace, programs: Optional[dict] = Non
     state: the saved vendors (an explicit vendor switch on resume wins, as _restore_role_policy) and the saved codex_bin /
     claude_bin, bound as role dispatch binds them (program_snapshot: a relative path resolves against the run's workspace,
     a Windows npm shim to its Node launch vector). A binding issue skips the check: the run reports the binding itself
-    before any role turn. A resume of a finished run dispatches nothing and is not checked. The records hold only the
+    before any role turn. A run or resume of a finished run dispatches nothing and is not checked. The records hold only the
     programs the run binds (a vendor the run never dispatches has none); any unexpected error is an unknown answer."""
     try:
         return _run_login_preflight(args, programs)
@@ -12458,8 +12466,8 @@ def _run_login_preflight(args: argparse.Namespace, programs: Optional[dict]) -> 
         try:
             state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8'))
             config = state['config']
-            if args.action == 'resume' and state.get('status') in ('DONE', 'ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED'):
-                return None
+            if args.action in ('run', 'resume') and state.get('status') in ('DONE', 'ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED'):
+                return None   # V319 R3: run or resume of a finished run dispatches nothing; reject (it reopens DONE) is checked
             switched = set(getattr(args, 'explicit_role_flags', ())) if args.action == 'resume' and not args.polish else set()
             roles = ('reviewer', 'gate') if config.get('review_report') else ('author', 'reviewer', 'gate')
             vendors = [getattr(args, role + '_vendor') if role + '_vendor' in switched else config[role + '_vendor'] for role in roles]
