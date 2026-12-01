@@ -5430,13 +5430,33 @@ class Coordinator:
             raise RuntimeError(f"operator note {row['id']} evidence hash differs: {row['evidence']}")
         return note_bytes.decode('utf-8')
 
+    @staticmethod
+    def _read_rejection_text(row: dict) -> str:
+        try:
+            text = json.loads(Path(row['evidence']).read_text(encoding='utf-8'))['text']
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise RuntimeError(f"rejection {row['id']} evidence is missing: {row['evidence']}") from exc
+        if hashlib.sha256(text.encode('utf-8')).hexdigest() != row['sha256']:
+            raise RuntimeError(f"rejection {row['id']} evidence hash differs: {row['evidence']}")
+        return text.strip()
+
     def operator_rulings_prompt(self, audience: str = 'reviewer') -> str:
-        """Show withdrawals and delivered notes in the format for each audience."""
+        """Show withdrawals and delivered notes in the format for each audience. WI-E3: a rejection an author turn received
+        joins the notes oldest-first for the writers and fresh roles; the EXEC reviewer has every rejection in its own block."""
         rulings = self.state.get('operator_rulings', [])
-        notes = [(row['id'], self._read_operator_note(row)) for row in self.state.get('operator_notes', [])
-                 if row['status'] == 'delivered']
-        precedence = ('Delivered notes follow in oldest-first order. '
-                      'If two notes conflict, follow the later note on that point.\n' if len(notes) > 1 else '')
+        entries = [(row.get('delivered_sequence', 0), row['id'], self._read_operator_note(row))
+                   for row in self.state.get('operator_notes', []) if row['status'] == 'delivered']
+        rejections = ([row for row in self.state.get('rejections', []) if row.get('status') == 'delivered']
+                      if audience != 'reviewer' else [])
+        if rejections:   # without one the notes keep their list order
+            entries = sorted(entries + [(row['delivered_sequence'], row['id'], self._read_rejection_text(row))
+                                        for row in rejections], key=lambda entry: entry[0])
+        notes = [(entry_id, text) for _, entry_id, text in entries]
+        precedence = ('' if len(notes) < 2 else
+                      'Delivered notes and rejections follow in oldest-first order. '
+                      'If two of them conflict, follow the later one on that point.\n' if rejections else
+                      'Delivered notes follow in oldest-first order. '
+                      'If two notes conflict, follow the later note on that point.\n')
         if audience == 'author':
             withdrawals = ''
             if rulings:

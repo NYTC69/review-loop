@@ -942,7 +942,10 @@ review-only acceptance leaving changes uncommitted prints `UNCOMMITTED: ...`. Us
 record acceptance and move it to terminal `ACCEPTED`; repeating `accept` is a
 no-op. Use `reject --text` or `reject --file` on a `DONE` run to send in-scope
 feedback to one more EXEC author turn. That turn goes through the EXEC review
-again (no second gate); every later EXEC review round receives every rejection note. Rejections are saved and limited to two
+again (no second gate); every later EXEC review round receives every rejection note. Once an author turn has
+received a rejection, later writers (EXEC, FINISH, POLISH-Q, DOCS) and the fresh reviewers (shadow, POLISH-Q
+specialists, DOCS review, SECURITY review) also get its hash-verified text as an operator decision, in the same
+format as a delivered note and in the same oldest-first list (v3.20.0). A pending rejection is not listed. Rejections are saved and limited to two
 by default; exhausting the limit puts the run on `HOLD`. At a rejected-tree
 rejection-limit HOLD, use `note` and `resume` for a new author ingest,
 `reject --scope-change` for a successor, or `abort`; plain resume cannot accept
