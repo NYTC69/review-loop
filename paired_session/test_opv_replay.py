@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 from paired_session import test_operator_verification as tov
 from paired_session import test_real_coordinator as trc
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 
 rc = trc.rc
 
@@ -64,8 +65,23 @@ class OperatorVerificationReplayTests(unittest.TestCase):
         self.assertEqual(held['exec_comparisons'][-1]['effective_verdict'], 'HOLD')
 
     def test_stale_reviewer_replay_keeps_live_operator_proof_and_rereviews(self):
-        options = self.OPTIONS
+        # The legacy cadence shadows both the stale approval and the rereview.
+        with saved_legacy_policy(rc):
+            reviewed, live_tree = self.approve_then_change_tree()
+        finished = self.assert_live_proof_after_rereview(reviewed, live_tree)
+        self.assertEqual([(turn['snapshot_before'], turn.get('operator_test_evidence'))
+                          for turn in finished['turns'] if turn['role'] == 'shadow'],
+                         [(live_tree, 'V001'), (live_tree, 'V001')])
+
+    def test_converge_stale_reviewer_replay_shadows_only_the_current_approval(self):
         reviewed, live_tree = self.approve_then_change_tree()
+        finished = self.assert_live_proof_after_rereview(reviewed, live_tree)
+        [shadow] = [turn for turn in finished['turns'] if turn['role'] == 'shadow']
+        self.assertEqual((shadow['snapshot_before'], shadow.get('operator_test_evidence')), (live_tree, 'V001'))
+        self.assertGreater(shadow['sequence'], finished['turns'][1]['sequence'])
+
+    def assert_live_proof_after_rereview(self, reviewed, live_tree):
+        options = self.OPTIONS
         log, digest = self.log('Ran 1 test\nOK\n')
         attached = self.run_operator_action('attach-verification', *options, '--command', 'python3 -m unittest',
                                             '--exit-code', '0', '--log', str(log), '--log-sha256', digest,
@@ -83,9 +99,6 @@ class OperatorVerificationReplayTests(unittest.TestCase):
         self.assertEqual((record['status'], record['tree_sha256']), ('current', live_tree),
                          (record.get('voided'), finished['hold_reason']))
         self.assertIsNone(finished['pending_reviewer_result_sequence'])
-        self.assertEqual([(turn['snapshot_before'], turn.get('operator_test_evidence'))
-                          for turn in finished['turns'] if turn['role'] == 'shadow'],
-                         [(live_tree, 'V001'), (live_tree, 'V001')])
         self.assertEqual(finished['status'], 'DONE', finished['hold_reason'])
         stale = finished['exec_comparisons'][0]   # v3.16.5: the re-routed approval is not shown as effective
         self.assertEqual((stale['review_sequence'], stale['effective_verdict']), (reviewed['sequence'], 'STALE'))
@@ -93,3 +106,4 @@ class OperatorVerificationReplayTests(unittest.TestCase):
         first, second = [turn for turn in finished['turns'] if turn['role'] == 'reviewer']
         self.assertEqual((first['sequence'], second['answer']['reviewed_snapshot'],
                           second.get('operator_test_evidence')), (reviewed['sequence'], live_tree, 'V001'))
+        return finished

@@ -297,6 +297,34 @@ class ConvergeTests(TestCase):
         self.assertEqual([row['reason'] for row in state['shadow_decisions'].values()],
                          ['first-round', 'middle-round', 'final-candidate'])
 
+    def test_first_shadow_at_a_final_candidate_uses_ordinary_severity(self):
+        blocker = finding('Configured test misses saved entries', assessment=None)
+        first = finding('Loading a supported alias loses an entry', assessment=None)
+        late = finding('Opening another alias loses an entry', assessment=None)
+        failed_test = {'exit_code': 1, 'output': UNDECLARED}
+        passing_review = {'observed_test': {'exit_code': 0, 'output': 'Ran 1 test\nOK\n'}}
+        env = self.script(reviewer_EXEC=[review(blocker, status='APPROVE', observed_test=failed_test),
+                                        passing_review, passing_review],
+                          shadow_EXEC={'2': review(first), '3': review(late)})
+        self.assert_done(self.run_coordinator(*OFF, '--reviewer-vendor', 'codex', env=env))
+        self.assert_shadow_rounds([2, 3])
+        state = self.state()
+        self.assertEqual([row['reason'] for row in state['shadow_decisions'].values()],
+                         ['final-candidate', 'final-candidate'])
+        rows = {row['summary']: row for row in state['finding_ledger']}
+        self.assertTrue(rc.blocks_by_severity(rows[first['summary']]))
+        self.assertEqual(rows[first['summary']]['status'], 'fixed')
+        self.assertEqual(rows[late['summary']]['advisory_reason'], rc.LATE_SHADOW_ADVISORY)
+
+    def test_shadow_hold_outside_report_and_split_cap_allows_review_to_continue(self):
+        blocker = finding('Supported lookup fails', assessment=None)
+        env = self.script(reviewer_EXEC=[review(blocker)],
+                          shadow_EXEC={'1': review(status='HOLD'), '2': review(status='HOLD')})
+        self.assert_done(self.run_coordinator(*OFF, env=env))
+        self.assert_shadow_rounds([1, 2])
+        self.assertEqual([turn['answer']['status'] for turn in self.role_turns('shadow')], ['HOLD', 'HOLD'])
+        self.assertEqual(len(self.role_turns('gate')), 1)
+
     def test_effective_exec_cap_schedules_shadow_for_split(self):
         rows = [finding(f'Supported input path {i} loses entries', 'data-loss', assessment=None) for i in range(5)]
         env = self.script(reviewer_EXEC=[review(row) for row in rows])

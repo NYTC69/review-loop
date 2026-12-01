@@ -24,10 +24,8 @@ correctness, data-loss, security, money; `criterion` ""). Every item needs:
 `evidence` (file:line, or a test id with its failing output), `smallest_change`
 (the smallest correct fix) and `proof` (what shows it is fixed: a test that
 passes, a behavior to observe). All four parts are mandatory for a valid item.
-Follow the coordinator's context instructions when supplied. An explicitly
-theoretical observation can go in advisory_items. Keep every unmet criterion
-in fail_items, including an unmet requirement for matrix coverage or passing
-scenario evidence.
+Follow any coordinator context instructions. Use advisory_items for explicitly theoretical observations.
+Keep all unmet criteria in fail_items, including required matrix coverage and passing scenario evidence.
 
 When the scenario matrix requirement applies, audit coverage and gaps. FAIL if
 a non-trivial work item has no matrix, a Trivial claim is false, or a row lacks

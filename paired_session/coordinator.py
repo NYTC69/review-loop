@@ -4839,7 +4839,7 @@ class Coordinator:
         return [{'severity': str(row.get('severity', '')).upper(),
                  'security': bool(row.get('security')), 'file': row.get('file', ''),
                  'summary': row.get('summary') or row.get('recommendation') or
-                            str(row.get('body', '')).splitlines()[0]} for row in rows]
+                            next(iter(str(row.get('body', '')).splitlines()), '')} for row in rows]
 
     def write_comparison(self) -> None:
         lines = ['# Review comparison', '']
@@ -5884,6 +5884,16 @@ class Coordinator:
     def set_effective_verdict(self, verdict: str) -> None:
         if self.state.get('exec_comparisons'):
             self.state['exec_comparisons'][-1]['effective_verdict'] = verdict
+
+    def _record_exec_comparison(self, sequence: int, effective: str, raw: str, findings: list[dict]) -> dict:
+        comparisons = self.state['exec_comparisons']
+        previous = next((row for row in comparisons if row.get('review_sequence') == sequence), None)
+        comparison = {'round': previous['round'] if previous else self.state['exec_reviews'] + 1,
+                      'review_sequence': sequence, 'effective_verdict': effective,
+                      'persistent': {'verdict': raw, 'findings': self.comparison_findings({'full_review': findings})}}
+        self.state['exec_comparisons'] = [row for row in comparisons if row.get('review_sequence') != sequence]
+        self.state['exec_comparisons'].append(comparison)
+        return comparison
 
     def _rereview_stale_exec_approval(self, tree: str, hold_reason: str) -> str:
         self.state.update(next='reviewer', phase='EXEC', pending_reviewer_result_sequence=None)
@@ -11262,6 +11272,10 @@ class Coordinator:
         return answer['status'] == 'REVISE' and (
             (reviewer_findings_advisory and self.findings_are_advisory(answer['full_review'])) or only_prior_open)
 
+    def _has_earlier_exec_shadow(self, sequence: int) -> bool:
+        return any(turn.get('role') == 'shadow' and turn.get('phase') == 'EXEC' and turn['sequence'] < sequence
+                   for turn in (*self.state['turns'], *self.state.get('abandoned_turns', ())))
+
     def _shadow_decision(self, result: dict, tree: str, limit: int, advisory: bool, ruling: bool) -> str:
         decisions = self.state.setdefault('shadow_decisions', {})
         sequence = str(result['sequence'])
@@ -11271,8 +11285,7 @@ class Coordinator:
         answer = result['answer']
         if self.state['config'].get('review_report'):
             reason = 'report'
-        elif rounds == 1 and not any(row['reason'] == 'first-round' and self._recorded_shadow_result('EXEC', int(seq))
-                                     for seq, row in decisions.items()):
+        elif rounds == 1 and not self._has_earlier_exec_shadow(result['sequence']):
             reason = 'first-round'
         elif rounds >= limit:
             reason = 'round-cap'
@@ -11285,14 +11298,15 @@ class Coordinator:
         self.save()
         return reason
 
-    def _classify_shadow(self, findings: list[dict], reason: str, post_gate: bool) -> None:
+    def _classify_shadow(self, findings: list[dict], sequence: int, reason: str, post_gate: bool) -> None:
+        late = self._uses_converge() and reason != 'report' and self._has_earlier_exec_shadow(sequence)
         for row in findings:
             if not blocks_by_severity(row):
                 continue
             if not self._uses_converge():
                 if post_gate:
                     row['needs_confirmation'] = True
-            elif reason not in ('first-round', 'report') and row.get('category') != 'security':
+            elif late and row.get('category') != 'security':
                 if str(row.get('reachability') or '').strip().lower().startswith('regression:'):
                     row['needs_confirmation'] = True
                 else:
@@ -11350,6 +11364,9 @@ class Coordinator:
             tree = git_snapshot(self.workspace)[0]
             if result and result['snapshot'] != tree:
                 self._discard_reviewer_result(result, 'stale pending EXEC review')
+                if result['answer']['status'] == 'APPROVE':
+                    self._record_exec_comparison(result['sequence'], 'STALE', 'APPROVE', result['answer']['full_review'])
+                    return self._rereview_stale_exec_approval(tree, 'stale EXEC approval')
                 self.state['pending_reviewer_result_sequence'] = None
                 self.save()
                 result = None
@@ -11504,7 +11521,7 @@ class Coordinator:
             shadow_raw_verdict = shadow['answer']['status']
             if converge and shadow.get('snapshot') != shadow_snapshot:
                 return self._rereview_stale_exec_approval(git_snapshot(self.workspace)[0], 'stale EXEC shadow')
-            self._classify_shadow(shadow['answer']['full_review'], shadow_reason, post_gate)
+            self._classify_shadow(shadow['answer']['full_review'], shadow['sequence'], shadow_reason, post_gate)
             shadow_rows = self.record_findings('fresh-shadow', phase, shadow['sequence'],
                                                shadow['answer']['full_review'])
             for row in shadow_rows:
@@ -11528,9 +11545,7 @@ class Coordinator:
                         and not any(row.get('needs_confirmation') for row in shadow_rows)
                         and shadow_answer['self_run_evidence'] and shadow_proof):
                     shadow_answer['status'] = 'REVISE'
-            at_split_cap = converge and self._automatic_initial_exec() and self.state['exec_rounds'] >= limit
-            if ((self.state['config'].get('review_report') or converge and not at_split_cap)
-                    and shadow['answer']['status'] == 'HOLD'):
+            if self.state['config'].get('review_report') and shadow['answer']['status'] == 'HOLD':
                 self.state.pop('reviewer_retry', None)
                 self.state['pending_reviewer_result_sequence'] = None
                 self.hold(hold_explanation('shadow HOLD', shadow_rows, shadow['answer'].get('self_run_evidence')))
@@ -11629,15 +11644,8 @@ class Coordinator:
         structural = (self._structural_block_hold('reviewer', result['sequence'], new_blocking)   # FIELD-5: only NEW blockers form a BLOCK
                       if phase == 'EXEC' and answer['status'] == 'REVISE' and new_blocking else None)
         if phase == 'EXEC':
-            previous_comparison = next((row for row in self.state['exec_comparisons']
-                                        if row.get('review_sequence') == result['sequence']), None)
-            comparison = {'round': (previous_comparison['round'] if previous_comparison else
-                                    self.state['exec_reviews'] + 1),
-                          'review_sequence': result['sequence'],
-                          'effective_verdict': effective_verdict,
-                          'persistent': {'verdict': persistent_verdict,
-                                         'findings': self.comparison_findings(
-                                             {'full_review': persistent_findings})}}
+            comparison = self._record_exec_comparison(result['sequence'], effective_verdict,
+                                                      persistent_verdict, persistent_findings)
             if shadow:
                 comparison['shadow'] = {'verdict': shadow_raw_verdict,
                                         'findings': self.comparison_findings(shadow['answer'])}
@@ -11646,10 +11654,6 @@ class Coordinator:
                                if row.get('review_sequence') == confirm_after), {})
                 if 'shadow' in parent:
                     comparison['shadow'] = parent['shadow']
-            self.state['exec_comparisons'] = [
-                row for row in self.state['exec_comparisons']
-                if row.get('review_sequence') != result['sequence']]
-            self.state['exec_comparisons'].append(comparison)
         if not reduced:
             self.capture_review_baseline(result['sequence'], phase)
         if converge and confirming:

@@ -987,8 +987,9 @@ A saved verdict also counts when an earlier version reset `gate_ran`. Under the 
 wherever the EXEC cap stood (round rule R2); a FAIL item still open after them HOLDs and recommends splitting the open
 gate items into a new work item. From the FAIL until a repair review passes, only the open FAIL items and blocking
 regressions introduced by the fix (the reviewer starts their reachability with `regression:`) keep a review from
-passing; other new persistent findings go to the BACKLOG. After the first charged round, qualifying shadow security
-findings can block directly, including during a gate repair. Other late shadow findings are advisory unless
+passing; other new persistent findings go to the BACKLOG. The first dispatched shadow uses the ordinary severity
+threshold even if it runs at a final candidate. In later shadows, qualifying security findings can block directly,
+including during a gate repair. Other late shadow findings are advisory unless
 confirmed as regressions. A `regression:` reachability statement nominates a finding for same-tree confirmation.
 The persistent reviewer confirms it with `still_open` and the earlier fixed finding ID in the evidence.
 For a gate repair, confirm only regressions of that repair. Mark a valid unconfirmed finding `non_blocking` or

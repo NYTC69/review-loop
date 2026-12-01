@@ -8,6 +8,7 @@ from unittest import mock
 from paired_session import review_report
 from paired_session import test_d09_c1b2 as writers
 from paired_session import test_worktree_lifecycle as twl
+from paired_session.legacy_policy_fixture import saved_legacy_policy
 
 rc, DONE = twl.rc, twl.DONE
 REASON = 'Expanded export scope is approved and stays.'
@@ -358,7 +359,9 @@ class WithdrawalTests(unittest.TestCase):
 
     def test_fake_cli_writer_replay_withdrawal_during_hold_survives_tree_rollback(self):
         base = writers.D09C1b2Tests.change(self)
-        co = rc.Coordinator(rc.parser().parse_args(self.command(*writers.RUN)[2:]))
+        # Exercise withdrawal delivery to both roles on a legacy per-review writer rollback.
+        with saved_legacy_policy(rc):
+            co = rc.Coordinator(rc.parser().parse_args(self.command(*writers.RUN)[2:]))
         original = co._writer_replay
         withdrawn = []
 

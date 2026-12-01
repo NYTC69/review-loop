@@ -112,7 +112,16 @@ class DispatchBudgetTests(unittest.TestCase):
             baseline = baseline.replace('to that Bash call.', 'to a Bash call.').replace(
                 'Do not report exit codes; the coordinator reads tool results directly.',
                 'Do not report exit codes; the coordinator reads tool results directly. ' + rc.MISSING_HOST_TEST_RULE)
+            # WI-CONVERGE default runs reinforce the ordinary-use threat model for all three review roles.
+            if role == 'gate':
+                baseline += '\n' + rc.CONVERGE_THREAT_MODEL
+            else:
+                baseline = baseline.replace(rc.REVIEW_SEVERITY_GUIDANCE + '\n',
+                                            rc.REVIEW_SEVERITY_GUIDANCE + '\n' + rc.CONVERGE_THREAT_MODEL + '\n')
             if role == 'reviewer':
+                # Group variants of the same defect so the author addresses the shared repair in one pass.
+                label = rc.CLASS_LABEL_GUIDANCE.format(field='summary') + rc.CLASS_LABEL_REUSE
+                baseline = baseline.replace(label + '\n', label + '\n' + rc.CLASS_REPAIR_GUIDANCE + '\n')
                 baseline = baseline.replace(
                     rc.REVIEW_HISTORY_GUIDANCE + '\n',
                     rc.REVIEW_HISTORY_GUIDANCE + '\n'
@@ -121,6 +130,12 @@ class DispatchBudgetTests(unittest.TestCase):
                 baseline = baseline.replace('APPROVE in EXEC requires non-empty self_run_evidence.',
                                             'APPROVE in EXEC requires non-empty self_run_evidence. '
                                             'List the commands you ran yourself; the reused test result need not be listed.')
+            elif role == 'shadow':
+                # The regression marker requests same-tree confirmation of a late shadow row.
+                label = rc.CLASS_LABEL_GUIDANCE.format(field='summary')
+                baseline = baseline.replace(label + '\n', label + '\n'
+                                            'Start reachability with "regression:" for an apparent regression and name the '
+                                            'changed path and failing behavior.\n')
             # S7 adds a matrix-specific suffix to each EXEC review role's existing prompt.
             heading = '\nScenario matrix audit applies.' if role == 'gate' else '\n\nScenario matrix review:'
             existing, separator, matrix_instructions = actual.partition(heading)
