@@ -10,4 +10,7 @@ reviewer-type turn runs workspace-write since v3.6.0 so a configured test can wr
 undoes any change to HEAD, the branch, the index, a tracked file or a non-ignored untracked file and dispatches the turn once
 more, while ignored paths stay free.
 A work item may declare known inherited failures with `known-failure: <test id>` lines: a configured-test run whose only failing tests are declared counts as passing evidence; a reviewer does not report a declared failure unless the change makes it fail for a different reason than on the base, and any other failing test is a finding.
+The fresh-role history scan allows bare vendor/model names in coordinator-rendered attached log tails.
+Attachment metadata and author-written inputs receive the full scan. Attached tails still receive the
+review attribution, history marker and finding reference checks at attachment and dispatch.
 The legacy launcher scripts (`run_claude_reviewer.py`, `run_codex_reviewer.py`) were removed with the legacy workflow.

@@ -144,6 +144,11 @@ class RoundSplitTests(unittest.TestCase):
         self.assertIn('Reject bool.', effective)
         self.assertNotRegex(effective, rc.LEDGER_ID_RE)
         self.assertEqual(proposal['status'], 'approved')
+        split = state['round_splits']['PLAN']
+        self.assertTrue(split['ids'])
+        self.assertIn('Finding IDs and repair evidence:', split['summary'])
+        for finding_id in split['ids']:
+            self.assertIn(finding_id, split['summary'])
         review = next(turn for turn in state['turns'] if 'Reduced PLAN review.' in self.prompt(turn))
         self.assertEqual(review['open_finding_ids'], [])
         self.assertEqual(state['review_verdicts'][3]['effective_verdict'], 'APPROVE_WITH_ADVISORY')
@@ -213,6 +218,12 @@ class RoundSplitTests(unittest.TestCase):
                 if review == 'approve':
                     self.assertEqual(proposal['status'], 'approved')
                     self.assertEqual(state['round_splits']['PLAN']['ids'], [])
+                    split = state['round_splits']['PLAN']
+                    self.assertTrue(split['scope'].strip())
+                    [row] = [line for line in (self.run_dir / 'backlog.md').read_text().splitlines()
+                             if split['target'] in line]
+                    self.assertIn('Scope and verification: ' + ' '.join(split['scope'].split()), row)
+                    self.assertNotIn('Finding IDs and repair evidence:', row)
                     self.assertTrue(any(turn['phase'] == 'EXEC' for turn in state['turns']))
                 else:
                     self.assertEqual((state['status'], proposal['status']), ('HOLD', 'held'))

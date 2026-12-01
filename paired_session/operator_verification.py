@@ -15,6 +15,7 @@ import stat
 import tempfile
 from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple
 try:
     from paired_session import winplat
 except ModuleNotFoundError:
@@ -40,24 +41,32 @@ def _read_log(source: Path) -> bytes:
     return data
 
 
-def _entry(row: dict, data: bytes) -> str:
+class PromptBlock(NamedTuple):
+    text: str
+    without_log_tails: str
+
+
+def _entry(row: dict, data: bytes) -> PromptBlock:
     text = data.decode('utf-8', errors='replace')
     tail = text[-EXCERPT_CHARS:]
-    return '\n'.join([f"- {row['id']} ({row['actor']}, {row['time']}): command `{' '.join(row['command'].split())}` in {row['cwd']}; "
-                      f"exit code {row['exit_code']}; log sha256 {row['log_sha256']} ({row['log_bytes']} bytes)",   # the note stays in state and evidence
-                      f'  Log tail (last {len(tail)} of {len(text)} characters):',
-                      *('    | ' + line for line in tail.splitlines()),
-                      *(f"  Carried over from tree {row_carry['from_tree'][:12]}: only DOCS allowlist paths changed by the "
-                        f"{'docs writer' if row_carry.get('by', 'docs-writer') == 'docs-writer' else 'author'}: "
-                        f"{', '.join(row_carry['paths'])}" for row_carry in row.get('carried', []))])
+    header = (f"- {row['id']} ({row['actor']}, {row['time']}): command `{' '.join(row['command'].split())}` in {row['cwd']}; "
+              f"exit code {row['exit_code']}; log sha256 {row['log_sha256']} ({row['log_bytes']} bytes)\n"
+              f'  Log tail (last {len(tail)} of {len(text)} characters):')
+    excerpt = ''.join('\n    | ' + line for line in tail.splitlines())
+    carried = ''.join(f"\n  Carried over from tree {entry['from_tree'][:12]}: only DOCS allowlist paths changed by the "
+                      f"{'docs writer' if entry.get('by', 'docs-writer') == 'docs-writer' else 'author'}: "
+                      f"{', '.join(entry['paths'])}" for entry in row.get('carried', []))
+    return PromptBlock(header + excerpt + carried, header + carried)
 
 
-def _block(tree_sha256: str, entries: list) -> str:
-    return '\n'.join(['', '## Operator-verified evidence for this exact tree',
+def _block(tree_sha256: str, entries: list[PromptBlock]) -> PromptBlock:
+    header = '\n'.join(['', '## Operator-verified evidence for this exact tree',
                       f'The operator ran each command below outside the author sandbox on this exact workspace tree '
                       f'(snapshot {tree_sha256}) and attached its log; the coordinator withdraws a record as soon as the tree '
                       'changes. Use it as evidence for a check you cannot run in your own sandbox. It is not a decision: '
-                      'still inspect the delta, run your allowed checks and judge the change yourself.', *entries])
+                      'still inspect the delta, run your allowed checks and judge the change yourself.'])
+    return PromptBlock(header + ''.join('\n' + entry.text for entry in entries),
+                       header + ''.join('\n' + entry.without_log_tails for entry in entries))
 
 
 def _intact(row: dict) -> bool:
@@ -100,6 +109,10 @@ def carry_docs_only(co, from_trees, to_tree: str, paths: list, sequence: int, wr
 
 
 def prompt_block(co, tree_sha256: str, write_json, role: str = '') -> str:
+    return prompt_block_parts(co, tree_sha256, write_json, role).text
+
+
+def prompt_block_parts(co, tree_sha256: str, write_json, role: str = '') -> PromptBlock:
     """'' when no current record is bound to this exact tree, else the block appended to a reviewer, shadow or gate prompt. The persistent
     reviewer (role 'reviewer') also gets one Withdrawn line, id and reason only, for each voided record its thread was shown (OPV-M1).
     Call with the live workspace tree because this function voids records bound to other trees."""
@@ -112,8 +125,9 @@ def prompt_block(co, tree_sha256: str, write_json, role: str = '') -> str:
         for row in shown:
             row['shown_to_reviewer'] = True
         co.save()
-    block = _block(tree_sha256, [_entry(row, Path(row['log_evidence']).read_bytes()) for row in shown]) if shown else ''
-    return block + ''.join(withdrawn)
+    block = (_block(tree_sha256, [_entry(row, Path(row['log_evidence']).read_bytes()) for row in shown])
+             if shown else PromptBlock('', ''))
+    return PromptBlock(block.text + ''.join(withdrawn), block.without_log_tails + ''.join(withdrawn))
 
 
 def current_for_acceptance(co, tree_sha256: str) -> list:
@@ -136,14 +150,14 @@ def passing_test_record(co, tree_sha256, invokes_test, accepts=None):
                  and _intact(row) and accepts(row)), None)
 
 
-def _scan(co, text: str) -> None:   # the fresh-role history scan the shadow and gate prompts get, on the block alone
+def _scan(co, block: PromptBlock) -> None:   # the fresh-role history scan the shadow and gate prompts get, on the block alone
     with tempfile.TemporaryDirectory() as tmp:
         trial = copy.copy(co)
         trial.context = trial.evidence = Path(tmp)
         trial.workitem = Path(tmp) / 'workitem.md'
         trial.workitem.write_text('')
         trial.state = {'sequence': 0, 'finding_ledger': co.state.get('finding_ledger', [])}
-        try: trial.assert_fresh_prompt('shadow', text)
+        try: trial.assert_fresh_prompt('shadow', block.text, bare_scan_prompt=block.without_log_tails)
         except RuntimeError as exc: raise ValueError('fresh-role input scan: ' + str(exc) + '; trim the log') from exc
 
 

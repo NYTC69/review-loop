@@ -33,7 +33,7 @@ import threading
 import time
 import traceback
 import uuid
-from typing import NamedTuple, Optional, Union
+from typing import Optional, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 try:
     from paired_session import budget_policy
@@ -294,25 +294,28 @@ def backlog_insert(text: str, priority: str, lines: list[str]) -> str:
     """WI-POSTGATE: `lines` (each ending in a newline) go at the end of the BACKLOG.md section whose heading starts with
     '## <priority>' ('## P2 — normal' included), before its trailing blank lines. A missing section is created before the
     first later priority or '## Done…' heading, at the end of the text when there is none."""
+    ending = match.group() if (match := re.search(r'\r\n|\n|\r', text)) else '\n'
     rows = text.splitlines(keepends=True)
-    if rows and not rows[-1].endswith('\n'):
-        rows[-1] += '\n'
-    heading = lambda line, pattern: re.match(rf'## (?:{pattern})(?![\w-])', line)
+    lines = [line.rstrip('\r\n') + ending for line in lines]
+    if rows and not rows[-1].endswith(('\n', '\r')):
+        rows[-1] += ending
+    heading = lambda line, pattern: re.match(rf'## (?:{pattern})(?![\w-])', line, re.I)
     start = next((index for index, line in enumerate(rows) if heading(line, priority)), None)
     if start is None:
         later = '|'.join([f'P{rank}' for rank in range(int(priority[1:]) + 1, 10)] + ['Done'])
         at = next((index for index, line in enumerate(rows) if heading(line, later)), None)
         if at is not None:
-            gap = ['\n'] if at and rows[at - 1].strip() else []
-            return ''.join(rows[:at] + gap + [f'## {priority}\n', '\n', *lines, '\n'] + rows[at:])
-        return ''.join(rows + (['\n'] if rows and rows[-1].strip() else []) + [f'## {priority}\n', '\n', *lines])
+            gap = [ending] if at and rows[at - 1].strip() else []
+            return ''.join(rows[:at] + gap + [f'## {priority}{ending}', ending, *lines, ending] + rows[at:])
+        return ''.join(rows + ([ending] if rows and rows[-1].strip() else []) + [f'## {priority}{ending}', ending, *lines])
     end = next((index for index in range(start + 1, len(rows)) if rows[index].startswith(('# ', '## '))), len(rows))
     at = end
     while at > start + 1 and not rows[at - 1].strip():
         at -= 1
+    gap = [ending] if at == end < len(rows) else []
     if at == start + 1:   # an empty section: heading, one blank line, the rows (a blank line before a next heading)
-        return ''.join(rows[:at] + ['\n', *lines] + rows[at + (end == len(rows)):])
-    return ''.join(rows[:at] + lines + rows[at:])
+        return ''.join(rows[:at] + [ending, *lines] + gap + rows[at + (end == len(rows)):])
+    return ''.join(rows[:at] + lines + gap + rows[at:])
 # L105: .review-loop/config.md review guidance (operator text) and the prompts it reaches: reviews, and the POLISH-Q specialists.
 GUIDANCE_KEYS = (('review_focus', 'Review focus'), ('review_style', 'Review style'), ('quality_focus', 'Quality focus'))
 REVIEW_GUIDANCE, QUALITY_GUIDANCE = ('review_focus', 'review_style'), ('quality_focus', 'review_style')
@@ -1998,7 +2001,7 @@ def atomic_json(path: Path, value: object) -> None:
 def atomic_text(path: Path, value: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_name(path.name + '.tmp')
-    with temp.open('w', encoding='utf-8', newline='') as handle:   # WI-WIN: LF bytes on every platform
+    with temp.open('w', encoding='utf-8', newline='') as handle:   # WI-WIN: preserve the caller's line endings
         handle.write(value)
         handle.flush()
         os.fsync(handle.fileno())
@@ -2648,7 +2651,15 @@ def validate_usage_context(value, name: str) -> str:
 
 def workitem_usage_context(text: str) -> Optional[str]:
     lines = iter(text.lstrip('\n').split('\n'))
-    if not re.match(r'^#\s+\S', next(lines, '')):
+    opening = next((line for line in lines if line.strip()), '')
+    if not re.match(r'^#\s+\S', opening):
+        misplaced = opening.startswith('usage-context:')
+        for line in lines:
+            if not re.match(r'^[a-z][a-z0-9-]*:', line):
+                break
+            misplaced |= line.startswith('usage-context:')
+        if misplaced:
+            print('NOTE: ignored a misplaced usage-context: declaration. Add a # title above the work-item metadata.')
         return None
     context = None
     previous_declaration = False
@@ -3104,13 +3115,21 @@ class ReadOnlyTurnVoided(ValueError):
         self.restored = restored
 
 
-class GatePromptParts(NamedTuple):
-    before_excerpt: str
-    matrix_excerpt: str
-    after_excerpt: str = ''
+class GatePromptParts:
+    def __init__(self, before_excerpt: str, matrix_excerpt: str, after_excerpt: str = '', *,
+                 bare_before_excerpt: Optional[str] = None):
+        self.before_excerpt = before_excerpt
+        self.matrix_excerpt = matrix_excerpt
+        self.after_excerpt = after_excerpt
+        self.bare_before_excerpt = bare_before_excerpt
 
     def append(self, text: str) -> 'GatePromptParts':
-        return GatePromptParts(self.before_excerpt, self.matrix_excerpt, self.after_excerpt + text)
+        return GatePromptParts(self.before_excerpt, self.matrix_excerpt, self.after_excerpt + text,
+                               bare_before_excerpt=self.bare_before_excerpt)
+
+    def __iter__(self):
+        # Scan-only provenance stays out of the literal prompt.
+        return iter((self.before_excerpt, self.matrix_excerpt, self.after_excerpt))
 
 
 class Coordinator:
@@ -3139,6 +3158,7 @@ class Coordinator:
             raise ValueError(TIMEOUT_RANGE_ERROR)
         self.args = args
         self._extracted_mirrors = set()
+        self._resume_deadline_checked = False
         self._fake_lifecycle = False   # V4: the fake lifecycle was removed; test_worktree_lifecycle still reads the flag
         self._save_lock = threading.Lock()
         self.workspace = Path(args.workspace).expanduser().resolve()
@@ -3225,8 +3245,8 @@ class Coordinator:
                     raise ValueError('resume configuration differs: max_invocations')
                 saved = self._restore_role_policy(getattr(self.args, 'explicit_role_flags', ()))
                 for key, value in saved.items():
-                    if key == 'gate_prompt' and str(value).startswith('<bundled-default>:'):
-                        self.args.gate_prompt = str(DEFAULT_GATE_PROMPT)
+                    if key == 'gate_prompt':
+                        self.args.gate_prompt = saved_gate_prompt_path(value)
                     elif hasattr(self.args, key) and not (key in OPERATOR_ONLY_DESTS or key.startswith('accept_')):
                         setattr(self.args, key, value)
                 self.args.exec_turn_timeout = resolve_exec_turn_timeout(
@@ -4157,9 +4177,14 @@ class Coordinator:
         refreeze_known = (self.args.action == 'resume'   # WI-KIF: the operator changes the declaration only at resume
                           and declared != self.state['config'].get('known_failures', []))
         reseal_known = refreeze_known and self._known_failure_refreeze_bound()   # R2: before anything is mutated or saved
-        if ((refreeze_gate_prompt or refreeze_commands or refreeze_known) and getattr(self.args, 'to_author', False)
-                and (issue := self._to_author_refusal())):   # V319 R3: a refused --to-author saves no re-freeze first
-            raise ValueError(issue)
+        if self.args.action == 'resume' and not self.args.polish:
+            self._check_resume_route()
+            if (self.state['status'] not in ('DONE', 'ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED')
+                    and not (self.state.get('active') or self.state.get('uncertain_active') or self.state.get('rate_limit_wait')
+                             or self.state.get('terminal_hold_kind') == 'rejection_limit'
+                             or self._reduced_plan_status() == 'held')):
+                self._refuse_past_deadline('resume')
+                self._resume_deadline_checked = True
         if refreeze_known:
             self._refreeze_known_failures(declared, reseal=reseal_known)
         if refreeze_gate_prompt:
@@ -5449,7 +5474,7 @@ class Coordinator:
                 backlog_path = Path(backlog['path']).relative_to(self.workspace).as_posix() if backlog else None
                 tree = self._manifest_tree(intent['tree_snapshot'],   # S3 R2 F3: as a blob, the worktree is written after the journal
                                            {backlog_path: backlog['text']} if backlog else None)
-                if backlog and self._git(['show', f'{tree}:{backlog_path}']) != backlog['text']:
+                if backlog and self._git(['show', f'{tree}:{backlog_path}'], raw=True) != backlog['text']:
                     raise RuntimeError('auto_commit: the commit tree does not hold the BACKLOG.md rows')
             except ValueError as exc:   # FIELD-25 gate: a defaulted auto_commit delivers uncommitted; an explicit one refuses
                 if self.state['config'].get('auto_commit_source') != 'review-only-default' or 'tree changed' in str(exc):
@@ -5487,7 +5512,7 @@ class Coordinator:
                                            'restore it, or abort') from exc
         if backlog := journal.get('backlog'):   # S3 R2 F3: the journaled BACKLOG.md text reaches the worktree with the commit
             path = Path(backlog['path'])
-            if not path.is_file() or path.is_symlink() or path.read_text(encoding='utf-8') != backlog['text']:
+            if not path.is_file() or path.is_symlink() or path.read_bytes() != backlog['text'].encode('utf-8'):
                 atomic_text(path, backlog['text'])
             self.state['repo_backlog'] = {'path': backlog['path'], 'rows': backlog['rows']}
         self._git(['read-tree', journal['commit']])   # the index follows the new HEAD
@@ -6411,9 +6436,12 @@ class Coordinator:
             'Do not report exit codes; the coordinator reads tool results directly. ' + MISSING_HOST_TEST_RULE,
             'APPROVE in EXEC requires non-empty self_run_evidence. Never edit files, commit, push, or load skills.',
             'Return only JSON matching the supplied schema.',
-        ]) + self._guidance(REVIEW_GUIDANCE) + self.operator_rulings_prompt('fresh') + opv.prompt_block(
-            self, snapshot, atomic_json) + self._matrix_review_instructions()
-        return GatePromptParts(before_excerpt, self._matrix_plan_excerpt())
+        ]) + self._guidance(REVIEW_GUIDANCE) + self.operator_rulings_prompt('fresh')
+        attached = opv.prompt_block_parts(self, snapshot, atomic_json)
+        instructions = self._matrix_review_instructions()
+        return GatePromptParts(before_excerpt + attached.text + instructions, self._matrix_plan_excerpt(),
+                               bare_before_excerpt=before_excerpt + attached.without_log_tails + instructions
+                               if attached.text != attached.without_log_tails else None)
 
     def _review_prompt(self, role: str, snapshot: str) -> str:
         base_phase = self.state['phase']
@@ -6524,7 +6552,7 @@ class Coordinator:
                   'theoretical blocking-class observations. In criterion items set these two fields to empty strings. '
                   'Return a criterion FAIL item for every unmet criterion. Supply passing proof and verified claims '
                   'when every criterion is met and any findings are theoretical.') if self._usage_context() else ''
-        return GatePromptParts(
+        before_excerpt = (
                 filled + '\n' + self._docs_reserved_note('review') + '\n' + self._test_instruction(snapshot) +
                 '\n' + self.allowed_command_prompt() +
                 '\nRead program-materialized delta.patch, delta.stat, status.txt, and optional delta-since-last-review.patch in: ' + str(self.context) +
@@ -6535,8 +6563,11 @@ class Coordinator:
                 '\nReview independently using only the work item, plan, delta files, and workspace.' +
                 '\n' + REVIEW_HISTORY_GUIDANCE +
                 '\nNever edit, commit, push, or load skills.' + self._context_review_guidance() + scoped + self._guidance(REVIEW_GUIDANCE) +
-                self.operator_rulings_prompt('fresh') + opv.prompt_block(self, snapshot, atomic_json) + matrix_audit,
-                excerpt)
+                self.operator_rulings_prompt('fresh'))
+        attached = opv.prompt_block_parts(self, snapshot, atomic_json)
+        return GatePromptParts(before_excerpt + attached.text + matrix_audit, excerpt,
+                               bare_before_excerpt=before_excerpt + attached.without_log_tails + matrix_audit
+                               if attached.text != attached.without_log_tails else None)
 
     def _fresh_scan_run_paths(self, include_support: bool = True) -> list[str]:
         paths = [self.workspace, self.run_dir, self.evidence, self.context, self.author_temp_dir]
@@ -6575,7 +6606,8 @@ class Coordinator:
         """The review-history markers the fresh shadow/gate scan finds in one input, in scan order (as reported)."""
         return [shown for shown, _ in self._history_matches(name, content, subjects)]
 
-    def _history_matches(self, name: str, content: str, subjects: Optional[set[str]] = None) -> list[tuple[str, str]]:
+    def _history_matches(self, name: str, content: str, subjects: Optional[set[str]] = None, *,
+                         bare_text: Optional[str] = None) -> list[tuple[str, str]]:
         """(reported marker, whole matched text) per review-history match; a vendor pattern reports its name group
         ("Claude") while the whole match ("Claude approved") is what a FIELD-23 exemption must find at the base."""
         def findall(pattern, text, flags=0):
@@ -6595,6 +6627,8 @@ class Coordinator:
             r'(?:approved|requested|said|signed|reviewed|found|asked|rejected)\b', prose, re.I)
         matches += findall(r'\b(?:Per|By|From)\s+((?:Claude|Codex|Opus|Astra))\.'
                            r'(?:(?-i:[A-Z])[A-Za-z0-9]*|ai|app|com)\b', prose, re.I)
+        if bare_text is not None:   # Only the bare-name match uses the prompt view without attached log tails.
+            subject_prose = self._mask_subject_dirs(self._run_path_prose(name, bare_text), subjects)
         prose = DOTTED_PATH_RE.sub('<path>', subject_prose)
         matches += findall(self._bare_name_re(), prose)
         if name not in ('prompt', 'gate-template'):
@@ -6918,10 +6952,12 @@ class Coordinator:
         return bool(re.search(r'(?<![\w-])' + tool + r'(?![\w-])', workitem_text, re.I)) and not any(
             part.startswith('.') or re.fullmatch(r'claude-\d+', part) for part in parts)
 
-    def _introduced_history(self, name: str, content: str, base: Optional[str] = None) -> list[str]:
-        return [shown for shown, _ in self._introduced_history_matches(name, content, base)]
+    def _introduced_history(self, name: str, content: str, base: Optional[str] = None, *,
+                            bare_content: Optional[str] = None) -> list[str]:
+        return [shown for shown, _ in self._introduced_history_matches(name, content, base, bare_content=bare_content)]
 
-    def _introduced_history_matches(self, name: str, content: str, base: Optional[str] = None) -> list[tuple[str, str]]:
+    def _introduced_history_matches(self, name: str, content: str, base: Optional[str] = None, *,
+                                    bare_content: Optional[str] = None) -> list[tuple[str, str]]:
         """(reported marker, whole matched text) for every review-history match the fresh scans refuse."""
         text = self._fresh_history_text(name, content, base)
         workitem_text, subjects = '', set()
@@ -6931,7 +6967,8 @@ class Coordinator:
         if name == 'context/plan.md':
             text = self.SANDBOX_SCRATCH_RE.sub('/sandbox-scratch/', text)   # no '>': a tool-named directory below it is still
             # caught; since v3.8.5 a bare tool name as the last component below it (/tmp/claude-501/codex) reads as a file
-        matches = self._history_matches(name, text, subjects)
+        bare_text = self._fresh_history_text(name, bare_content, base) if bare_content is not None else None
+        matches = self._history_matches(name, text, subjects, bare_text=bare_text)
         if name in self.WORKITEM_SOURCES:
             matches = [(shown, whole) for shown, whole in matches
                        if not (self.OPERATOR_TOOL_NAME_RE.fullmatch(whole) or self._bare_name_re().fullmatch(whole))]   # ADR-21: gemini
@@ -7380,7 +7417,8 @@ class Coordinator:
                     'created) and resume, or abort')
         return None
 
-    def assert_fresh_prompt(self, role: str, prompt: str, *, scan_prompt: Optional[str] = None) -> None:
+    def assert_fresh_prompt(self, role: str, prompt: str, *, scan_prompt: Optional[str] = None,
+                            bare_scan_prompt: Optional[str] = None) -> None:
         if role not in ('shadow', 'gate'):
             return
         # A clean prompt is insufficient when it points to contaminated inputs.
@@ -7408,6 +7446,8 @@ class Coordinator:
         # This coordinator-generated line is the approved scope instruction, with IDs kept in the ledger.
         for line in self._transferred_scope_lines():
             scan_prompt = scan_prompt.replace(line + '\n', '', 1)
+            if bare_scan_prompt is not None:
+                bare_scan_prompt = bare_scan_prompt.replace(line + '\n', '', 1)
         checked = self._mask_docs_reserved_paths(self._mask_guidance(scan_prompt))   # operator guidance and DOCS paths
         leaked = sorted(set(re.findall(r'\bF\d{3,}\b', checked)))
         summaries = [row['summary'] for row in self.state['finding_ledger']
@@ -7427,7 +7467,8 @@ class Coordinator:
             sources['gate-template'] = Path(self.args.gate_prompt).read_text(encoding='utf-8')
         checked = {}
         for name, content in sources.items():
-            matches = self._introduced_history(name, scan_prompt if name == 'prompt' else content)
+            matches = (self._introduced_history(name, scan_prompt, bare_content=bare_scan_prompt) if name == 'prompt'
+                       else self._introduced_history(name, content))
             if matches:
                 where = ''
                 if name == 'context/delta.patch' and (hits := self._delta_history_hits(content)):
@@ -8042,12 +8083,17 @@ class Coordinator:
         explicit_parts = isinstance(prompt, GatePromptParts)
         parts = prompt if explicit_parts else GatePromptParts(prompt, '')
         if any(LONG_COMMAND_RULE in part for part in parts):
-            parts = GatePromptParts(*(part.replace(LONG_COMMAND_RULE, command_rule) for part in parts))
+            bare = parts.bare_before_excerpt
+            parts = GatePromptParts(*(part.replace(LONG_COMMAND_RULE, command_rule) for part in parts),
+                                    bare_before_excerpt=bare.replace(LONG_COMMAND_RULE, command_rule)
+                                    if bare is not None else None)
         elif command_maximum > LONG_COMMAND_TIMEOUT_MS:   # V319-RULE: its own heading, so it never reads as operator text above it
             parts = parts.append(LONG_COMMAND_RULE_HEADING + command_rule)
         prompt = ''.join(parts)
         if explicit_parts:
-            self.assert_fresh_prompt(role, prompt, scan_prompt=parts.before_excerpt + parts.after_excerpt)
+            bare_scan = None if parts.bare_before_excerpt is None else parts.bare_before_excerpt + parts.after_excerpt
+            self.assert_fresh_prompt(role, prompt, scan_prompt=parts.before_excerpt + parts.after_excerpt,
+                                     bare_scan_prompt=bare_scan)
         else:
             self.assert_fresh_prompt(role, prompt)
         active_workspace = Path(workspace_override).resolve() if workspace_override else self.workspace
@@ -9261,8 +9307,9 @@ class Coordinator:
         gate_record = (' Gate FAIL. ' + ' '.join(gate_item_text(item) for item in gate_ids)) if gate_ids else ''
         finding_details = ' '.join(f"{row['id']} {row['summary']}. {row['failure_scenario']}"
                                    for row in review_report.risk_first(rows))   # as the delivery report orders them
-        summary = (f'{target} — auto-split by rule. Scope and verification: {scope}. '
-                   f'Finding IDs and repair evidence: {finding_details}{gate_record}')
+        summary = f'{target} — auto-split by rule. Scope and verification: {scope}.'
+        if finding_details or gate_record:
+            summary += f' Finding IDs and repair evidence: {finding_details}{gate_record}'
         splits[phase] = dict(phase=phase, trigger=trigger, sequence=sequence, target=target, ids=ids,
                              scope=scope, summary=' '.join(summary.split()), **audit)
         self.state.setdefault('backlog', []).append({
@@ -9354,7 +9401,7 @@ class Coordinator:
             self.state['repo_backlog'] = {'path': str(path), 'rows': 0, 'skipped': problem,
                                           'run_backlog': str(self.run_dir / 'backlog.md')}
             return None
-        text = path.read_text(encoding='utf-8') if path.is_file() else ''
+        text = path.read_bytes().decode('utf-8') if path.is_file() else ''
         today = datetime.now().astimezone().strftime('%Y-%m-%d')
         lines = {'P1': [], 'P2': []}
         for row in entries:
@@ -9402,7 +9449,7 @@ class Coordinator:
             return False
         name = path.relative_to(self.workspace).as_posix()
         rest = lambda snapshot: [list(entry) for entry in snapshot if entry[0] != name]
-        return (path.read_text(encoding='utf-8') == backlog['text']
+        return (path.read_bytes() == backlog['text'].encode('utf-8')
                 and rest(git_snapshot(self.workspace)[1]) == rest(intent['tree_snapshot']))
 
     def _redispatch_budget(self, phase: str, voided: Exception) -> None:
@@ -9838,12 +9885,25 @@ class Coordinator:
         routes to SECURITY."""
         life, fix = self.state['lifecycle'], self.state['lifecycle']['security_fix']
         allow = set(self._docs_allowlist())
+        def guard_destinations():
+            bad = []
+            for path in sorted(allow):
+                destination = self.workspace / path
+                if (any(parent.is_symlink() for parent in (destination, *destination.parents)
+                        if self.workspace in parent.parents)
+                        or (destination.exists() and not destination.is_file())):
+                    bad.append(path)
+            if bad:
+                raise RuntimeError('DOCS touch-up destination must be a regular file reached without symlinks: '
+                                   + ', '.join(bad) + '; restore it or abort')
+
         request = worktree_lifecycle.stage_request(life, 'docs-writer')
         base_file = self.evidence / f"{request['request_id']}-docs-base.json"
         tree, manifest = git_snapshot(self.workspace)
         delta = self._security_fix_paths(dict(manifest))
         if life['pending'] != request:
             if tree != life['candidate_oid']:
+                guard_destinations()
                 raise RuntimeError('DOCS touch-up tree differs from the FINISH-approved tree; restore it or abort')
             docs = {*allow, *self._docs_owned()}
             left = self.invocation_limit() - self.state.get('q_reserved', 0) - self.state['invocations_used']
@@ -9857,6 +9917,7 @@ class Coordinator:
             if skip:
                 print(f'NOTE: docs touch-up skipped: {skip}')
                 return self._docs_touchup_done(request, tree, {'skipped': skip})
+            guard_destinations()
             self._writer_capture(self._docs_capture_dir(request))   # the restore point of a rollback
             atomic_json(base_file, manifest)
         try:
@@ -9867,6 +9928,7 @@ class Coordinator:
             self._docs_failed_writer_rollback(request, base, writer_git['sequence'])   # WI-DOCSFIX2: an errored writer's outside write
 
         def prompt():   # called only for a dispatch, never for a reused recorded turn
+            guard_destinations()
             self.materialize_review_context()   # the fix delta patch the writer may read
             rows = [row for row in self.state['finding_ledger'] if row['id'] in fix.get('finding_ids', [])]
             return (worktree_lifecycle.docs_prompt(self.state['config'].get('docs_file'), sorted(allow), self.run_dir.name,
@@ -11298,9 +11360,8 @@ class Coordinator:
             (reviewer_findings_advisory and self.findings_are_advisory(answer['full_review'])) or only_prior_open)
 
     def _has_earlier_exec_shadow(self, sequence: int) -> bool:
-        scoped = bool(self._usage_context())
-        return any(turn.get('role') == 'shadow' and turn.get('phase') == 'EXEC' and turn['sequence'] < sequence
-                   and self._is_accepted_shadow_receipt(turn, scoped) for turn in self.state['turns'])
+        return any(comparison.get('shadow') is not None and comparison['review_sequence'] < sequence
+                   for comparison in self.state['exec_comparisons'])
 
     def _shadow_decision(self, result: dict, tree: str, limit: int, advisory: bool, ruling: bool) -> str:
         decisions = self.state.setdefault('shadow_decisions', {})
@@ -12617,17 +12678,21 @@ class Coordinator:
                 f"{change['new']}/{config[role + '_model']}" for role, change in switched.items()))
         return changes
 
-    def resume(self, retry_uncertain=False) -> str:
-        refuse_removed_options(self.args)
+    def _check_resume_route(self) -> Optional[int]:
         if (pending := self.state.get('delivery_pending')) and self.state['status'] == 'HOLD':   # finishes only via accept
             raise ValueError(f'an auto_commit delivery is pending; restore HEAD and accept --expect {pending}, or abort')
         if (add := getattr(self.args, 'add_rounds', None)) is not None and (   # L100: only at the round-limit HOLD itself
                 not self.at_round_limit_hold() or self.state['config'].get('review_report')):
             raise ValueError(f"--add-rounds needs a PLAN or EXEC round-limit HOLD (not report mode); this run is {self.state['status']}"
                              + (f": {self.state.get('hold_reason')}" if self.state['status'] == 'HOLD' else ''))
-        to_author = getattr(self.args, 'to_author', False)
-        if to_author and (issue := self._to_author_refusal()):   # V319-B: before any state change
+        if getattr(self.args, 'to_author', False) and (issue := self._to_author_refusal()):
             raise ValueError(issue)
+        return add
+
+    def resume(self, retry_uncertain=False) -> str:
+        refuse_removed_options(self.args)
+        add = self._check_resume_route()
+        to_author = getattr(self.args, 'to_author', False)
         if self.state['status'] in ('ACCEPTED', 'CLOSED', 'REPORTED'):
             return self.state['status']
         if issue := self._missing_review_start_issue():
@@ -12655,7 +12720,8 @@ class Coordinator:
             return 'HOLD'
         self._settle_saved_gate()   # WI-GATE1: a state an earlier version saved never gates a second time
         self._settle_saved_rounds()   # S3 R2 F5: and its EXEC rounds are counted by R1-R5
-        if not (self.state.get('active') or self.state.get('uncertain_active') or self.state.get('rate_limit_wait')):
+        if not (self._resume_deadline_checked or self.state.get('active') or self.state.get('uncertain_active')
+                or self.state.get('rate_limit_wait')):
             self._refuse_past_deadline('resume')   # F2b: before any state change, so the HOLD (and RLO) survives
         past_deadline = self._wi_deadline_issue(record=False)   # with an uncertain turn: settle it below, then HOLD instead of a dispatch
         reason = self.state.get('hold_reason', '')
@@ -12987,6 +13053,10 @@ def run_login_preflight(args: argparse.Namespace, programs: Optional[dict] = Non
         return None
 
 
+def saved_gate_prompt_path(value: str) -> str:
+    return str(DEFAULT_GATE_PROMPT) if value.startswith('<bundled-default>:') else value
+
+
 def _run_login_preflight(args: argparse.Namespace, programs: Optional[dict]) -> Optional[str]:
     if programs is None:
         run_dir = Path(args.run_dir).expanduser().resolve()
@@ -12998,9 +13068,10 @@ def _run_login_preflight(args: argparse.Namespace, programs: Optional[dict]) -> 
             switched = set(getattr(args, 'explicit_role_flags', ())) if args.action == 'resume' and not args.polish else set()
             roles = ('reviewer', 'gate') if config.get('review_report') else ('author', 'reviewer', 'gate')
             vendors = [getattr(args, role + '_vendor') if role + '_vendor' in switched else config[role + '_vendor'] for role in roles]
+            gate_prompt = saved_gate_prompt_path(config['gate_prompt']) if args.action == 'reject' else args.gate_prompt
             programs, issue = program_snapshot(Path(state['workspace']), run_dir,
                                                Path(state.get('scratch_root', str(run_dir))) / 'author-tmp',
-                                               config['codex_bin'], config['claude_bin'], args.gate_prompt, args.config)
+                                               config['codex_bin'], config['claude_bin'], gate_prompt, args.config)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None   # the Coordinator reports an unreadable state itself
         if issue:
@@ -13847,6 +13918,11 @@ def main(argv=None) -> int:
     if args.detach:   # after the synchronous refusals above, so a bad command line still fails in the caller's shell
         try: return detach(raw_argv, args.run_dir)
         except ValueError as exc: print('REFUSED: ' + str(exc)); return 2
+    if args.action in ('run', 'resume') and known.config is None:
+        operator_profile = Path.home() / '.config' / 'review-loop' / 'paired-session.json'
+        if operator_profile.is_file():
+            print(f'NOTE: operator profile {operator_profile} was not used. '
+                  f'Pass --config {shlex.quote(str(operator_profile))} to use it.')
     if args.action == 'snapshot':
         print(git_snapshot(Path(args.workspace))[0])
         return 0

@@ -70,7 +70,8 @@ receives the rows as non-blocking context. Every non-blocking row still open at
 DONE is listed in the run's `backlog.md`; `accept` appends them to the workspace
 `BACKLOG.md` (created with a `## P2` heading when missing), inside the accepted
 commit when `auto_commit` makes one (the worktree file is written only after the commit is journaled),
-otherwise in the working tree. A `BACKLOG.md` that is a symbolic link, not a regular file or ignored by git is
+otherwise in the working tree. Insertions use the file's existing line ending, reuse priority headings
+regardless of case, and leave a blank line before the next heading. A `BACKLOG.md` that is a symbolic link, not a regular file or ignored by git is
 never written: the rows stay in `backlog.md` and accept prints a NOTE.
 An EXEC advisory-only REVISE whose only gap is the test evidence HOLDs for `attach-verification` (no round).
 A configured-test run (or an attached record) that fails only on declared known failures counts as passing evidence; see
@@ -382,9 +383,13 @@ when that profile is selected, before any run state is created, and an existing 
 holds. `--config` replaces the workspace profile; copy any desired limits
 into the external profile because the two files are not layered. The CLI loads the selected profile for run
 and resume; explicit CLI options override it. Resume uses saved role models and efforts for omitted flags.
+Direct `run` and `resume` print one NOTE when the conventional operator profile
+`~/.config/review-loop/paired-session.json` exists and `--config` was omitted. The NOTE gives the
+absolute path to pass with `--config`.
 The selected JSON profile may set `"usage_context": "single-user local tool"`. An unindented
 `usage-context: single-user local tool` line in the work-item header below the title and before the
-body overrides it. Supply one nonempty line without control characters. The declaration and its source
+body overrides it. Supply one nonempty line without control characters. A declaration in the opening
+metadata without a `# ` title prints a NOTE and uses the selected profile's fallback, if any. The declaration and its source
 are frozen at creation and reused on resume, reviewer replacement, and reduced PLAN.
 See [resume settings and relocation](#changing-role-settings-or-moving-an-install) for the explicit overrides.
 A changed binary or PATH is recorded with a NOTE
@@ -801,6 +806,8 @@ section is created before `## Done` (at the end when there is none).
   with the security reviewer. The gate verdict stands; there is no second gate.
 - FINISH runs unchanged. A FINISH write goes back to the delta review; the delta still starts at the held tree.
 - A docs touch-up: one docs writer updates only the docs that describe behavior the fix changed, and no docs review runs.
+  Before dispatch, each allowlisted destination must be a regular file reached without symlinks, or a missing file on such a path.
+  An invalid destination triggers a HOLD naming the path.
   Its writes outside the docs allowlist or to protected paths are rolled back. It is skipped (receipt `skipped`) when no
   docs path is configured, nothing changed since the hold, only docs and tests changed, the DOCS cap has no room, or fewer
   than two invocations are left. Its receipt is stage DOCS, `touchup: true`, route SECURITY.
@@ -851,6 +858,7 @@ A NOTE lists the explicit differing effort flags ignored by these operator actio
 a NOTE. For `--intent-only`, NOTES go to stderr and stdout carries intent JSON. Explicit flags win on
 every continuing `resume`: a caller that re-sends its original role flags undoes an earlier override (with a
 NOTE), and an author or reviewer model revert opens another session.
+An ordinary resume checks the deadline and eligibility for `--add-rounds` and `--to-author` before saving a re-freeze.
 
 A model change starts a new persistent session for the affected author or reviewer. An
 effort-only change keeps the session. A replacement author receives the saved approved plan
@@ -927,6 +935,8 @@ approval, or one at the effective round cap. The persistent reviewer handles int
 Gate repairs, rejection repairs, and uncharged lifecycle replays can qualify as final candidates. Report
 mode gets one configured shadow. Same-tree confirmation and the narrow SECURITY loop use only the
 persistent reviewer. `--shadow off` disables shadow. A run saved before v3.22 keeps its per-round cadence.
+Only a shadow recorded in an earlier EXEC comparison counts toward the late-shadow threshold, even
+when it recorded zero findings. An interrupted shadow receipt can still be reused for the same review.
 
 Automatic continuation and splitting default to on for newly created delivery runs in both lifecycle modes.
 Pass `--auto-split-rounds false` or set `"auto_split_rounds": false` in the JSON profile for the legacy rules.
@@ -955,7 +965,8 @@ only on advisory findings can proceed with passing evidence. Resume dispatches t
 When the remaining invocations cannot cover both, the HOLD reason names the `resume --max-invocations` value.
 
 Each phase that splits records one follow-up in the run backlog and the delivery report using
-`auto-split by rule`, the target and the transferred IDs. The report and the backlog entries list data loss,
+`auto-split by rule`, the target and the deferred scope and verification. The follow-up includes finding IDs
+and repair evidence when findings transfer. The report and the backlog entries list data loss,
 security and money findings first. Explicit acceptance carries the follow-up into the repository backlog.
 
 At an EXEC HOLD (lifecycle off, or lifecycle stage EXEC), `resume --to-author` sends the next turn to the
@@ -1108,6 +1119,7 @@ and a pointer to that author receipt. The operator may add `note` guidance, chan
 the workspace and resume a new author ingest, or start a scope-change successor.
 After the rejection limit, such an author ingest is reviewed again before DONE, on every route (the gate ran once).
 Ordinary accept/reject require `--expect`; acceptance requires DONE.
+Rejection's login pre-flight checks the bound binaries with the run's saved gate prompt.
 Retry-uncertain with no receipt follows plain resume; a fresh author ingest is required for rejected trees.
 
 Repeated same-class blocks (FIELD-5, v2.9.7): the EXEC reviewer, shadow and gate
@@ -1206,7 +1218,9 @@ baseline and post-write checks still run as before.
 
 The read-only roles, FINISH, the EXEC author, the DOCS writer, the POLISH-Q simplifier and the POLISH-Q test
 consolidator see current operator evidence in their prompts. The block shows the command, cwd, exit code, log hash
-and last 2,000 log characters. The operator note stays in the record. The writers see evidence for their live input
+and last 2,000 log characters. Only bare vendor/model names in the rendered attached log tail are exempt from
+the fresh-role history scan. Metadata, review attributions, history markers and finding references still get checked.
+The operator note stays in the record. The writers see evidence for their live input
 tree. FINISH and the EXEC author can use a passing host record to proceed when the configured test fails solely
 because of their sandbox. The next review reconciles an open test-failure finding with a newer eligible pass
 or a valid host record.

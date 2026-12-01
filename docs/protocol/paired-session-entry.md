@@ -78,6 +78,8 @@ Use the operator profile the user names; otherwise use
 path with `--config` on every call. `--config` replaces
 `<workspace>/.review-loop/paired-session.json`, which may set non-program limits
 only; copy any desired non-program limits into the operator profile.
+Direct `run` and `resume` print one NOTE when this conventional profile exists
+and `--config` was omitted. The coordinator uses the profile only when explicitly selected.
 Role/vendor/program/test-command settings belong in the operator profile,
 outside the workspace and run directory. CLI options override the profile.
 New delivery runs freeze automatic PLAN continuation and round-cap splits on by default.
@@ -134,7 +136,8 @@ criterion or blocking class, evidence, the smallest change, and proof it is fixe
 context, explicitly theoretical blocking-class observations enter the backlog. A raw FAIL based solely
 on those observations can become PASS with every criterion met and passing proof on the gate's tree. Before dispatch, an
 EXEC approval that relied on host verification HOLDs for `attach-verification` if the current tree has
-no associated record. After FAIL, the EXEC reviewer checks the open items and regressions introduced by
+no associated record. An earlier shadow counts toward the late-shadow threshold once it appears in an EXEC comparison.
+After FAIL, the EXEC reviewer checks the open items and regressions introduced by
 the repair. The automatic budget is one repair round and at most one more, within the 5-round hard cap.
 Open gate items at the repair limit trigger a split recommendation. The
 [operator reference](../../paired_session/README.md#acceptance-rejection-and-round-limits)
@@ -157,6 +160,7 @@ The first line is the title, `# <one-line summary of the task>`: `accept` uses i
 Add `usage-context: single-user local tool` as an unindented metadata line below the title and before the
 first blank line to declare the supported usage context. It overrides the selected profile's `usage_context`.
 The coordinator freezes the effective declaration and its source at creation.
+A declaration in the opening metadata without a `# ` title prints a NOTE and leaves the selected profile fallback in effect.
 Add a `secret-scan-allow: <path or glob>` line (one per path) only when the user says a secret-like literal under that path is a deliberate test fixture; the coordinator's secret scan otherwise blocks it.
 Declare exemptions before starting the run. If a deliberate fixture or false positive appears later, start a new run with the exemption; resume uses the frozen work item.
 Add a `known-failure: <test id>` line (one per test) only when the user says the base branch already fails that test; the coordinator then counts a configured-test run that fails only on declared tests as passing, and any other failure still blocks.
@@ -364,6 +368,8 @@ Later commands on an existing run (`resume`, `abort`, `reject`, `accept`, `note`
 `attach-verification`, `withdraw-findings`) pass the saved `state.json` `config.lifecycle_mode`
 value and the run's original workspace, work item, run directory, profile and
 options, never the current default. Saved off runs use this release normally.
+Rejection checks login with the bound binaries and saved gate prompt. Ordinary resume checks the deadline
+and eligibility for `--add-rounds` and `--to-author` before saving a re-freeze.
 Report DONE/HOLD and the run directory. On
 HOLD, inspect its state, findings, and receipts before resuming. If `uncertain_active` is
 present, do not resume automatically: check its pid and

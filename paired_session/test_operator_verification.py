@@ -127,6 +127,51 @@ class OperatorVerificationTests(unittest.TestCase):
         self.assertFalse(any(HEADER in prompt for prompt in self.prompts(co).values()))
         self.assertEqual(co.state['operator_verifications'][2]['voided']['reason'], 'log copy changed')
 
+    def test_host_log_vendor_names_reach_fresh_roles_but_review_attribution_is_refused(self):
+        command = 'python3 -m unittest'
+        flags = ('--lifecycle-mode', 'off', '--shadow', 'on', '--adversarial-gate', 'on')
+        held = self.run_coordinator(*flags, env={'FAKE_EXEC_MINOR_REVISE': '1', 'FAKE_MISSING_OBSERVED': '1'})
+        self.assertIn('HOLD: shadow EXEC approval lacks an observed successful configured test command', held.stdout,
+                      held.stdout + held.stderr)
+        self.assertIn('record it with attach-verification, then resume', held.stdout)
+        evidence = self.run_dir / 'evidence'
+        before = json.loads((self.run_dir / 'state.json').read_text())
+
+        def attach(text):
+            path, digest = self.log(text)
+            result = self.run_operator_action('attach-verification', *flags, '--command', command, '--exit-code', '0',
+                                              '--log', str(path), '--log-sha256', digest, '--note', 'ran on the host')
+            return result, digest
+
+        refused, _ = attach('Codex approved the previous review.\n')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn('fresh-role input scan', refused.stdout)
+        self.assertFalse((evidence / 'operator-verification-V001.log').exists())
+        tail = 'Provider fixtures exercised Claude and Codex'
+        log = tail + '\nRan 1 test\nOK\n'
+        attached, digest = attach(log)
+        self.assertEqual(attached.returncode, 0, attached.stdout + attached.stderr)
+        self.assertEqual((evidence / 'operator-verification-V001.log').read_bytes(), log.encode())
+        tree = rc.git_snapshot(self.workspace)[0]
+        self.assertIn(f'VERIFICATION: V001 bound to tree {tree}', attached.stdout)
+
+        resumed = self.run_operator_action('resume', *flags, env={'FAKE_MISSING_OBSERVED': '1'})
+        self.assertIn('DONE (acceptance pending)', resumed.stdout, resumed.stdout + resumed.stderr)
+        state = json.loads((self.run_dir / 'state.json').read_text())
+        [record] = state['operator_verifications']
+        self.assertEqual((record['log_sha256'], record['tree_sha256']), (digest, tree))
+        turns = [turn for turn in state['turns'] if turn['sequence'] > before['sequence'] and turn['role'] in ('shadow', 'gate')]
+        self.assertEqual({turn['role'] for turn in turns}, {'shadow', 'gate'})
+        for turn in turns:
+            role, sequence = turn['role'], turn['sequence']
+            prompt = (evidence / f"{sequence:03d}-exec-{role}.prompt.txt").read_text()
+            audit = json.loads((evidence / f'{sequence:03d}-{role}.independence-inputs.json').read_text())
+            self.assertIn('    | ' + tail, prompt)
+            self.assertEqual(audit['inputs']['prompt']['content'], prompt)
+            self.assertEqual(turn['snapshot_before'], tree)
+        self.assertTrue(any(turn.get('operator_test_evidence') == 'V001' for turn in state['turns']
+                            if turn['sequence'] > before['sequence']))
+
     def test_passing_test_record_lookup(self):
         co = self.coordinator()
         tree = rc.git_snapshot(self.workspace)[0]

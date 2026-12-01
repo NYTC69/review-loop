@@ -90,25 +90,25 @@
       "id": "plugin_version_pinned_plugin_json",
       "kind": "contains",
       "path": ".claude-plugin/plugin.json",
-      "needle": "\"version\": \"3.22.0\""
+      "needle": "\"version\": \"3.23.0\""
     },
     {
       "id": "plugin_version_pinned_marketplace_metadata",
       "kind": "contains",
       "path": ".claude-plugin/marketplace.json",
-      "needle": "multi-language static analysis\",\n    \"version\": \"3.22.0\""
+      "needle": "multi-language static analysis\",\n    \"version\": \"3.23.0\""
     },
     {
       "id": "plugin_version_pinned_marketplace_plugins_first",
       "kind": "contains",
       "path": ".claude-plugin/marketplace.json",
-      "needle": "\"version\": \"3.22.0\",\n      \"author\""
+      "needle": "\"version\": \"3.23.0\",\n      \"author\""
     },
     {
       "id": "plugin_version_pinned_codex_plugin_json",
       "kind": "contains",
       "path": ".codex-plugin/plugin.json",
-      "needle": "\"version\": \"3.22.0\""
+      "needle": "\"version\": \"3.23.0\""
     },
     {
       "id": "codex_marketplace_manifest_name",
@@ -247,6 +247,36 @@
       "kind": "contains",
       "path": "paired_session/README.md",
       "needle": "New runs schedule shadow in the first charged EXEC round and at final candidates."
+    },
+    {
+      "id": "paired_readme_direct_cli_operator_profile_note",
+      "kind": "contains",
+      "path": "paired_session/README.md",
+      "needle": "Direct `run` and `resume` print one NOTE when the conventional operator profile"
+    },
+    {
+      "id": "paired_readme_recorded_shadow_threshold",
+      "kind": "contains",
+      "path": "paired_session/README.md",
+      "needle": "Only a shadow recorded in an earlier EXEC comparison counts toward the late-shadow threshold"
+    },
+    {
+      "id": "reviewer_runtime_attached_log_history_boundary",
+      "kind": "contains",
+      "path": "docs/protocol/reviewer-runtime.md",
+      "needle": "The fresh-role history scan allows bare vendor/model names in coordinator-rendered attached log tails."
+    },
+    {
+      "id": "paired_readme_resume_refusal_precedes_refreeze",
+      "kind": "contains",
+      "path": "paired_session/README.md",
+      "needle": "An ordinary resume checks the deadline and eligibility for `--add-rounds` and `--to-author` before saving a re-freeze."
+    },
+    {
+      "id": "paired_readme_docs_touchup_destination_guard",
+      "kind": "contains",
+      "path": "paired_session/README.md",
+      "needle": "Before dispatch, each allowlisted destination must be a regular file reached without symlinks"
     },
     {
       "id": "paired_readme_unscoped_legacy_rubric",

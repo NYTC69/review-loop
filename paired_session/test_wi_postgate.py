@@ -81,6 +81,51 @@ class PostGateClassTests(unittest.TestCase):
             with self.subTest(text=text, priority=priority):
                 self.assertEqual(rc.backlog_insert(text, priority, ['- row\n']), expected)
 
+    def test_backlog_insertion_respects_crlf_lowercase_and_abutting_headings(self):
+        for before, priority, after in (
+                ('## p2 — normal\r\n- old\r\n## Done', 'P2', '## p2 — normal\r\n- old\r\n- row\r\n\r\n## Done\r\n'),
+                ('## p1\n## p2\n', 'P1', '## p1\n\n- row\n\n## p2\n'),
+                ('## p20\r\n- old\r\n## dOnE\r\n', 'P2', '## p20\r\n- old\r\n\r\n## P2\r\n\r\n- row\r\n\r\n## dOnE\r\n'),
+                ('', 'P2', '## P2\n\n- row\n')):
+            with self.subTest(before=before):
+                self.assertEqual(rc.backlog_insert(before, priority, ['- row\n']), after)
+
+    def test_backlog_delivery_compares_crlf_blob_and_replayed_text_without_normalizing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / 'BACKLOG.md'
+            text = rc.backlog_insert('## p2\r\n- old\r\n', 'P2', ['- row\n'])
+            item = root / 'workitem.md'
+            item.write_text('# Work item\n')
+            co = object.__new__(rc.Coordinator)
+            co.workspace = co.run_dir = co.evidence = root
+            co.workitem = item
+            co.state = {'lifecycle': {'parent': 'parent'}, 'item_uuid': 'item', 'config': {}}
+            co._commit_refusals = mock.Mock()
+            co._manifest_tree = mock.Mock(return_value='tree')
+            co._repo_backlog_plan = mock.Mock(return_value={'path': str(path), 'text': text, 'rows': 1})
+            co._head_ref = mock.Mock(return_value=None)
+            co._index_digest = mock.Mock(return_value='index')
+
+            def git(args, ok=(0,), raw=False):
+                if args[0] == 'show':
+                    return text if raw else text.replace('\r\n', '\n')
+                return {'commit-tree': 'commit', 'rev-parse': 'commit'}.get(args[0], '')
+
+            co._git = git
+            intent = {'tree_sha256': 'snapshot', 'tree_snapshot': [], 'digest': 'intent'}
+            with mock.patch.object(rc, 'git_snapshot', return_value=('snapshot', [])):
+                with self.subTest(reader='commit blob'):
+                    self.assertEqual(co._worktree_commit(intent, None)['commit'], 'commit')
+                    self.assertEqual(path.read_bytes(), b'## p2\r\n- old\r\n- row\r\n')
+                path.write_bytes(text.encode())
+                journal = {'commit': 'commit', 'parent': 'parent', 'tree': 'tree', 'ref': None,
+                           'index_before': 'index', 'index_target': 'index', 'backlog': co._repo_backlog_plan()}
+                with self.subTest(reader='journal tree match'):
+                    self.assertTrue(co._tree_is_intent_plus_backlog(intent, journal))
+                with self.subTest(reader='journal worktree sync'), mock.patch.object(rc, 'atomic_text') as write:
+                    self.assertEqual(co._worktree_commit(intent, journal)['commit'], 'commit')
+                    write.assert_not_called()
 
     def test_a_merged_p1_duplicate_promotes_the_kept_row_to_p1(self):   # v3.18.2 (BACKLOG v3.17.1 note)
         with tempfile.TemporaryDirectory() as root:
@@ -448,6 +493,30 @@ class SecurityLoopTests(unittest.TestCase):
         report = self.accept()
         self.assertIn('touch-up', report.split(DECISION, 1)[1].split('\n## ', 1)[0])
         self.assertIn(f"SECURITY 窄修复环（WI-POSTGATE）：第 1 轮 作者修复 {row['id']}，SECURITY 通过", report)
+
+    def test_touch_up_holds_before_dispatch_when_a_reserved_destination_becomes_invalid(self):
+        reserved = self.workspace / 'optional-notes.md'
+        (self.workspace / '.git/info/exclude').write_text('/optional-notes.md\n')
+        target = self.root / 'untouched.md'
+        target.write_bytes(b'original target\n')
+        original = rc.Coordinator.worktree_docs_touchup_turn
+        before = []
+
+        def invalidate(co):
+            before.append(co.state['sequence'])
+            if rc.winplat.IS_WINDOWS:
+                reserved.mkdir()
+            else:
+                reserved.symlink_to(target)
+            return original(co)
+
+        status, reason, out = self.drive('--docs-allowlist', reserved.name, env=self.env(DOCS_ENV),
+                                         worktree_docs_touchup_turn=invalidate)
+        self.assertEqual(status, 'HOLD', out)
+        self.assertIn('DOCS touch-up destination must be a regular file reached without symlinks', reason)
+        self.assertIn(reserved.name, reason)
+        self.assertEqual([self.state()['sequence']], before)
+        self.assertEqual(target.read_bytes(), b'original target\n')
 
     def test_a_failed_touch_up_writer_resumes_with_its_outside_write_rolled_back(self):
         env = self.env({**DOCS_ENV, 'FAKE_DOCS_TOUCHUP_WRITE': '1',

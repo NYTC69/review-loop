@@ -7,6 +7,7 @@ B: `resume --to-author` at an EXEC HOLD with an undelivered operator note dispat
 the author's tree is then reviewed and gated as usual."""
 import json
 import os
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -27,6 +28,69 @@ class LoginPreflightTests(unittest.TestCase):
 
     def logged_calls(self, log):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    def test_direct_cli_reports_an_unused_conventional_operator_profile(self):
+        profile = self.test_home / '.config' / 'review-loop' / 'paired-session.json'
+        note = (f'NOTE: operator profile {profile} was not used. '
+                f'Pass --config {shlex.quote(str(profile))} to use it.')
+        original = self.run_dir
+        self.assertNotIn(note, self.run_coordinator('--max-invocations', '2').stdout)
+        profile.parent.mkdir(parents=True)
+        profile.write_text(json.dumps({'usage_context': 'a distinctive host profile'}))
+        self.run_dir = self.root / 'implicit-profile'
+        self.assertEqual(self.run_coordinator('--max-invocations', '2').stdout.count(note), 1)
+        self.assertNotIn('usage_context', json.loads(self.state_bytes())['config'])
+        self.assertEqual(self.run_operator_action('resume', '--max-invocations', '3').stdout.count(note), 1)
+        self.assertNotIn('usage_context', json.loads(self.state_bytes())['config'])
+        status = self.run_operator_action('status')
+        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
+        self.assertNotIn(note, status.stdout + status.stderr)
+        for index, flags in enumerate((('--config', str(profile)), (f'--config={profile}',)), start=1):
+            self.run_dir = original.with_name(f'explicit-profile-{index}')
+            explicit = self.run_coordinator(*flags, '--max-invocations', '2')
+            self.assertNotIn(note, explicit.stdout + explicit.stderr)
+            config = json.loads(self.state_bytes())['config']
+            self.assertEqual((config['usage_context'], config['usage_context_source']),
+                             ('a distinctive host profile', 'operator-profile'))
+
+    def test_reject_login_uses_the_saved_prompt_when_the_cli_prompt_is_ignored(self):
+        (self.workspace / '.git/info/exclude').write_text('/local-gate.md\n')
+        ignored = self.workspace / 'local-gate.md'
+        ignored.write_text('this ignored workspace prompt must never be dispatched\n')
+        self.assertIn(DONE, self.run_coordinator().stdout)
+        command = self.command('--gate-prompt', str(ignored), '--text', 'Keep the bool check.')
+        command[2] = 'reject'
+        command.append('--skip-probe')
+        log = self.root / 'status.log'
+
+        def run(*flags, logged_out=''):
+            return rc.subprocess.run([*command, *flags], stdin=rc.subprocess.DEVNULL, text=True, capture_output=True,
+                                     cwd=self.root, env={**os.environ, 'FAKE_LOGGED_OUT': logged_out,
+                                                         'FAKE_LOGIN_STATUS_LOG': str(log)})
+
+        def durable():
+            files = {path.relative_to(self.run_dir): path.read_bytes()
+                     for dir_name in ('evidence', 'rounds', 'context')
+                     for path in (self.run_dir / dir_name).rglob('*') if path.is_file()}
+            return self.state_bytes(), (self.run_dir / 'progress.jsonl').read_bytes(), files, rc.git_snapshot(self.workspace), ignored.read_bytes()
+
+        before = durable()
+        preview = run('--intent-only', logged_out='codex')
+        self.assertEqual(preview.returncode, 0, preview.stdout + preview.stderr)
+        self.assertEqual(self.logged_calls(log), [])
+        digest = json.loads(preview.stdout)['digest']
+        refused = run('--expect', digest, logged_out='codex')
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn('REFUSED: login pre-flight: the Codex CLI reports "Not logged in"', refused.stdout)
+        self.assertIn('codex', [row['vendor'] for row in self.logged_calls(log)])
+        self.assertEqual(durable(), before)
+        previous = json.loads(before[0])
+        continued = run('--expect', digest)
+        self.assertIn(DONE, continued.stdout, continued.stdout + continued.stderr)
+        state = json.loads(self.state_bytes())
+        self.assertEqual(state['rejections'][-1]['status'], 'delivered')
+        self.assertTrue(any(row['sequence'] > previous['sequence'] and (row['role'], row['phase']) == ('author', 'EXEC')
+                            for row in state['turns']))
 
     def test_a_new_run_is_refused_before_any_run_dir_when_a_dispatched_cli_is_logged_out(self):
         for vendor, needles in (('codex', ('Codex CLI reports "Not logged in"', f"CODEX_HOME {Path(os.environ['CODEX_HOME']).resolve()}",
@@ -125,16 +189,27 @@ class LoginPreflightTests(unittest.TestCase):
             argv = self.command(*flags, *extra); argv[2] = action
             argv[argv.index('--codex-bin') + 1] = relative
             return [*argv, '--skip-probe']
-        held = rc.subprocess.run(command('run'), cwd=self.root, text=True, capture_output=True, stdin=rc.subprocess.DEVNULL)
-        self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: EXEC round limit reached', held.stdout + held.stderr)
         elsewhere = self.root / 'elsewhere' / 'sub'
         elsewhere.mkdir(parents=True)
         impostor = elsewhere.parent / 'fake-codex'   # what the raw relative path names from this cwd
         impostor.write_text('#!/bin/sh\necho "Not logged in" >&2\nexit 1\n'); impostor.chmod(0o755)
-        resumed = rc.subprocess.run(command('resume', '--add-rounds', '1'), cwd=elsewhere, text=True, capture_output=True,
-                                    stdin=rc.subprocess.DEVNULL)
-        self.assertNotIn('login pre-flight', resumed.stdout + resumed.stderr)
-        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        for route in ((), ('--to-author',)):
+            with self.subTest(route=route):
+                self.run_dir = self.root / ('bound-author' if route else 'bound-resume')
+                held = rc.subprocess.run(command('run'), cwd=self.root, text=True, capture_output=True,
+                                         stdin=rc.subprocess.DEVNULL)
+                self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: EXEC round limit reached', held.stdout + held.stderr)
+                if route:
+                    noted = rc.subprocess.run(command('note', '--text', NOTE_TEXT), cwd=self.root, text=True,
+                                              capture_output=True, stdin=rc.subprocess.DEVNULL)
+                    self.assertEqual(noted.returncode, 0, noted.stdout + noted.stderr)
+                log = self.root / (self.run_dir.name + '-status.log')
+                resumed = rc.subprocess.run(command('resume', '--add-rounds', '1', *route), cwd=elsewhere, text=True,
+                                            capture_output=True, stdin=rc.subprocess.DEVNULL,
+                                            env={**os.environ, 'FAKE_LOGIN_STATUS_LOG': str(log)})
+                self.assertNotIn('login pre-flight', resumed.stdout + resumed.stderr)
+                self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+                self.assertIn('codex', [row['vendor'] for row in self.logged_calls(log)])
 
     def test_resume_to_author_on_a_missing_run_creates_nothing(self):   # review R1 #4
         done = self.run_operator_action('resume', '--to-author')
@@ -251,6 +326,38 @@ class ToAuthorTests(unittest.TestCase):
 
     def resume(self, *flags, env=None):
         return self.run_operator_action('resume', '--exercise-revisions', '--auto-split-rounds', 'false', *flags, env=env)
+
+    def test_resume_refusals_leave_reviewer_commands_unfrozen_until_continuation(self):
+        flags = ('--lifecycle-mode', 'off', '--wi-deadline', '3600')
+        self.reviewer_hold(*flags)
+        self.note(*flags)
+        path = self.run_dir / 'state.json'
+        original = self.state()
+        self.workitem.write_text(self.workitem.read_text() + '\n```reviewer-commands\npython3 -m unittest -v\n```\n')
+
+        def durable():
+            return path.read_bytes(), sorted(p.relative_to(self.run_dir) for p in (self.run_dir / 'evidence').rglob('*'))
+
+        for reason, extra, saved in (
+                ('whole-WI deadline reached', (), {**original, 'started_at': original['started_at'] - 7200}),
+                ('--add-rounds needs a PLAN or EXEC round-limit HOLD', ('--to-author', '--add-rounds', '1'), original)):
+            with self.subTest(reason=reason):
+                rc.atomic_json(path, saved)
+                before = durable()
+                self.assert_refused(self.resume(*flags, *extra), reason)
+                self.assertEqual(durable(), before)
+
+        done = self.resume(*flags, '--to-author')
+        self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.count("NOTE: the work item's reviewer commands changed;"), 1)
+        state = self.state()
+        [refreeze] = state['reviewer_command_refreezes']
+        self.assertEqual(refreeze['to'], ['python3 -m unittest -v'])
+        self.assertEqual(state['config']['workitem_reviewer_commands'], refreeze['to'])
+        reviewer = next(turn for turn in state['turns'] if turn['sequence'] > original['sequence']
+                        and (turn['role'], turn['phase']) == ('reviewer', 'EXEC'))
+        prompt = self.run_dir / 'evidence' / f"{reviewer['sequence']:03d}-exec-reviewer.prompt.txt"
+        self.assertIn(refreeze['to'][0], prompt.read_text())
 
     def note(self, *flags, text=NOTE_TEXT):
         noted = self.run_operator_action('note', '--auto-split-rounds', 'false', *flags, '--text', text)

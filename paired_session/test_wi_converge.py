@@ -140,6 +140,33 @@ class ConvergeTests(TestCase):
         self.assertEqual(after['invocations_used'], len(after['turns']))
         self.assertEqual(len(self.role_turns('reviewer', 'EXEC')), 1)
 
+    def test_misplaced_usage_context_warns_only_in_the_opening_header(self):
+        profile = self.root / 'fallback.json'
+        profile.write_text(json.dumps({'usage_context': 'selected fallback'}))
+        for name, text, warns, expected in (
+                ('first', 'usage-context: ignored\n\nBody\n', True, ('selected fallback', 'operator-profile')),
+                ('plain', 'Plain title\nowner: operator\nusage-context: ignored\n\nBody\n', True,
+                 ('selected fallback', 'operator-profile')),
+                ('titled', '# Work\nusage-context: work item\n\nBody\n', False, ('work item', 'workitem')),
+                ('body', 'Plain title\n\nBody\nusage-context: example\n', False,
+                 ('selected fallback', 'operator-profile'))):
+            with self.subTest(name=name):
+                self.run_dir = self.root / name
+                self.workitem.write_text(text)
+                flags = (*OFF, '--config', str(profile))
+                held = self.run_coordinator(*flags, '--max-invocations', '2')
+                self.assertIn('invocation limit reached', held.stdout, held.stdout + held.stderr)
+                needle = 'Add a # title above the work-item metadata'
+                self.assertEqual(held.stdout.count(needle), int(warns))
+                config = self.state()['config']
+                self.assertEqual((config['usage_context'], config['usage_context_source']), expected)
+                if name == 'first':
+                    self.workitem.write_text('# Work\nusage-context: changed after parking\n\nBody\n')
+                    resumed = self.run_operator_action('resume', *flags, '--max-invocations', '3')
+                    self.assertNotIn(needle, resumed.stdout)
+                    config = self.state()['config']
+                    self.assertEqual((config['usage_context'], config['usage_context_source']), expected)
+
     def test_reduced_plan_uses_the_original_context(self):
         self.scope()
         rows = [finding(f'Plan path {i} must retain its entry', file='plan.md') for i in range(3)]
@@ -215,6 +242,60 @@ class ConvergeTests(TestCase):
                     self.assertEqual([row['id'] for row in after['finding_ledger']], ['F001', 'F002'])
                     self.assertEqual(len(self.role_turns('reviewer', 'EXEC')), 2)
                 self.assertGreater(after['invocations_used'], before['invocations_used'])
+
+    def test_stale_shadow_receipt_does_not_make_the_first_processed_shadow_advisory(self):
+        self.scope()
+        loss = finding('Opening a saved item loads a different entry')
+        stale = finding('Saving an alias drops a separate entry')
+        env = self.script(shadow_EXEC=[review(stale), review(loss)])
+        co = rc.Coordinator(self.args(*OFF))
+        invoke = co.invoke
+        skipped_tree = None
+
+        def change_before_first_shadow(role, phase, *args, **kwargs):
+            nonlocal skipped_tree
+            if role == 'shadow' and skipped_tree is None:
+                skipped_tree = rc.git_snapshot(self.workspace)[0]
+                (self.workspace / 'tracked.txt').write_text('Edited before shadow dispatch\n')
+            return invoke(role, phase, *args, **kwargs)
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(co, 'invoke', side_effect=change_before_first_shadow):
+            self.assertEqual(co.drive(), 'DONE', self.state().get('hold_reason'))
+        state = self.state()
+        first, processed, *_ = self.role_turns('shadow', 'EXEC')
+        self.assertTrue(co._is_accepted_shadow_receipt(first, scoped=True))
+        parent = next(int(seq) for seq, decision in state['shadow_decisions'].items() if decision['tree'] == skipped_tree)
+        self.assertNotEqual(first['snapshot_before'], skipped_tree)
+        self.assertEqual(first['snapshot_before'], processed['snapshot_before'])
+        self.assertFalse(any(row['review_sequence'] == parent and 'shadow' in row for row in state['exec_comparisons']))
+        self.assertFalse(any(row['summary'] == stale['summary'] for row in state['finding_ledger']))
+        [row] = [row for row in state['finding_ledger'] if row['summary'] == loss['summary']]
+        self.assertTrue(rc.blocks_by_severity(row), row.get('advisory_reason'))
+        author = next(turn for turn in self.role_turns('author', 'EXEC') if turn['sequence'] > processed['sequence'])
+        self.assertIn(row['id'], self.prompt(author))
+
+    def test_resumed_first_shadow_intakes_its_blocker_once(self):
+        self.scope()
+        loss = finding('Opening a saved item loads a different entry')
+        env = self.script(shadow_EXEC=[review(loss)])
+        co = rc.Coordinator(self.args(*OFF))
+        invoke = co.invoke
+
+        def interrupt_after_receipt(role, *args, **kwargs):
+            result = invoke(role, *args, **kwargs)
+            if role == 'shadow':
+                raise RuntimeError('interrupted after shadow receipt')
+            return result
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(co, 'invoke', side_effect=interrupt_after_receipt):
+            self.assertEqual(co.drive(), 'HOLD')
+        [first] = self.role_turns('shadow', 'EXEC')
+        self.assertEqual(self.state()['exec_comparisons'], [])
+        self.assert_done(self.run_operator_action('resume', *OFF, env=env))
+        self.assertEqual(self.role_turns('shadow', 'EXEC')[0]['sequence'], first['sequence'])
+        [row] = [row for row in self.state()['finding_ledger'] if row['summary'] == loss['summary']]
+        self.assertEqual(row['origin_round'], first['sequence'])
+        self.assertTrue(rc.blocks_by_severity(row), row.get('advisory_reason'))
 
     def test_advisories_keep_labels_and_persist_in_backlog(self):
         self.scope()
@@ -415,6 +496,7 @@ class ConvergeTests(TestCase):
         self.assert_done(self.run_operator_action('resume', *OFF, env=env))
         self.assert_shadow_rounds([1, 2, 3])
         state = self.state()
+        self.assertEqual(state['exec_comparisons'][0]['shadow']['findings'], [])
         rows = {row['summary']: row for row in state['finding_ledger']}
         self.assertEqual(rows[candidate['summary']]['regressed_finding_id'], 'F001')
         self.assertTrue(rc.blocks_by_severity(rows[security['summary']]))
