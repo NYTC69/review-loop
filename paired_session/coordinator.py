@@ -11273,8 +11273,9 @@ class Coordinator:
             (reviewer_findings_advisory and self.findings_are_advisory(answer['full_review'])) or only_prior_open)
 
     def _has_earlier_exec_shadow(self, sequence: int) -> bool:
+        scoped = bool(self._usage_context())
         return any(turn.get('role') == 'shadow' and turn.get('phase') == 'EXEC' and turn['sequence'] < sequence
-                   for turn in (*self.state['turns'], *self.state.get('abandoned_turns', ())))
+                   and self._is_accepted_shadow_receipt(turn, scoped) for turn in self.state['turns'])
 
     def _shadow_decision(self, result: dict, tree: str, limit: int, advisory: bool, ruling: bool) -> str:
         decisions = self.state.setdefault('shadow_decisions', {})
@@ -11298,8 +11299,8 @@ class Coordinator:
         self.save()
         return reason
 
-    def _classify_shadow(self, findings: list[dict], sequence: int, reason: str, post_gate: bool) -> None:
-        late = self._uses_converge() and reason != 'report' and self._has_earlier_exec_shadow(sequence)
+    def _classify_shadow(self, findings: list[dict], reviewer_sequence: int, reason: str, post_gate: bool) -> None:
+        late = self._uses_converge() and reason != 'report' and self._has_earlier_exec_shadow(reviewer_sequence)
         for row in findings:
             if not blocks_by_severity(row):
                 continue
@@ -11521,7 +11522,7 @@ class Coordinator:
             shadow_raw_verdict = shadow['answer']['status']
             if converge and shadow.get('snapshot') != shadow_snapshot:
                 return self._rereview_stale_exec_approval(git_snapshot(self.workspace)[0], 'stale EXEC shadow')
-            self._classify_shadow(shadow['answer']['full_review'], shadow['sequence'], shadow_reason, post_gate)
+            self._classify_shadow(shadow['answer']['full_review'], result['sequence'], shadow_reason, post_gate)
             shadow_rows = self.record_findings('fresh-shadow', phase, shadow['sequence'],
                                                shadow['answer']['full_review'])
             for row in shadow_rows:
@@ -11885,6 +11886,14 @@ class Coordinator:
                 'sequence': receipt['sequence'], 'role': 'reviewer',
                 'open_finding_ids': receipt.get('open_finding_ids')}
 
+    @staticmethod
+    def _is_accepted_shadow_receipt(receipt: dict, scoped: bool) -> bool:
+        # A crash can leave a saved answer before invoke records its validation error.
+        answer = receipt.get('answer')
+        return (isinstance(answer, dict) and not receipt.get('error') and not receipt.get('discarded')
+                and not receipt.get('verified_claims_error') and not verified_claims_error(answer)
+                and not (scoped and review_context_error(answer)))
+
     def _recorded_shadow_result(self, phase: str, reviewer_sequence: int) -> Optional[dict]:
         scoped = bool(self._usage_context())
         tree = None
@@ -11901,11 +11910,8 @@ class Coordinator:
             if tree is not None and receipt.get('role') == 'reviewer' and receipt.get('phase') == phase:
                 candidate = None
             if (receipt.get('role') == 'shadow' and receipt.get('phase') == phase and
-                    isinstance(receipt.get('answer'), dict) and not receipt.get('error') and
-                    not receipt.get('verified_claims_error') and (tree is None or receipt.get('snapshot_before') == tree)):
-                if (verified_claims_error(receipt['answer'])
-                        or (scoped and review_context_error(receipt['answer']))):
-                    continue
+                    (tree is None or receipt.get('snapshot_before') == tree) and
+                    self._is_accepted_shadow_receipt(receipt, scoped)):
                 candidate = {'answer': self._assess_review(copy.deepcopy(receipt['answer'])),
                              'snapshot': receipt['snapshot_before'],
                              'sequence': receipt['sequence'], 'role': 'shadow',

@@ -297,6 +297,25 @@ class ConvergeTests(TestCase):
         self.assertEqual([row['reason'] for row in state['shadow_decisions'].values()],
                          ['first-round', 'middle-round', 'final-candidate'])
 
+    def test_first_shadow_retry_preserves_blocking_severity_and_reaches_author(self):
+        self.scope()
+        loss = finding('Deleting one saved entry erases the only copy of another', 'data-loss',
+                       reachability='Delete a saved entry by ID; the next entry is permanently erased.')
+        malformed = {**loss, 'reachability': ''}
+        env = self.script(shadow_EXEC=[review(malformed), review(loss)])
+        self.assert_done(self.run_coordinator(*OFF, env=env))
+
+        failed, retry, *_ = self.role_turns('shadow', 'EXEC')
+        self.assertIn('reachability must describe', failed['verified_claims_error'])
+        self.assertIn('Evidence contract retry', self.prompt(retry))
+        self.assertEqual(failed['snapshot_before'], retry['snapshot_before'])
+        [row] = self.state()['finding_ledger']
+        self.assertTrue(rc.blocks_by_severity(row), row.get('advisory_reason'))
+        self.assertEqual(row['source'], 'fresh-shadow')
+        repair = next(turn for turn in self.role_turns('author', 'EXEC') if turn['sequence'] > retry['sequence'])
+        self.assertIn(row['id'], self.prompt(repair))
+        self.assertIn(loss['summary'], self.prompt(repair))
+
     def test_first_shadow_at_a_final_candidate_uses_ordinary_severity(self):
         blocker = finding('Configured test misses saved entries', assessment=None)
         first = finding('Loading a supported alias loses an entry', assessment=None)
