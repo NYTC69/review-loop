@@ -273,8 +273,24 @@ def legacy_gate_schema(args) -> bool:
     return False
 
 
+def login_status(vendor):
+    """V319-A: `codex login status` / `claude auth status` as the real CLIs answer them; logged in unless FAKE_LOGGED_OUT
+    (a comma list such as codex,claude) names the vendor; FAKE_LOGIN_STATUS_LOG records each call's vendor and CODEX_HOME."""
+    if os.environ.get('FAKE_LOGIN_STATUS_LOG'):
+        with open(os.environ['FAKE_LOGIN_STATUS_LOG'], 'a') as log:
+            log.write(json.dumps({'vendor': vendor, 'CODEX_HOME': os.environ.get('CODEX_HOME')}) + '\n')
+    logged_out = vendor in os.environ.get('FAKE_LOGGED_OUT', '').split(',')
+    if vendor == 'codex':
+        print('Not logged in' if logged_out else 'Logged in using ChatGPT', file=sys.stderr if logged_out else sys.stdout)
+    else:
+        print(json.dumps({'loggedIn': not logged_out, 'authMethod': 'none' if logged_out else 'claude.ai'}, indent=2))
+    return 1 if logged_out else 0
+
+
 def main():
     args = sys.argv[1:]
+    if args in (['login', 'status'], ['auth', 'status']):
+        return login_status('codex' if args[0] == 'login' else 'claude')
     prompt = sys.stdin.read()
     if '--print=' in args:   # ADR-21: agy, the prompt in one stream-json user event
         prompt = gemini_prompt(prompt)

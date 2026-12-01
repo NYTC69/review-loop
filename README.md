@@ -327,6 +327,9 @@ The coordinator prints one progress line per event (the role, its verdict and th
 - to see a queued operator note's ID, recipient and creation time in either status mode;
 - to answer an EXEC reviewer's question at a ruling HOLD, queue the answer with `note --text` or
   `note --file`, then `resume` to send it to the repair author;
+- to have the author make a specific fix at any other EXEC HOLD, queue it with `note --text` (or `--file`), then
+  `resume --to-author`: the EXEC author runs first with the note in the next EXEC round, and its tree is reviewed
+  and gated as usual (at the round cap add `--add-rounds N`; at DONE use `reject`);
 - to resume after a HOLD, once you have answered or fixed what it names; at a PLAN or EXEC round-limit HOLD,
   `resume --add-rounds N` (1-10) continues the same run with N more rounds of that phase;
 - to change a role on a continuing run, pass an explicit `--author-model`, `--reviewer-model`, `--gate-model` or
@@ -339,6 +342,11 @@ The coordinator prints one progress line per event (the role, its verdict and th
   An install move can continue with identical agent and gate prompt contents and the original custom prompt path.
   See [resume settings and relocation](paired_session/README.md#changing-role-settings-or-moving-an-install).
 - to abort the run (`abort`).
+
+Before `run`, `resume` or `reject` dispatches a role, the coordinator asks the CLI of each vendor the run dispatches
+whether it is logged in (`codex login status` with the run's `CODEX_HOME`, `claude auth status` with the inherited
+environment). A logged-out answer refuses the command with exit 2 before any state change and names the home to
+log in to; a missing CLI, a timeout or any other answer is ignored, and gemini has no such check.
 
 At DONE, `accept` and plain `resume` leave a queued note undelivered. An in-scope `reject` reopens
 EXEC and delivers the queued note together with the rejection feedback to the next EXEC author.

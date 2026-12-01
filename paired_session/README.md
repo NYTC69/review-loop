@@ -304,7 +304,13 @@ a test command longer than either cannot be observed to completion.
 Write launcher logs (for example `run ... > run.log`) under
 `<repo>/.review-loop/logs/`, outside the run dir's parent. When any role is Codex, `run`, `resume` and `reject`
 refuse up front if the selected `CODEX_HOME` (default
-`~/.codex`) is not an existing directory.
+`~/.codex`) is not an existing directory. Then each vendor the run dispatches is asked whether its CLI is
+logged in, with the environment its role turns get (`codex login status` with that `CODEX_HOME`, `claude auth status`
+with the inherited environment, including `CLAUDE_CONFIG_DIR`); a logged-out answer refuses the command with exit 2
+before any state change (a new `run` creates no run directory) and names the home to log in to or to copy a current
+`auth.json` into. A missing CLI, a status command that takes over 10 s, unreadable output or an older CLI without the
+subcommand is ignored; gemini (agy) has no status command and is not checked; `status`, `note`, `accept`, `abort`
+and `--intent-only` previews dispatch no role and are not checked (V319).
 
 For operator-selected programs, role/vendor settings and test commands, copy
 `paired-session-config.example.json` to an operator-owned path outside the
@@ -881,6 +887,14 @@ When the remaining invocations cannot cover both, the HOLD reason names the `res
 Each phase that splits records one follow-up in the run backlog and the delivery report using
 `auto-split by rule`, the target and the transferred IDs. The report and the backlog entries list data loss,
 security and money findings first. Explicit acceptance carries the follow-up into the repository backlog.
+
+At an EXEC HOLD (lifecycle off, or lifecycle stage EXEC), `resume --to-author` sends the next turn to the
+EXEC author with the undelivered operator note recorded by `note --text` or `note --file`; a review or gate step the
+HOLD stopped before hands its open findings over as the delivered review. The author turn uses the next EXEC round,
+and its tree goes through the EXEC review and the gate as usual. It is refused, with the state unchanged and the
+command that fits, without a pending EXEC note, outside EXEC (`reject` at DONE), with an active, uncertain or
+quota-wait turn, and when no EXEC round is left (combine it with `--add-rounds N` at the round-limit HOLD). Every
+check of plain `resume` still applies (V319).
 
 At a current PLAN or EXEC round-limit HOLD, `resume --add-rounds N` (1-10)
 continues the same run with N more rounds of that phase. The saved cap stays;
