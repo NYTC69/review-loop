@@ -1826,6 +1826,29 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
             self.assertEqual(co.resume(), 'ACTIVE')
             drive.assert_called_once_with()
 
+    def test_run_refuses_an_ineligible_supersedes_parent_before_creating_the_child(self):
+        parent = self.root / 'superseded-run'
+        parent.mkdir()
+        state_path = parent / 'state.json'
+        plain_abort = {'version': rc.STATE_VERSION, 'status': 'ABORTED', 'hold_reason': 'aborted by operator'}
+        cases = (
+            (None, 'cannot read parent state.json'),
+            ('{', 'cannot read parent state.json'),
+            (json.dumps(dict(plain_abort, status='ACTIVE', abort_kind='scope-change')), 'was not aborted by a scope change'),
+            (json.dumps(plain_abort), 'was not aborted by a scope change'),
+            (json.dumps(dict(plain_abort, abort_kind='scope-change')), 'is missing evidence/successor-spec.json'),
+        )
+        for state, reason in cases:
+            with self.subTest(state=state):
+                if state is not None:
+                    state_path.write_text(state, encoding='utf-8')
+                result = self.run_coordinator('--supersedes', str(parent), skip_probe=False)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn(f'REFUSED: --supersedes {parent}:', result.stdout)
+                self.assertIn(reason, result.stdout)
+                self.assertIn('Start the new run without --supersedes.', result.stdout)
+                self.assertFalse(self.run_dir.exists())
+
     def test_successor_probe_binds_parent_base_task_and_single_child(self):
         use_lifecycle_on(self, self)
         old_dir = self.root / 'superseded-run'

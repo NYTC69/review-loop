@@ -1181,6 +1181,7 @@ HOLD run, or `reject --scope-change` before accepting a DONE run (also allowed
 after the rejection limit). The old run ends as `ABORTED(scope-change)` and
 prints the exact `Start:` command for one successor. Run it. The successor starts a fresh PLAN, review, and configured gate, with
 the old workspace edits still present for the PLAN author to keep or revert.
+After a plain `abort`, start a new run without `--supersedes`, which requires a scope-change parent with a successor spec.
 The old run cannot resume or be accepted; a second chained scope change is
 refused. A scope-change note requires the named existing run. Author-produced
 plan/code remains visible to reviewers, while the operator note itself is not

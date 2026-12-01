@@ -996,6 +996,23 @@ def saved_state_is_old(run_dir) -> bool:
     except (OSError, ValueError, AttributeError): return False
 
 
+def validate_supersedes_parent(parent: Path) -> None:
+    """Check parent eligibility before the CLI creates a successor run directory."""
+    try:
+        state = json.loads((parent / 'state.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        state = None
+    if not isinstance(state, dict):
+        issue = 'cannot read parent state.json'
+    elif state.get('status') != 'ABORTED' or state.get('abort_kind') != 'scope-change':
+        issue = 'parent was not aborted by a scope change'
+    elif not (parent / 'evidence/successor-spec.json').is_file():
+        issue = 'parent is missing evidence/successor-spec.json'
+    else:
+        return
+    raise ValueError(f'--supersedes {parent}: {issue}. Start the new run without --supersedes.')
+
+
 PLUGIN_UPDATE_FIELDS = ('version', 'installPath', 'gitCommitSha', 'lastUpdated')   # field21: what a normal plugin update rewrites
 
 
@@ -13888,6 +13905,8 @@ def main(argv=None) -> int:
         return 2
     try:
         state_exists = (Path(args.run_dir) / 'state.json').exists()
+        if args.supersedes and args.action in ('run', 'resume') and not state_exists:
+            validate_supersedes_parent(Path(args.supersedes))
         if args.action == 'status' or not state_exists:
             resolve_role_model_defaults(args)
         if not state_exists:
