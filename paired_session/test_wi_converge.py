@@ -483,6 +483,53 @@ class ConvergeTests(TestCase):
                 self.assertNotIn(advisory['id'], [item['id'] for item in state['gate_fail_items']])
                 self.assertIn(advisory['id'], (self.run_dir / 'backlog.md').read_text())
 
+    def test_gate_pass_records_a_theoretical_plan_criterion_as_advisory(self):
+        self.scope()
+        advisory = gate_item(
+            basis='criterion', criterion='plan.md:8 says validation precedes all filesystem changes',
+            blocking_class='', evidence='storage.py:24 creates the parent before validating the path',
+            smallest_change='Validate the path before creating its parent',
+            proof='Check that an invalid path leaves the parent absent',
+            context_reachability='theoretical',
+            reachability='Only a path through a nonexistent directory triggers this edge case.')
+        answer = {'verdict': 'PASS', 'fail_items': [], 'advisory_items': [advisory],
+                  'criteria': [{'criterion': 'Reject bool input', 'met': True, 'evidence': 'sum_ints.py:2'}],
+                  'observed_test': {'exit_code': 0, 'output': 'Ran 1 test\nOK\n'}}
+        env = self.script(gate_EXEC=[answer, answer])
+        result = self.run_coordinator(*OFF, '--gate-vendor', 'claude', env=env)
+
+        gates = self.role_turns('gate')
+        self.assertEqual([gate.get('gate_malformed') for gate in gates], [None])
+        self.assert_done(result)
+        [gate] = gates
+        self.assertEqual((gate['raw_verdict'], gate['effective_verdict']), ('PASS', 'PASS'))
+        self.assertTrue(any(row['command'] == 'python3 -m unittest' and row['exit_code'] == 0
+                            for row in gate['observed_commands']))
+        self.assertEqual(gate['snapshot_before'], gate['snapshot_after'])
+        state = self.state()
+        self.assertEqual(state['gate_fail_items'], [])
+        [recorded] = state['finding_ledger']
+        self.assertEqual(recorded['advisory_reason'], rc.THEORETICAL_ADVISORY)
+        self.assertEqual(recorded['context_reachability'], 'theoretical')
+        self.assertIn(advisory['criterion'], recorded['summary'])
+        self.assertIn(recorded['id'], (self.run_dir / 'backlog.md').read_text())
+
+    def test_scoped_gate_promotes_only_non_theoretical_fail_advisories_with_a_basis(self):
+        criterion = gate_item(basis='criterion', criterion='Reject bool input', blocking_class='')
+        for verdict, item, effective in (
+                ('PASS', criterion, 'PASS'),
+                ('FAIL', {**criterion, 'basis': ''}, 'PASS'),
+                ('FAIL', {**criterion, 'context_reachability': 'theoretical'}, 'PASS'),
+                ('FAIL', criterion, 'FAIL')):
+            with self.subTest(verdict=verdict, basis=item['basis'], reachability=item['context_reachability']):
+                criteria = [{'criterion': item['criterion'], 'met': effective == 'PASS', 'evidence': item['evidence']}]
+                answer = {'verdict': verdict, 'fail_items': [], 'advisory_items': [item], 'criteria': criteria,
+                          'verified_claims': [], 'self_run_evidence': []}
+                self.assertEqual(rc.gate_answer_error(answer, scoped=True), '')
+                self.assertEqual(rc.gate_effective_verdict(answer, scoped=True), effective)
+                [(_, reason)] = rc.gate_items(answer, scoped=True)
+                self.assertEqual(bool(reason), effective == 'PASS')
+
     def test_gate_retries_malformed_scope_and_requires_proof_for_conversion(self):
         self.scope(suffix=f'\nknown-failure: {INHERITED_ID}\n')
         bad = {'verdict': 'FAIL', 'fail_items': [gate_item(reachability='')]}
