@@ -420,8 +420,8 @@ under handsfree, and never on your own judgment:
   under handsfree. Use the operator reference for eligibility and reason rules.
 - At a round-limit HOLD, use `resume --add-rounds N` on the user's instruction; acceptance requires DONE.
 - When the user wants the author to make a specific fix at an EXEC HOLD, queue it with
-  `note --text "<what the author should do>"`, then run `resume --to-author` (with `--add-rounds N` at the round
-  cap) on the user's instruction; report a refusal verbatim, it names the command that fits.
+  `note --text "<what the author should do>"`, then run `resume --to-author` (with `--add-rounds N` at a round-limit
+  HOLD) on the user's instruction; report a refusal verbatim, it names the command that fits.
 - A `REFUSED: login pre-flight:` line from `run`, `resume` or `reject` means a dispatched vendor's CLI is logged
   out in the named home; relay it, and rerun the same command after the user logs in there.
 

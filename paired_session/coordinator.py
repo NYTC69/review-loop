@@ -4916,7 +4916,10 @@ class Coordinator:
                              'delivered. To put an operator change on record: resume with --stop-after-plan and add the note '
                              'at the EXEC HOLD, or note --scope-change (abort; the successor run carries the note)')
         lifecycle = worktree_lifecycle.is_worktree(self.state)
-        if waiting not in (('author', 'reviewer', *NOTE_LIFECYCLE_WAITS) if lifecycle else ('author', 'reviewer')):
+        turns = self.state.get('turns') or [{}]
+        gate_held = (not lifecycle and waiting == 'gate' and self.state['phase'] == 'EXEC'
+                     and turns[-1].get('role') == 'gate')   # V319: the gate's own turn held (e.g. malformed); resume --to-author needs the note
+        if waiting not in (('author', 'reviewer', *NOTE_LIFECYCLE_WAITS) if lifecycle else ('author', 'reviewer')) and not gate_held:
             raise ValueError(f'run is waiting for {waiting}; no author turn is due, so a note would not be delivered. To put '
                              'an operator change on record: note --scope-change (abort; the successor run carries the note); '
                              'resume only if the change needs no record')
@@ -4978,7 +4981,10 @@ class Coordinator:
     def _note_recipient(waiting: str, phase: str, lifecycle: bool, at_limit: bool) -> str:
         """v3.7.2: which turn a queued note reaches; the note goes to the next newly dispatched author-role turn (a recorded
         writer turn reused on resume is not dispatched again and takes no note)."""
-        if waiting in ('reviewer', 'gate'):
+        if waiting == 'gate' and not lifecycle:   # V319: only after the gate's own turn held
+            target = ('the EXEC author with resume --to-author; plain resume runs the gate again and delivers it only after a '
+                      'gate FAIL (a PASS ends the run DONE, where reject delivers it)')
+        elif waiting in ('reviewer', 'gate'):
             target = f'the next {phase} author turn (after a request for changes)' + (', or the FINISH writer if it approves'
                                                                                        if lifecycle and phase == 'EXEC' else '')
         else:
@@ -10759,7 +10765,8 @@ class Coordinator:
                     'confirming its process group has stopped)')
         if state.get('rate_limit_wait'):
             return 'a quota retry is pending; plain resume retries that turn first'
-        if state.get('pending_author_result_sequence') is not None or state.get('pending_reviewer_result_sequence') is not None:
+        if (state.get('pending_author_result_sequence') is not None or state.get('pending_reviewer_result_sequence') is not None
+                or (state['next'] == 'gate' and self._unprocessed_gate_verdict())):
             return 'a recorded role result is still pending; plain resume settles it first'
         if state['next'] not in ('author', 'reviewer', 'gate'):
             return f"the run waits for {state['next']}; plain resume delivers the queued note to its recipient"
@@ -11701,10 +11708,19 @@ class Coordinator:
                   '(a new attempt: one try and one re-dispatch), or abort')
         return None
 
+    def _last_exec_review_sequence(self) -> int:
+        return max((turn['sequence'] for turn in self.state.get('turns', []) if turn.get('role') == 'reviewer'
+                    and turn.get('phase') == 'EXEC' and not turn.get('error')), default=0)
+
+    def _unprocessed_gate_verdict(self) -> bool:
+        """V319-B: a gate verdict recorded after the last EXEC review that gate_turn has not routed yet (a stop between the
+        gate's receipt and its findings); plain resume settles it from the receipt."""
+        verdict = self._gate_verdict_turn()
+        return bool(verdict) and not self.state.get('gate_ran') and verdict['sequence'] > self._last_exec_review_sequence()
+
     def gate_turn(self) -> None:
         verdict = self._gate_verdict_turn()
-        reviewed = max((turn['sequence'] for turn in self.state.get('turns', []) if turn.get('role') == 'reviewer'
-                        and turn.get('phase') == 'EXEC' and not turn.get('error')), default=0)
+        reviewed = self._last_exec_review_sequence()
         legacy = self._legacy_verdict_turns()
         if legacy and legacy[-1]['sequence'] > reviewed:
             # R1/R2 F1: an earlier version's last verdict on the reviewed tree, not yet routed (a HOLD or a stop before
@@ -12382,7 +12398,7 @@ LOGIN_STATUS_TIMEOUT_SECONDS = 10
 def cli_login_state(vendor: str, binary, env: dict) -> str:
     """V319-A: 'logged_in', 'logged_out' or 'unknown' from the vendor's own status command, run with the role environment,
     stdin closed and a 10 s timeout. Only a positive logged-out answer counts (codex: a non-zero exit saying "Not logged
-    in"; claude: JSON "loggedIn": false); a vendor without a status command, a missing CLI, a timeout, other output or an
+    in" on a line of its own; claude: JSON "loggedIn": false); a vendor without a status command, a missing CLI, a timeout, other output or an
     older CLI without the subcommand is 'unknown', so the check never becomes a failure source of its own."""
     if vendor not in LOGIN_STATUS_ARGS or not binary:
         return 'unknown'
@@ -12392,8 +12408,8 @@ def cli_login_state(vendor: str, binary, env: dict) -> str:
                               timeout=LOGIN_STATUS_TIMEOUT_SECONDS * timeout_scale.env_factor())
         if vendor == 'codex':
             text = done.stdout + '\n' + done.stderr
-            if done.returncode != 0 and re.search(r'\bnot logged in\b', text, re.IGNORECASE):
-                return 'logged_out'
+            if done.returncode != 0 and re.search(r'^\s*not logged in\s*$', text, re.IGNORECASE | re.MULTILINE):
+                return 'logged_out'   # the status answer itself: a line that is only "Not logged in", not a diagnostic naming it
             return 'logged_in' if done.returncode == 0 and re.search(r'^\s*logged in\b', text, re.IGNORECASE | re.MULTILINE) else 'unknown'
         answer = json.loads(done.stdout)
         logged_in = answer.get('loggedIn') if isinstance(answer, dict) else None
@@ -12420,6 +12436,47 @@ def login_preflight_issue(vendors, binaries: dict, codex_home: Path) -> Optional
                 return (f'login pre-flight: the Claude CLI reports loggedIn false for the config dir {config_dir}; log in '
                         'with the same environment (claude auth login), then rerun the same command')
     return None
+
+
+def run_login_preflight(args: argparse.Namespace, programs: Optional[dict] = None) -> Optional[str]:
+    """V319-A: the login refusal for run, resume or reject, checked in main() before any run dir, state or saved config
+    change (and before --detach). A new run passes the program records it just bound; an existing run reads its saved
+    state: the saved vendors (an explicit vendor switch on resume wins, as _restore_role_policy) and the saved codex_bin /
+    claude_bin, bound as role dispatch binds them (program_snapshot: a relative path resolves against the run's workspace,
+    a Windows npm shim to its Node launch vector). A binding issue skips the check: the run reports the binding itself
+    before any role turn. A resume of a finished run dispatches nothing and is not checked. The records hold only the
+    programs the run binds (a vendor the run never dispatches has none); any unexpected error is an unknown answer."""
+    try:
+        return _run_login_preflight(args, programs)
+    except Exception:   # the pre-flight never becomes a failure source of its own
+        return None
+
+
+def _run_login_preflight(args: argparse.Namespace, programs: Optional[dict]) -> Optional[str]:
+    if programs is None:
+        run_dir = Path(args.run_dir).expanduser().resolve()
+        try:
+            state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8'))
+            config = state['config']
+            if args.action == 'resume' and state.get('status') in ('DONE', 'ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED'):
+                return None
+            switched = set(getattr(args, 'explicit_role_flags', ())) if args.action == 'resume' and not args.polish else set()
+            roles = ('reviewer', 'gate') if config.get('review_report') else ('author', 'reviewer', 'gate')
+            vendors = [getattr(args, role + '_vendor') if role + '_vendor' in switched else config[role + '_vendor'] for role in roles]
+            programs, issue = program_snapshot(Path(state['workspace']), run_dir,
+                                               Path(state.get('scratch_root', str(run_dir))) / 'author-tmp',
+                                               config['codex_bin'], config['claude_bin'], args.gate_prompt, args.config)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None   # the Coordinator reports an unreadable state itself
+        if issue:
+            return None
+    else:
+        vendors = (args.reviewer_vendor, args.gate_vendor) if args.review_report else (
+            args.author_vendor, args.reviewer_vendor, args.gate_vendor)   # as Coordinator.dispatched_vendors
+    home = Path(os.environ.get('CODEX_HOME') or str(Path.home() / '.codex')).expanduser()
+    if not home.is_absolute():
+        return None   # the Coordinator refuses a relative CODEX_HOME itself
+    return login_preflight_issue(vendors, {'codex': programs.get('codex_bin'), 'claude': programs.get('claude_bin')}, home.resolve())
 
 
 class StoreExplicit(argparse.Action):
@@ -13045,12 +13102,6 @@ def _execute_locked(args: argparse.Namespace) -> int:
             and not os.environ.get('CODEX_HOME')):   # HYGIENE-1: the 2026-10-06 P0 cause (CODEX_HOME left unset); a warning only
         print('WARNING: CODEX_HOME is unset, so Codex uses the default ~/.codex: concurrent Codex runs on the default home write '
               'trust entries that can disturb each other; use an isolated absolute CODEX_HOME per run')
-    if (args.action in ('run', 'resume', 'reject') and not args.scope_change and not getattr(args, 'login_preflight_done', False)
-            and not (args.action != 'reject' and co.state.get('status') in ('DONE', 'ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED'))
-            and (issue := login_preflight_issue(co.dispatched_vendors(), {'codex': co.args.codex_bin, 'claude': co.args.claude_bin},
-                                                co.global_codex_home))):   # V319-A: after FIELD-7, before any role turn
-        print('REFUSED: ' + issue)   # no progress event: the run dir stays as it was
-        return 2
     if args.action in ('run', 'resume') and (repo := git_work_tree_root(co.scratch_base)):   # FIELD-28, a warning only
         print(f'WARNING: the run directory {co.run_dir} is inside the git repository {repo}; tools and test suites that refuse '
               'scratch space inside a repository may fall back to /tmp, which the Codex sandbox excludes. Put the run root '
@@ -13200,6 +13251,9 @@ def main(argv=None) -> int:
     if args.to_author and (args.action != 'resume' or args.polish):
         print('REFUSED: ' + TO_AUTHOR_ACTION_REFUSAL)
         return 2
+    if args.to_author and not (Path(args.run_dir) / 'state.json').exists():   # plain resume would start a new run here
+        print('REFUSED: resume --to-author needs an existing run held at an EXEC HOLD; this run directory has no saved run')
+        return 2
     if args.scope_change and args.action not in ('note', 'reject'):
         print('REFUSED: --scope-change requires note or reject')
         return 2
@@ -13234,12 +13288,11 @@ def main(argv=None) -> int:
                                                gemini_bin=args.gemini_bin if 'gemini_bin' in required_programs(args) else None)
             if not issue:   # a binding issue keeps its own refusal; only the bound program is run, fake harness included
                 refuse_default_codex_model_on_old_cli(args, programs['codex_bin'] if winplat.IS_WINDOWS else programs['codex_bin']['path'])
-                vendors = (args.reviewer_vendor, args.gate_vendor) if args.review_report else (
-                    args.author_vendor, args.reviewer_vendor, args.gate_vendor)   # as Coordinator.dispatched_vendors
-                args.login_preflight_done = True   # V319-A: a new run is checked here, before any run dir or state exists
-                if login_issue := login_preflight_issue(vendors, {'codex': programs['codex_bin'], 'claude': programs['claude_bin']},
-                                                        Path(os.environ.get('CODEX_HOME') or str(Path.home() / '.codex')).expanduser().resolve()):
+                if login_issue := run_login_preflight(args, programs):   # V319-A: before any run dir or state exists
                     raise ValueError(login_issue)
+        elif (args.action in ('run', 'resume', 'reject') and restores_run(args) and not args.scope_change
+              and not args.intent_only and (login_issue := run_login_preflight(args))):   # V319-A: before the Coordinator loads (and may save) the run
+            raise ValueError(login_issue)
     except ValueError as exc:
         print('REFUSED: ' + str(exc))
         return 2

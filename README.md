@@ -329,7 +329,7 @@ The coordinator prints one progress line per event (the role, its verdict and th
   `note --file`, then `resume` to send it to the repair author;
 - to have the author make a specific fix at any other EXEC HOLD, queue it with `note --text` (or `--file`), then
   `resume --to-author`: the EXEC author runs first with the note in the next EXEC round, and its tree is reviewed
-  and gated as usual (at the round cap add `--add-rounds N`; at DONE use `reject`);
+  and gated as usual (at a round-limit HOLD add `--add-rounds N`; at DONE use `reject`);
 - to resume after a HOLD, once you have answered or fixed what it names; at a PLAN or EXEC round-limit HOLD,
   `resume --add-rounds N` (1-10) continues the same run with N more rounds of that phase;
 - to change a role on a continuing run, pass an explicit `--author-model`, `--reviewer-model`, `--gate-model` or

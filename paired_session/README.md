@@ -304,12 +304,15 @@ a test command longer than either cannot be observed to completion.
 Write launcher logs (for example `run ... > run.log`) under
 `<repo>/.review-loop/logs/`, outside the run dir's parent. When any role is Codex, `run`, `resume` and `reject`
 refuse up front if the selected `CODEX_HOME` (default
-`~/.codex`) is not an existing directory. Then each vendor the run dispatches is asked whether its CLI is
-logged in, with the environment its role turns get (`codex login status` with that `CODEX_HOME`, `claude auth status`
+`~/.codex`) is not an existing directory. Before that (before the run is loaded, any run directory or state is written
+or `--detach` starts), each vendor the run dispatches is asked whether its CLI is logged in: the program the
+role turns run (the saved `--codex-bin` / `--claude-bin` bound as dispatch binds it, a relative path against the
+workspace), with the environment its role turns get (`codex login status` with that `CODEX_HOME`, `claude auth status`
 with the inherited environment, including `CLAUDE_CONFIG_DIR`); a logged-out answer refuses the command with exit 2
 before any state change (a new `run` creates no run directory) and names the home to log in to or to copy a current
-`auth.json` into. A missing CLI, a status command that takes over 10 s, unreadable output or an older CLI without the
-subcommand is ignored; gemini (agy) has no status command and is not checked; `status`, `note`, `accept`, `abort`
+`auth.json` into. A missing CLI, a program that does not bind (the run reports that itself), a status command that takes
+over 10 s, unreadable output or an older CLI without the subcommand is ignored; codex counts as logged out only
+when a line of its output is exactly `Not logged in`; gemini (agy) has no status command and is not checked; `status`, `note`, `accept`, `abort`
 and `--intent-only` previews dispatch no role and are not checked (V319).
 
 For operator-selected programs, role/vendor settings and test commands, copy
@@ -893,8 +896,11 @@ EXEC author with the undelivered operator note recorded by `note --text` or `not
 HOLD stopped before hands its open findings over as the delivered review. The author turn uses the next EXEC round,
 and its tree goes through the EXEC review and the gate as usual. It is refused, with the state unchanged and the
 command that fits, without a pending EXEC note, outside EXEC (`reject` at DONE), with an active, uncertain or
-quota-wait turn, and when no EXEC round is left (combine it with `--add-rounds N` at the round-limit HOLD). Every
-check of plain `resume` still applies (V319).
+quota-wait turn or a saved role result or gate verdict that plain `resume` has not settled yet, on a run directory
+without a saved run, and when no EXEC round is left (combine it with `--add-rounds N` at the round-limit HOLD). Every
+check of plain `resume` still applies. With lifecycle off, a HOLD raised by the gate's own turn (a malformed
+verdict, say) also takes the note; plain `resume` there runs the gate again, and the note reaches the author only
+after a gate FAIL (after a PASS the run is DONE, where `reject` delivers it) (V319).
 
 At a current PLAN or EXEC round-limit HOLD, `resume --add-rounds N` (1-10)
 continues the same run with N more rounds of that phase. The saved cap stays;

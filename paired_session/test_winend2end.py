@@ -80,6 +80,9 @@ def windows_fake():
     """Called by the npm Python entry; no installed CLI or shell shim is run."""
     if not IS_WINDOWS:
         raise RuntimeError('the W7 provider adapter requires native Windows')
+    if sys.argv[1:] in (['login', 'status'], ['auth', 'status']):
+        # V319-A login pre-flight: a status query is no provider turn; it never takes the provider barrier.
+        return runpy.run_path(str(REPO / 'paired_session/fake_cli.py'))['main']()
     # Model the real provider's UTF-8 transport locally, without changing the coordinator environment.
     sys.stdin.reconfigure(encoding='utf-8')
     prompt = sys.stdin.read()

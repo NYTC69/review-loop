@@ -93,6 +93,56 @@ class LoginPreflightTests(unittest.TestCase):
         self.assertIn('REFUSED: login pre-flight: the Codex CLI reports "Not logged in"', rejected.stdout)
         self.assertEqual(self.state_bytes(), before)
 
+    def test_a_binding_issue_on_a_new_run_is_not_turned_into_a_login_refusal_that_writes_state(self):   # review R1 #3
+        outcomes = []
+        for name, env in (('logged-in', None), ('logged-out', {'FAKE_LOGGED_OUT': 'codex'})):
+            self.run_dir = self.root / ('binding-' + name)
+            command = self.command(); command[command.index('--claude-bin') + 1] = str(self.root / 'missing' / 'claude')
+            done = rc.subprocess.run([*command, '--skip-probe'], cwd=self.root, text=True, capture_output=True,
+                                     stdin=rc.subprocess.DEVNULL, env={**os.environ, **(env or {})})
+            self.assertNotIn('login pre-flight', done.stdout + done.stderr)
+            outcomes.append((done.returncode, done.stdout.strip().splitlines()[-1:], (self.run_dir / 'state.json').exists()))
+        self.assertEqual(outcomes[0], outcomes[1])   # the binding keeps its own outcome; the login answer changes nothing
+
+    def test_a_refused_resume_saves_no_reviewer_command_change_first(self):   # review R1 #3: lifecycle off re-freezes on load
+        flags = ('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--exercise-revisions')
+        held = self.run_coordinator(*flags)
+        self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: EXEC round limit reached', held.stdout + held.stderr)
+        self.workitem.write_text(self.workitem.read_text() + '\n```reviewer-commands\npython3 -m unittest\n```\n')
+        before, progress = self.state_bytes(), (self.run_dir / 'progress.jsonl').read_bytes()
+        refused = self.run_operator_action('resume', *flags, '--add-rounds', '1', env={'FAKE_LOGGED_OUT': 'claude'})
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn('REFUSED: login pre-flight: the Claude CLI reports loggedIn false', refused.stdout)
+        self.assertEqual((self.state_bytes(), (self.run_dir / 'progress.jsonl').read_bytes()), (before, progress))
+        resumed = self.run_operator_action('resume', *flags, '--add-rounds', '1')
+        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        self.assertEqual(json.loads(self.state_bytes())['config']['workitem_reviewer_commands'], ['python3 -m unittest'])
+
+    def test_resume_checks_the_bound_codex_program_not_a_cwd_relative_path(self):   # review R1 #2
+        flags = ('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--exercise-revisions')
+        relative = os.path.relpath(self.fake_codex_cli(), self.workspace)   # ../fake-codex, bound against the workspace
+        def command(action, *extra):
+            argv = self.command(*flags, *extra); argv[2] = action
+            argv[argv.index('--codex-bin') + 1] = relative
+            return [*argv, '--skip-probe']
+        held = rc.subprocess.run(command('run'), cwd=self.root, text=True, capture_output=True, stdin=rc.subprocess.DEVNULL)
+        self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: EXEC round limit reached', held.stdout + held.stderr)
+        elsewhere = self.root / 'elsewhere' / 'sub'
+        elsewhere.mkdir(parents=True)
+        impostor = elsewhere.parent / 'fake-codex'   # what the raw relative path names from this cwd
+        impostor.write_text('#!/bin/sh\necho "Not logged in" >&2\nexit 1\n'); impostor.chmod(0o755)
+        resumed = rc.subprocess.run(command('resume', '--add-rounds', '1'), cwd=elsewhere, text=True, capture_output=True,
+                                    stdin=rc.subprocess.DEVNULL)
+        self.assertNotIn('login pre-flight', resumed.stdout + resumed.stderr)
+        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+
+    def test_resume_to_author_on_a_missing_run_creates_nothing(self):   # review R1 #4
+        done = self.run_operator_action('resume', '--to-author')
+        self.assertEqual(done.returncode, 2, done.stdout + done.stderr)
+        self.assertEqual(done.stdout.strip().splitlines()[-1], 'REFUSED: resume --to-author needs an existing run held at an '
+                         'EXEC HOLD; this run directory has no saved run')
+        self.assertFalse((self.run_dir / 'state.json').exists())
+
     def test_resume_of_a_finished_run_is_not_checked(self):
         self.assertIn(DONE, self.run_coordinator().stdout)
         again = self.run_operator_action('resume', env={'FAKE_LOGGED_OUT': 'codex,claude'})
@@ -135,6 +185,19 @@ class LoginStateTests(unittest.TestCase):
         self.assertEqual(rc.cli_login_state('codex', str(self.root / 'missing-cli'), env), 'unknown')
         self.assertEqual(rc.cli_login_state('gemini', self.script('agy', 'sys.exit(1)'), env), 'unknown')   # no status command
 
+    def test_a_codex_diagnostic_that_only_mentions_the_phrase_is_unknown(self):   # review R1 #6
+        env = dict(os.environ)
+        cases = (
+            ('print("error: unexpected argument \'--json\'. If not logged in, run the login command", file=sys.stderr); '
+             'sys.exit(2)', 'unknown'),
+            ('print("Warning: Not logged in yet? see codex login --help"); sys.exit(1)', 'unknown'),
+            ('print("  NOT LOGGED IN  "); sys.exit(1)', 'logged_out'),
+            ('print("codex 9.9"); print("Not logged in", file=sys.stderr); sys.exit(1)', 'logged_out'),
+        )
+        for index, (body, expected) in enumerate(cases):
+            with self.subTest(body=body):
+                self.assertEqual(rc.cli_login_state('codex', self.script(f'diag{index}', body), env), expected)
+
     def test_a_status_command_past_the_timeout_is_unknown(self):
         slow = self.script('slow', 'time.sleep(30); print("Not logged in"); sys.exit(1)')
         with mock.patch.object(rc, 'LOGIN_STATUS_TIMEOUT_SECONDS', 0.5):
@@ -145,6 +208,18 @@ class LoginStateTests(unittest.TestCase):
         self.assertIsNone(rc.login_preflight_issue(('gemini',), {}, self.root))
         self.assertIsNone(rc.login_preflight_issue(('codex',), {'codex': out}, self.root / 'missing'))   # FIELD-7 names it
         self.assertIn('Codex CLI', rc.login_preflight_issue(('gemini', 'codex'), {'codex': out}, self.root))
+
+    def test_new_run_records_hold_only_the_bound_programs_and_an_unexpected_error_is_silent(self):   # CI e3075dd: KeyError 'claude_bin'
+        out = self.script('codex-out', 'print("Not logged in", file=sys.stderr); sys.exit(1)')
+        args = rc.argparse.Namespace(action='run', review_report=False, author_vendor='codex', reviewer_vendor='codex',
+                                     gate_vendor='codex')
+        with mock.patch.dict(os.environ, {'CODEX_HOME': str(self.root)}):
+            self.assertIn('Codex CLI', rc.run_login_preflight(args, {'codex_bin': out}))   # no claude_bin record
+            args.gate_vendor = 'claude'
+            self.assertIsNone(rc.run_login_preflight(rc.argparse.Namespace(**{**vars(args), 'author_vendor': 'claude',
+                                                                               'reviewer_vendor': 'claude'}), {'codex_bin': out}))
+            with mock.patch.object(rc, 'login_preflight_issue', side_effect=RuntimeError('boom')):
+                self.assertIsNone(rc.run_login_preflight(args, {'codex_bin': out}))
 
 
 class ToAuthorTests(unittest.TestCase):
@@ -192,6 +267,17 @@ class ToAuthorTests(unittest.TestCase):
         self.assertIn('reviewer', roles[1:])                                    # the new tree is reviewed ...
         self.assertIn('gate', roles[roles.index('reviewer', 1):])               # ... and then gated
         self.assertEqual(state['operator_notes'][0]['status'], 'delivered')
+        tree = None   # the author's output tree is the tree every later EXEC review and the gate see
+        for turn in after:
+            if turn['phase'] != 'EXEC':
+                break
+            if turn['role'] == 'author':
+                tree = turn['snapshot_after']
+            elif turn['role'] in ('reviewer', 'shadow', 'gate'):
+                self.assertEqual(turn['snapshot_before'], tree, turn['role'])
+                if turn['role'] == 'gate':
+                    break
+        self.assertTrue(tree)
         return state, prompt
 
     def test_to_author_sends_the_note_to_the_exec_author_first_on_both_routes(self):   # AC3
@@ -235,6 +321,7 @@ class ToAuthorTests(unittest.TestCase):
         for key, value, needles in (
                 ('uncertain_active', {'role': 'reviewer', 'phase': 'EXEC', 'pid': 99999999}, ('plain resume first', '--retry-uncertain')),
                 ('rate_limit_wait', {'retry_at': '2026-12-01T00:00:00Z'}, ('quota retry is pending',)),
+                ('pending_reviewer_result_sequence', before['sequence'], ('recorded role result is still pending', 'plain resume')),
                 ('delivery_pending', 'abc', ('auto_commit delivery is pending',)),   # plain resume's own refusal comes first
                 ('status', 'DONE', ('this run is DONE', 'reject --intent-only')),
                 ('status', 'ACCEPTED', ('this run is ACCEPTED', 'start a new run')),
@@ -269,6 +356,45 @@ class ToAuthorTests(unittest.TestCase):
         self.assert_refused(self.run_operator_action('resume', '--lifecycle-mode', 'on', '--auto-split-rounds', 'false', '--to-author'),
                             'holds in FINISH', 'plain resume delivers a queued note')
         self.assertEqual((self.run_dir / 'state.json').read_bytes(), saved)
+
+    def malformed_gate_hold(self):
+        held = self.run_coordinator('--auto-split-rounds', 'false', env={'FAKE_GATE_MALFORMED': 'evidence'})
+        self.assertIn('HOLD: malformed gate verdict', held.stdout, held.stdout + held.stderr)
+        state = self.state()
+        self.assertEqual((state['phase'], state['next'], state['turns'][-1]['role']), ('EXEC', 'gate', 'gate'))
+        return state
+
+    def test_to_author_from_a_lifecycle_off_gate_hold(self):   # review R1 #5 and the gate-HOLD tree check
+        before = self.malformed_gate_hold()
+        noted = self.run_operator_action('note', '--auto-split-rounds', 'false', '--text', NOTE_TEXT)
+        self.assertEqual(noted.returncode, 0, noted.stdout + noted.stderr)
+        self.assertIn('resume --to-author', self.state()['operator_notes'][0]['deliver_to'])
+        done = self.run_operator_action('resume', '--auto-split-rounds', 'false', '--to-author')
+        self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
+        self.assertIn('(instead of the gate)', done.stdout)
+        state, _ = self.assert_author_first(before)
+        self.assertEqual(state['exec_rounds'], before['exec_rounds'] + 1)
+
+    def test_a_saved_gate_verdict_must_be_settled_by_plain_resume_first(self):   # review R1 #1
+        before = self.malformed_gate_hold()
+        state = self.state()   # a stop after the gate's FAIL receipt was saved and before its findings were recorded
+        gate = state['turns'][-1]
+        gate.pop('gate_malformed')
+        gate['answer']['fail_items'][0]['evidence'] = 'sum_ints.py:1 accepts bool input'
+        self.assertFalse(rc.gate_answer_error(gate['answer']))
+        (self.run_dir / 'state.json').write_text(json.dumps(state))
+        self.note('--auto-split-rounds', 'false')
+        saved = (self.run_dir / 'state.json').read_bytes()
+        self.assert_refused(self.run_operator_action('resume', '--auto-split-rounds', 'false', '--to-author'),
+                            'recorded role result is still pending', 'plain resume settles it first')
+        self.assertEqual((self.run_dir / 'state.json').read_bytes(), saved)
+        done = self.run_operator_action('resume', '--auto-split-rounds', 'false')   # settles the FAIL: the author repairs
+        self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
+        state = self.state()
+        self.assertTrue([row for row in state['finding_ledger'] if row.get('source') == 'adversarial-gate'])
+        after = [turn for turn in state['turns'] if turn['sequence'] > before['sequence']]
+        self.assertNotIn('gate', [turn['role'] for turn in after])   # the saved verdict is the gate's one run
+        self.assertEqual((after[0]['role'], after[0]['phase'], after[0].get('operator_note_id')), ('author', 'EXEC', 'N001'))
 
     def test_help_names_the_flag(self):
         text = ' '.join(rc.parser().format_help().split())
