@@ -2762,18 +2762,25 @@ def gate_answer_error(answer, scoped=False) -> str:
         if items:
             return 'PASS with fail_items'
         return ''
-    for index, item in enumerate(items):
-        basis = item.get('basis')
-        if basis == 'criterion' and not str(item.get('criterion') or '').strip():
-            return f'fail_items[{index}] (basis criterion) has no quoted criterion'
-        if basis == 'blocking-class' and item.get('blocking_class') not in GATE_BLOCKING_CLASSES:
-            return f'fail_items[{index}] (basis blocking-class) needs blocking_class ' + '|'.join(GATE_BLOCKING_CLASSES)
-        if basis not in ('criterion', 'blocking-class'):
-            return f'fail_items[{index}] needs basis criterion or blocking-class'
-        if missing := [key for key in GATE_ITEM_FIELDS if not str(item.get(key) or '').strip()]:
-            return f'fail_items[{index}] has no ' + ', '.join(missing)
     if not (classified := gate_items(answer, scoped)):
         return 'FAIL with no fail_items'
+    for index, (item, reason) in enumerate(classified):
+        advisory = index >= len(items)
+        if advisory and reason:
+            continue
+        label = f'advisory_items[{index - len(items)}]' if advisory else f'fail_items[{index}]'
+        basis = item.get('basis')
+        if basis == 'criterion' and not str(item.get('criterion') or '').strip():
+            return f'{label} (basis criterion) has no quoted criterion'
+        if basis == 'blocking-class' and item.get('blocking_class') not in GATE_BLOCKING_CLASSES:
+            return f'{label} (basis blocking-class) needs blocking_class ' + '|'.join(GATE_BLOCKING_CLASSES)
+        if basis not in ('criterion', 'blocking-class'):
+            return f'{label} needs basis criterion or blocking-class'
+        if missing := [key for key in GATE_ITEM_FIELDS if not str(item.get(key) or '').strip()]:
+            return f'{label} has no ' + ', '.join(missing)
+        if advisory and basis == 'blocking-class':
+            if error := context_reachability_error(item, require_evidence=True):
+                return f'{label}: {error}'
     claimed = {' '.join(item['criterion'].split()) for item, reason in classified
                if not reason and item['basis'] == 'criterion'}
     if orphan := [row['criterion'].strip() for row in criteria   # R1 F4: each unmet criterion is a repair obligation
@@ -2790,11 +2797,13 @@ def gate_items(answer: dict, scoped=False) -> list[tuple[dict, str]]:
         fields = ('basis', 'criterion', 'blocking_class', *GATE_ITEM_FIELDS, 'context_reachability', 'reachability')
         for item in advisories:
             if not isinstance(item, dict):
-                continue
+                if answer['verdict'] == 'PASS':
+                    continue
+                item = {}
             item = {key: item[key] if isinstance(item.get(key), str) else '' for key in fields}
             if item['context_reachability'] == 'theoretical':
                 reason = THEORETICAL_ADVISORY
-            elif answer['verdict'] == 'FAIL' and item['basis'] in ('criterion', 'blocking-class'):
+            elif answer['verdict'] == 'FAIL':
                 reason = ''
             else:
                 reason = 'gate-advisory'
@@ -2803,8 +2812,10 @@ def gate_items(answer: dict, scoped=False) -> list[tuple[dict, str]]:
 
 
 def gate_effective_verdict(answer: dict, scoped=False) -> str:
-    if scoped and answer['verdict'] == 'FAIL' and all(reason for _, reason in gate_items(answer, scoped)):
-        return 'PASS'
+    if scoped and answer['verdict'] == 'FAIL':
+        items = gate_items(answer, scoped)
+        if items and all(reason == THEORETICAL_ADVISORY for _, reason in items):
+            return 'PASS'
     return answer['verdict']
 
 

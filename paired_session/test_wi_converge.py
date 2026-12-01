@@ -514,21 +514,45 @@ class ConvergeTests(TestCase):
         self.assertIn(advisory['criterion'], recorded['summary'])
         self.assertIn(recorded['id'], (self.run_dir / 'backlog.md').read_text())
 
-    def test_scoped_gate_promotes_only_non_theoretical_fail_advisories_with_a_basis(self):
+    def test_scoped_gate_requires_repair_for_non_theoretical_fail_advisories(self):
         criterion = gate_item(basis='criterion', criterion='Reject bool input', blocking_class='')
-        for verdict, item, effective in (
-                ('PASS', criterion, 'PASS'),
-                ('FAIL', {**criterion, 'basis': ''}, 'PASS'),
-                ('FAIL', {**criterion, 'context_reachability': 'theoretical'}, 'PASS'),
-                ('FAIL', criterion, 'FAIL')):
-            with self.subTest(verdict=verdict, basis=item['basis'], reachability=item['context_reachability']):
-                criteria = [{'criterion': item['criterion'], 'met': effective == 'PASS', 'evidence': item['evidence']}]
+        no_basis = {**criterion, 'basis': ''}
+        theoretical = {**criterion, 'context_reachability': 'theoretical'}
+        for verdict, item, reason, error in (
+                ('PASS', criterion, 'gate-advisory', ''),
+                ('PASS', no_basis, 'gate-advisory', ''),
+                ('FAIL', no_basis, '', 'advisory_items[0] needs basis criterion or blocking-class'),
+                ('FAIL', {**criterion, 'evidence': ''}, '', 'advisory_items[0] has no evidence'),
+                ('FAIL', theoretical, rc.THEORETICAL_ADVISORY, ''),
+                ('FAIL', {**theoretical, 'basis': ''}, rc.THEORETICAL_ADVISORY, ''),
+                ('FAIL', criterion, '', '')):
+            with self.subTest(verdict=verdict, item=item):
+                criteria = [{'criterion': criterion['criterion'], 'met': bool(reason or error),
+                             'evidence': criterion['evidence']}]
                 answer = {'verdict': verdict, 'fail_items': [], 'advisory_items': [item], 'criteria': criteria,
                           'verified_claims': [], 'self_run_evidence': []}
-                self.assertEqual(rc.gate_answer_error(answer, scoped=True), '')
-                self.assertEqual(rc.gate_effective_verdict(answer, scoped=True), effective)
-                [(_, reason)] = rc.gate_items(answer, scoped=True)
-                self.assertEqual(bool(reason), effective == 'PASS')
+                self.assertEqual(rc.gate_answer_error(answer, scoped=True), error)
+                self.assertEqual(rc.gate_effective_verdict(answer, scoped=True), 'PASS' if reason else 'FAIL')
+                [(_, recorded_reason)] = rc.gate_items(answer, scoped=True)
+                self.assertEqual(recorded_reason, reason)
+
+    def test_gate_retries_supported_fail_advisory_with_empty_basis_then_holds(self):
+        self.scope()
+        answer = {'verdict': 'FAIL', 'fail_items': [], 'advisory_items': [gate_item(basis='')],
+                  'criteria': [{'criterion': 'Reject bool input', 'met': True, 'evidence': 'sum_ints.py:2'}],
+                  'observed_test': {'exit_code': 0, 'output': 'Ran 1 test\nOK\n'}}
+        env = self.script(gate_EXEC=[answer, answer])
+        result = self.run_coordinator(*OFF, env=env)
+
+        error = 'advisory_items[0] needs basis criterion or blocking-class'
+        self.assertIn('HOLD: malformed gate verdict: ' + error, result.stdout)
+        gates = self.role_turns('gate')
+        self.assertEqual([gate['gate_malformed'] for gate in gates], [error, error])
+        self.assertEqual([gate['answer']['verdict'] for gate in gates], ['FAIL', 'FAIL'])
+        self.assertEqual([gate.get('effective_verdict') for gate in gates], [None, None])
+        state = self.state()
+        self.assertFalse(state['gate_ran'])
+        self.assertEqual(state['finding_ledger'], [])
 
     def test_gate_retries_malformed_scope_and_requires_proof_for_conversion(self):
         self.scope(suffix=f'\nknown-failure: {INHERITED_ID}\n')
