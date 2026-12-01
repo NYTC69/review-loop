@@ -46,6 +46,11 @@ def pytest_output(*failing, passed=3, errors=()):
     return '\n'.join(lines + ['=' * 20 + f" {', '.join(parts)} in 0.12s " + '=' * 20, ''])
 
 
+def real(name: str) -> str:
+    """A captured real run (paths replaced by /work/proj, trailing blanks stripped) from testdata/known_failures."""
+    return (Path(__file__).parent / 'testdata' / 'known_failures' / (name + '.txt')).read_text()
+
+
 class ParserTests(unittest.TestCase):
     def test_declared_markers(self):   # S15
         text = ('# Item\nThe old `known-failure:` lines are mentioned inline here: known-failure: x is prose.\n'
@@ -59,9 +64,10 @@ class ParserTests(unittest.TestCase):
                          {'tests/test_x.py::test_a', 'tests/test_x.py::test_b[1-2]'})
         self.assertEqual(kf.failing_ids(pytest_output('tests/test_x.py::test_a', errors=('tests/test_x.py::test_e',))),
                          {'tests/test_x.py::test_a', 'tests/test_x.py::test_e'})
-        quiet = 'FAILED tests/test_x.py::test_a - assert 0\n1 failed, 2 passed, 1 warning in 0.05s\n'   # -q
+        section = '=' * 27 + ' short test summary info ' + '=' * 28 + '\n'   # real pytest -q prints it too (R2)
+        quiet = section + 'FAILED tests/test_x.py::test_a - assert 0\n1 failed, 2 passed, 1 warning in 0.05s\n'   # -q
         self.assertEqual(kf.failing_ids(quiet), {'tests/test_x.py::test_a'})
-        same_test = 'FAILED t.py::test_a - x\nERROR t.py::test_a - teardown\n=== 1 failed, 1 error in 1.00s ===\n'
+        same_test = section + 'FAILED t.py::test_a - x\nERROR t.py::test_a - teardown\n=== 1 failed, 1 error in 1.00s ===\n'
         self.assertEqual(kf.failing_ids(same_test), {'t.py::test_a'})
 
     def test_unknown_outputs_do_not_match(self):   # S4
@@ -82,6 +88,38 @@ class ParserTests(unittest.TestCase):
                 ('empty', '')):
             with self.subTest(label):
                 self.assertIsNone(kf.failing_ids(output))
+
+    def test_real_outputs_one_complete_invocation(self):   # R2 blockers 1-3: real pytest 8.4.2 / Python 3.9 unittest output
+        ok4 = ['test_inner.py::test_a', 'test_inner.py::test_b', 'test_par.py::test_eq[1-2]', 'test_par.py::test_list']
+        for name in ('pytest-8.4.2-inner_v', 'pytest-8.4.2-inner_40'):   # -v progress lines; a 40-column terminal
+            with self.subTest(name):
+                self.assertEqual(kf.inherited({'exit_code': 1, 'output': real(name)}, ok4)['failed'], ok4)
+                self.assertIsNone(kf.inherited({'exit_code': 1, 'output': real(name)}, ok4[:3]))
+        for name, declared in (
+                # 1: the failing id is `[basic] - premium]`; only `[basic]` (which passed) is declared
+                ('pytest-8.4.2-param_one', ['test_p1.py::test_price[basic]']),
+                ('pytest-8.4.2-param', ['test_p.py::test_price[basic]']),
+                ('pytest-8.4.2-param', ['test_p.py::test_price[basic]', 'test_p.py::test_price[basic] - premium]']),   # ambiguous
+                ('pytest-8.4.2-param_q', ['test_p.py::test_price[basic]']),
+                # 2: a declared status line in captured stdout of an outer -rN run; a second (quiet / -qq -rN) invocation
+                ('pytest-8.4.2-nested_status_rN', ['test_inner.py::test_a']),
+                ('pytest-8.4.2-nested_rN', ['test_inner.py::test_a']),
+                ('pytest-8.4.2-compound_qq_rN', ['test_inner.py::test_a']),
+                ('pytest-8.4.2-compound_quiet', ['test_inner.py::test_a']),
+                ('pytest-8.4.2-second_qq', ['test_inner.py::test_a']),
+                ('pytest-8.4.2-second_q_rN', ['test_inner.py::test_a']),
+                ('unittest-py3.9-ok-then-fail', ['ut.T.test_a']),
+                ('unittest-py3.9-two-runs', ['ut.T.test_a', 'ut2.U.test_b']),
+                # 3: collection errors: the 80- and 40-column banners, and --continue-on-collection-errors
+                ('pytest-8.4.2-coll80', ['test_bad.py']),
+                ('pytest-8.4.2-coll40', ['test_bad.py']),
+                ('pytest-8.4.2-coll_continue', ['test_good.py::test_g', 'test_bad.py'])):
+            with self.subTest(name, declared=declared):
+                self.assertIsNone(kf.inherited({'exit_code': 1, 'output': real(name)}, declared))
+                self.assertIn('could not be matched to the declared known failures', kf.undeclared_text(real(name), declared))
+        long_id = 'test_p1.py::test_price[basic] - premium]'
+        self.assertEqual(kf.inherited({'exit_code': 1, 'output': real('pytest-8.4.2-param_one')}, [long_id])['failed'], [long_id])
+        self.assertEqual(kf.failing_ids(real('unittest-py3.9-one-run'), ['ut.T.test_a']), {'ut.T.test_a'})
 
     def test_unittest_new_old_and_subtest_headers(self):   # S5
         self.assertEqual(kf.failing_ids(unittest_output(A, B)), {A, B})
@@ -211,6 +249,40 @@ class KnownFailureFlow(unittest.TestCase):
         self.attach(plain, unittest_output(A))
         self.assertIsNone(plain._operator_test_record(rc.git_snapshot(self.workspace)[0]))
 
+    def test_attached_timeout_record_refused(self):   # R2 blocker 6: the role classifier's guards apply to a record too
+        co = self.coordinator(declare=(A,))
+        tree = rc.git_snapshot(self.workspace)[0]
+        timed_out = 'Command timed out after 10m 0s\n' + unittest_output(A)
+        self.assertIsNone(rc.inherited_test_run({'command': co.args.test_command, 'exit_code': 1, 'output': timed_out},
+                                                co.args.test_command, (A,)))   # rejected as role evidence ...
+        self.attach(co, timed_out)
+        self.assertIsNone(co._operator_test_record(tree))   # ... and as an attached record
+        self.attach(co, unittest_output(A))
+        self.assertEqual(co._operator_test_record(tree)['id'], 'V002')
+
+    def report_review(self, co, runs):
+        co.state['config']['review_report'] = True
+        co.state['report_budget'] = 50   # frozen as at a report run's first turn (this toy run is not a review-only clone)
+        with patch.dict(os.environ, {'FAKE_REVIEW_TEST_FAILURE': '1', 'FAKE_REVIEW_TEST_RUNS': json.dumps(runs)}):
+            co.reviewer_turn()
+        return self.receipt(co, 'reviewer')
+
+    def test_report_approval_uses_the_latest_run(self):   # R2 blocker 4
+        co = self.coordinator(declare=(A,))
+        with self.assertRaisesRegex(RuntimeError, 'reviewer EXEC approval lacks an observed successful configured test'):
+            self.report_review(co, [[1, unittest_output(A)], [1, unittest_output(A, B)]])   # an undeclared failure last
+        receipt = self.receipt(co, 'reviewer')
+        self.assertIn('lacks an observed successful configured test command', receipt['error'])
+        self.assertNotIn('inherited_failures', receipt)
+        co = self.coordinator(declare=(A,))
+        receipt = self.report_review(co, [[1, unittest_output(A, B)], [1, unittest_output(A)]])   # the latest run decides
+        self.assertNotIn('error', receipt, receipt)
+        self.assertEqual(receipt['inherited_failures']['failed'], [A])
+        co = self.coordinator()   # no declaration: any successful observed run approves, as in v3.20
+        receipt = self.report_review(co, [[0, 'OK'], [1, unittest_output(A)]])
+        self.assertNotIn('error', receipt, receipt)
+        self.assertNotIn('inherited_failures', receipt)
+
     def test_gate_recheck_inherited(self):   # S8, AC4
         co = self.coordinator('--adversarial-gate', 'on', declare=(A,))
         self.review(co, unittest_output(A))
@@ -317,6 +389,30 @@ class KnownFailureResumeTests(unittest.TestCase):   # S11, S13, S14 through the 
                 self.assertEqual(record['declared'], [A, B])
                 self.assertIn({'failed': [A, B], 'not_failing': []},
                               [{key: row[key] for key in ('failed', 'not_failing')} for row in record['receipts']])
+
+    def test_refreeze_never_reseals_an_invalid_manifest(self):   # R2 blocker 5
+        env = {'FAKE_REVIEW_TEST_FAILURE': '1', 'FAKE_REVIEW_TEST_OUTPUT': unittest_output(A, B)}
+        for mode in (('--lifecycle-mode', 'on', '--max-invocations', '80'), ('--lifecycle-mode', 'off', '--shadow', 'off')):
+            with self.subTest(mode=mode[1]), patch.dict(os.environ, env):
+                self.run_dir = self.root / ('broken-' + mode[1])
+                self.workitem.write_text(f'# Toy\nCreate sum_ints; reject booleans.\nknown-failure: {A}\n')
+                held = self.run_coordinator(*mode)
+                self.assertIn('HOLD', held.stdout, held.stdout + held.stderr)
+                state = self.state()
+                state['role_dispatch_manifest_sha256'] = '0' * 64   # the saved seal no longer verifies
+                (self.run_dir / 'state.json').write_text(json.dumps(state))
+                self.workitem.write_text(self.workitem.read_text() + f'known-failure: {B}\n')
+                resumed = self.run_operator_action('resume', *mode)
+                after = self.state()
+                self.assertEqual(after['role_dispatch_manifest_sha256'], '0' * 64)   # never re-sealed
+                if mode[1] == 'on':   # refused as an ordinary resume refuses it, before anything is saved
+                    self.assertIn('frozen role dispatch changed; abort or start a new run', resumed.stdout + resumed.stderr)
+                    self.assertNotIn('known-failure lines changed', resumed.stdout)
+                    self.assertEqual(after['config'], state['config'])
+                    self.assertNotIn('known_failure_refreezes', after)
+                else:   # lifecycle off never verifies the manifest: the change is recorded, the manifest stays as saved
+                    self.assertEqual(after['config']['known_failures'], [A, B])
+                    self.assertEqual(after['role_dispatch_manifest'], state['role_dispatch_manifest'])
 
     def test_refused_to_author_saves_nothing(self):   # AC6
         self.workitem.write_text(f'# Toy\nknown-failure: {A}\n')

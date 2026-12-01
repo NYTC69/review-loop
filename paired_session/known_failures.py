@@ -6,8 +6,10 @@ ids into `config['known_failures']` at run start (only when there are any); the 
 `resume`, which records the change in `state['known_failure_refreezes']`.
 
 A completed configured-test run whose only failing tests are declared counts as passing evidence. The failing ids are
-read conservatively from one pytest or one unittest summary; any other output (another framework, a truncated log, two
-summaries, a pytest stop banner, unexpected successes) is unknown and never matches, so it blocks as before.
+read conservatively from one complete pytest or unittest invocation; any other output (another framework, a truncated
+log, a second invocation in any form, a status line outside the short test summary section, a stop banner, a collection
+error, unexpected successes, a line that matches a declared id only ambiguously) is unknown and never matches, so it
+blocks as before.
 """
 import re
 from typing import Optional
@@ -16,9 +18,17 @@ DECLARE_RE = re.compile(r'(?m)^[ \t>*-]*known-failure:[ \t]*(\S.*?)[ \t]*$')
 
 _PYTEST_PART = r'\d+ (?:failed|passed|skipped|deselected|xfailed|xpassed|errors?|warnings?)'
 PYTEST_SUMMARY_RE = re.compile(rf'^=*\s*({_PYTEST_PART}(?:, {_PYTEST_PART})*) in [\d.]+s.*?=*$')
-PYTEST_ID_RE = re.compile(r'^(FAILED|ERROR) (.+?)(?: - .*)?$')
-PYTEST_STOP_RE = re.compile(r'^!{3,} .* !{3,}$')
+# R2: any pytest final line, strict or not ('no tests ran', '1 failed, 1 rerun', quiet or banner form): exactly one is allowed
+PYTEST_ANY_SUMMARY_RE = re.compile(r'^=*\s*(?:\d+ [a-z]+(?:, \d+ [a-z ]+?)*|no tests ran) in [\d.]+s\b')
+PYTEST_SECTION_RE = re.compile(r'^=+ short test summary info =+$')
+PYTEST_STATUS_RE = re.compile(r'^(FAILED|ERROR) (.+)$')
+PYTEST_ONCE_RE = re.compile(r'^=+ (?:test session starts|FAILURES|ERRORS|warnings summary) =+$')
+PYTEST_PROGRESS_RE = re.compile(r'\[\s*(\d+)%\]$')
+# R2: collection errors (pytest stops, or with --continue-on-collection-errors never ran the module) and stop banners in any width
+PYTEST_ABORT_RE = re.compile(r'(?:ERROR collecting |errors? during collection|Interrupted: |^!+ .* !+$|^collected .* / \d+ errors?$)')
+UNITTEST_RAN_RE = re.compile(r'^Ran \d+ tests? in ')
 UNITTEST_SUMMARY_RE = re.compile(r'^FAILED \((.*)\)$')
+UNITTEST_OK_RE = re.compile(r'^OK(?: \(.*\))?$')
 UNITTEST_HEADER_RE = re.compile(r'^(FAIL|ERROR): (\S+) \((\S+)\)(?:\s.*)?$')
 UNITTEST_PART_RE = re.compile(r'^(failures|errors|skipped|expected failures)=(\d+)$')
 REPORT_RECEIPTS = 10
@@ -29,25 +39,74 @@ def declared(text: str) -> list[str]:
     return sorted({value for match in DECLARE_RE.finditer(text) if (value := match.group(1).strip('`"\'').strip())})
 
 
-def _pytest(lines: list[str]) -> Optional[frozenset]:
-    summaries = [match for line in lines if (match := PYTEST_SUMMARY_RE.match(line.strip()))]
-    if len(summaries) != 1 or any(PYTEST_STOP_RE.match(line.strip()) for line in lines):
+def _status_id(rest: str, declared) -> Optional[str]:
+    """The test id of a pytest `FAILED|ERROR <node id>[ - <message>]` line (R2). A node id may itself contain ' - ' (a
+    parameter id), so the line is matched against the declared ids exactly: `<declared>` alone or followed by ' - '. One
+    match is that id unless the message could continue a longer parameterized id (it has a ']' at its end or before
+    ' - '); more than one match, or such a message, is ambiguous (None). A line that matches no declared id is undeclared
+    whatever its exact id; the text before the first ' - ' names it."""
+    matches = [test for test in declared if rest == test or rest.startswith(test + ' - ')]
+    if len(matches) > 1:
+        return None
+    if not matches:
+        return rest.split(' - ', 1)[0].strip()
+    test = matches[0]
+    message = rest[len(test) + 3:]
+    if rest != test and (('[' in test and re.search(r'\](?: - |\s*$)', message))
+                         or ('::' not in test and '::' in message)):
+        return None
+    return test
+
+
+def _pytest(lines: list[str], declared) -> Optional[frozenset]:
+    """R2: the ids and counts come from one complete invocation: one short test summary section followed by its single
+    final summary line, every FAILED/ERROR status line inside that section, nothing but blank lines after it, no second
+    session, FAILURES/ERRORS section or 100% progress mark, no unittest run, no collection error and no stop banner."""
+    stripped = [line.strip() for line in lines]
+    finals = [index for index, line in enumerate(stripped) if PYTEST_ANY_SUMMARY_RE.match(line)]
+    sections = [index for index, line in enumerate(stripped) if PYTEST_SECTION_RE.match(line)]
+    if len(finals) != 1 or len(sections) != 1 or not sections[0] < finals[0]:
+        return None
+    start, end = sections[0], finals[0]
+    summary = PYTEST_SUMMARY_RE.match(stripped[end])
+    progress = [int(match.group(1)) for line in stripped if (match := PYTEST_PROGRESS_RE.search(line))]
+    once = [line for line in stripped if PYTEST_ONCE_RE.match(line)]
+    if (summary is None or any(stripped[end + 1:]) or len(once) != len(set(once))
+            or progress != sorted(progress) or progress.count(100) > 1
+            or any(PYTEST_ABORT_RE.search(line) or UNITTEST_RAN_RE.match(line) for line in stripped)
+            or any(PYTEST_STATUS_RE.match(line.rstrip()) for index, line in enumerate(lines) if not start < index < end)):
         return None
     counts = {}
-    for part in summaries[0].group(1).split(', '):
+    for part in summary.group(1).split(', '):
         number, word = part.split(' ', 1)
         word = 'error' if word.startswith('error') else word
         counts[word] = counts.get(word, 0) + int(number)
     expected = counts.get('failed', 0) + counts.get('error', 0)
-    pairs = {(match.group(1), match.group(2).strip()) for line in lines if (match := PYTEST_ID_RE.match(line.rstrip()))}
+    pairs = set()
+    for line in lines[start + 1:end]:
+        if not (match := PYTEST_STATUS_RE.match(line.rstrip())):
+            continue
+        test = _status_id(match.group(2).strip(), declared)
+        if test is None or (match.group(1) == 'ERROR' and '::' not in test):   # ambiguous, or a module-level error
+            return None
+        pairs.add((match.group(1), test))
     if expected == 0 or len(pairs) != expected:
         return None
     return frozenset(test for _, test in pairs)
 
 
 def _unittest(lines: list[str]) -> Optional[frozenset]:
-    summaries = [match for line in lines if (match := UNITTEST_SUMMARY_RE.match(line.strip()))]
-    if len(summaries) != 1:
+    """R2: one invocation: one `Ran N tests` line followed by one FAILED (...) line and then only blank lines, no OK
+    line, every FAIL/ERROR header before `Ran`. (`--failfast` cannot be detected and must not be combined with a declaration.)"""
+    stripped = [line.strip() for line in lines]
+    summaries = [match for line in stripped if (match := UNITTEST_SUMMARY_RE.match(line))]
+    ran = [index for index, line in enumerate(stripped) if UNITTEST_RAN_RE.match(line)]
+    if len(summaries) != 1 or len(ran) != 1 or any(UNITTEST_OK_RE.match(line) for line in stripped):
+        return None
+    final = next(index for index, line in enumerate(stripped) if UNITTEST_SUMMARY_RE.match(line))
+    if not ran[0] < final or any(stripped[final + 1:]):
+        return None
+    if any(UNITTEST_HEADER_RE.match(line.rstrip()) for line in lines[ran[0]:]):
         return None
     expected = 0
     for part in summaries[0].group(1).split(', '):
@@ -65,14 +124,15 @@ def _unittest(lines: list[str]) -> Optional[frozenset]:
     return frozenset(ids)
 
 
-def failing_ids(output: str) -> Optional[frozenset]:
-    """The failing test ids of one pytest or unittest run, else None (unknown: no match)."""
+def failing_ids(output: str, declared=()) -> Optional[frozenset]:
+    """The failing test ids of one pytest or unittest run, else None (unknown: no match). `declared`: the run's
+    known-failure ids, against which a pytest status line is matched exactly (R2)."""
     lines = str(output or '').splitlines()
-    pytest_seen = any(PYTEST_SUMMARY_RE.match(line.strip()) for line in lines)
-    unittest_seen = any(UNITTEST_SUMMARY_RE.match(line.strip()) for line in lines)
+    pytest_seen = any(PYTEST_ANY_SUMMARY_RE.match(line.strip()) or PYTEST_SECTION_RE.match(line.strip()) for line in lines)
+    unittest_seen = any(UNITTEST_SUMMARY_RE.match(line.strip()) or UNITTEST_RAN_RE.match(line.strip()) for line in lines)
     if pytest_seen == unittest_seen:   # neither, or both formats
         return None
-    return _pytest(lines) if pytest_seen else _unittest(lines)
+    return _pytest(lines, tuple(declared or ())) if pytest_seen else _unittest(lines)
 
 
 def inherited(row: dict, declared_ids) -> Optional[dict]:
@@ -82,7 +142,7 @@ def inherited(row: dict, declared_ids) -> Optional[dict]:
     if (not known or type(row.get('exit_code')) is not int
             or str(row.get('evidence_kind') or '').startswith('started')):
         return None
-    failed = failing_ids(row.get('output'))
+    failed = failing_ids(row.get('output'), sorted(known))
     if not failed or not failed <= known:
         return None
     return {'declared': sorted(known), 'failed': sorted(failed), 'not_failing': sorted(known - failed)}
@@ -92,10 +152,10 @@ def undeclared_text(output, declared_ids) -> str:
     """The sentence a test-failure finding or HOLD appends when a declaration exists ('' without one)."""
     if not declared_ids:
         return ''
-    failed = failing_ids(output)
+    failed = failing_ids(output, sorted(set(declared_ids)))
     if failed is None:
-        return ('; the output could not be matched to the declared known failures (a single pytest or unittest summary '
-                'is needed)')
+        return ('; the output could not be matched to the declared known failures (one complete pytest or unittest run '
+                'with unambiguous test ids is needed)')
     extra = sorted(failed - set(declared_ids))
     return '; failing tests not declared as known failures: ' + ', '.join(extra) if extra else ''
 

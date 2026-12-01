@@ -1,0 +1,50 @@
+========= test session starts ==========
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0
+rootdir: /work/proj/nest
+plugins: anyio-4.12.1
+collected 6 items
+
+test_inner.py FF.                [ 50%]
+test_par.py F.F                  [100%]
+
+=============== FAILURES ===============
+________________ test_a ________________
+
+    def test_a():
+>       assert 0
+E       assert 0
+
+test_inner.py:2: AssertionError
+________________ test_b ________________
+
+    def test_b():
+>       assert 0
+E       assert 0
+
+test_inner.py:4: AssertionError
+_____________ test_eq[1-2] _____________
+
+a = 1, b = 2
+
+    @pytest.mark.parametrize('a,b', [(1, 2), (3, 3)])
+    def test_eq(a, b):
+>       assert a == b
+E       assert 1 == 2
+
+test_par.py:4: AssertionError
+______________ test_list _______________
+
+    def test_list():
+>       assert [1] == [2]
+E       assert [1] == [2]
+E
+E         At index 0 diff: 1 != 2
+E         Use -v to get more diff
+
+test_par.py:6: AssertionError
+======= short test summary info ========
+FAILED test_inner.py::test_a - assert 0
+FAILED test_inner.py::test_b - assert 0
+FAILED test_par.py::test_eq[1-2] - as...
+FAILED test_par.py::test_list - asser...
+===== 4 failed, 2 passed in 0.03s ======

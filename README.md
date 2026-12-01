@@ -584,7 +584,7 @@ Its change includes the earlier uncommitted edits, and the new PLAN author sees 
 **Known inherited failures** — When the base already fails some tests, declare each one with a `known-failure: <test id>` line in the work item (one per test).
 To find the ids, run the configured test command on the base and copy the ids from its `FAILED`/`ERROR` lines (pytest) or its `FAIL:`/`ERROR:` headers (unittest, as `module.Class.method`).
 The run freezes the lines at start; an edit takes effect at the next `resume`, which prints a NOTE and records the change.
-Only pytest and unittest output with one complete summary is matched; anything else (another framework, a truncated log, `-x` or `--failfast`) blocks as before. The delivery report lists the declared failures the run accepted.
+Only the output of one complete pytest or unittest run is matched; anything else (another framework, a second test command, a truncated log, a collection error, `-x`) blocks as before. unittest `--failfast` cannot be detected, so do not combine it with known failures. The delivery report lists the declared failures the run accepted.
 
 **Run Directory** — Each run's state, evidence, findings ledger, usage and reports live in its run
 directory under `<repo>/.review-loop/runs/<UUID>/` (gitignored); legacy `.review-loop/sessions/` files are left on disk and never read.

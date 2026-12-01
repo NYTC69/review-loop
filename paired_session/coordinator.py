@@ -4033,11 +4033,12 @@ class Coordinator:
         declared = current_config.get('known_failures', [])
         refreeze_known = (self.args.action == 'resume'   # WI-KIF: the operator changes the declaration only at resume
                           and declared != self.state['config'].get('known_failures', []))
+        reseal_known = refreeze_known and self._known_failure_refreeze_bound()   # R2: before anything is mutated or saved
         if ((refreeze_gate_prompt or refreeze_commands or refreeze_known) and getattr(self.args, 'to_author', False)
                 and (issue := self._to_author_refusal())):   # V319 R3: a refused --to-author saves no re-freeze first
             raise ValueError(issue)
         if refreeze_known:
-            self._refreeze_known_failures(declared)
+            self._refreeze_known_failures(declared, reseal=reseal_known)
         if refreeze_gate_prompt:
             self._refreeze_bundled_gate_prompt()
         if refreeze_commands and self.args.action != 'abort':
@@ -4072,7 +4073,21 @@ class Coordinator:
         self.save()
         self._operator_note("NOTE: the work item's reviewer commands changed; the run uses the new block")
 
-    def _refreeze_known_failures(self, current: list) -> None:
+    def _known_failure_refreeze_bound(self) -> bool:
+        """WI-KIF R2: whether a known-failure re-freeze may re-seal the role dispatch manifest: the saved manifest and its
+        config binding verify, as a resume role change checks them. An unverified one is never re-sealed: lifecycle on
+        refuses here, before anything is mutated or saved (its dispatch would refuse it anyway); lifecycle off, which
+        does not verify the manifest, records the change and leaves the manifest as saved."""
+        manifest = self.state.get('role_dispatch_manifest')
+        digest = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        bound = (isinstance(manifest, dict) and self.state.get('role_dispatch_manifest_version') == 1
+                 and digest(manifest) == self.state.get('role_dispatch_manifest_sha256')
+                 and digest(self.state['config']) == manifest.get('config_sha256'))
+        if not bound and self.state['config'].get('lifecycle_mode') == 'on':
+            raise RuntimeError('frozen role dispatch changed; abort or start a new run')
+        return bound
+
+    def _refreeze_known_failures(self, current: list, reseal: bool = True) -> None:
         """WI-KIF: the work item's `known-failure:` lines changed before an operator resume; the run records the change
         and uses the new declaration from this resume on (it only reclassifies test evidence, so both lifecycle modes)."""
         before = self.state['config'].get('known_failures', [])
@@ -4082,7 +4097,8 @@ class Coordinator:
             self.state['config']['known_failures'] = current
         else:
             self.state['config'].pop('known_failures', None)
-        self._refresh_resumed_config_digest()
+        if reseal:
+            self._refresh_resumed_config_digest()
         self.save()
         changes = [f'+{test}' for test in current if test not in before] + [f'-{test}' for test in before if test not in current]
         self._operator_note(f"NOTE: known-failure lines changed: {', '.join(changes)} (recorded; applies from this resume)")
@@ -4648,6 +4664,14 @@ class Coordinator:
         """WI-KIF, report mode: the latest observed run of the configured test, when it failed only on declared ids."""
         row = self._latest_test_observation(answer.get('observed_commands', [])) if self.known_failures else None
         return inherited_test_run(row, self.args.test_command, self.known_failures) if row and row['exit_code'] != 0 else None
+
+    def _report_test_passed(self, answer: dict) -> bool:
+        """Report-mode approval proof. Without a declaration any successful observed run counts (as before); with one
+        (WI-KIF R2) the latest eligible observation decides, the same row `_report_inherited` records."""
+        if not self.known_failures:
+            return self.configured_test_succeeded(answer)
+        row = self._latest_test_observation(answer.get('observed_commands', []))
+        return bool(row) and observed_test_succeeded(row, self.args.test_command, self.known_failures)
 
     def configured_test_succeeded(self, answer: dict) -> bool:
         return any(observed_test_succeeded(row, self.args.test_command, self.known_failures)
@@ -8221,7 +8245,7 @@ class Coordinator:
                 receipt['inherited_failures'] = inherited
             if approves_exec and self.args.test_command is None and report_mode:   # LG2-b2
                 receipt['static_untested_approval'] = True
-            elif approves_exec and not (self.configured_test_succeeded(answer) if report_mode else proof):
+            elif approves_exec and not (self._report_test_passed(answer) if report_mode else proof):
                 cause, unfinished = configured_test_shortfall(observed_commands, self.args.test_command)
                 failed = self._latest_completed_test_failure(observed_commands)
                 if failed is None or not (role == 'reviewer' and not fresh and not report_mode):
@@ -9219,7 +9243,8 @@ class Coordinator:
             return None
         try: text = Path(row['log_evidence']).read_text(encoding='utf-8', errors='replace')
         except OSError: return None
-        return known_failures.inherited({'exit_code': row.get('exit_code'), 'output': text}, self.known_failures)
+        return inherited_test_run({'command': row.get('command', ''), 'exit_code': row.get('exit_code'), 'output': text},
+                                  self.args.test_command, self.known_failures)   # R2: the role classifier's completion and timeout guards
 
     def _test_proof(self, tree: str, current: Optional[dict] = None, *, result: Optional[dict] = None) -> dict:
         """Passing proof for the exact tree and configured command. Only tool observations count."""
@@ -10376,8 +10401,9 @@ class Coordinator:
             reason = f'could not run: {exc}'
         changed = git_snapshot(self.workspace)[0] != before
         inherited = (self.known_failures and not reason and not changed and type(code) is int and code != 0   # WI-KIF
-                     and known_failures.inherited({'exit_code': code, 'output': log.read_text(encoding='utf-8', errors='replace')},
-                                                  self.known_failures))
+                     and inherited_test_run({'command': str(self.args.test_command), 'exit_code': code,
+                                             'output': log.read_text(encoding='utf-8', errors='replace')},
+                                            self.args.test_command, self.known_failures))
         reason = reason or ('changed the tree' if changed else '' if code == 0 or inherited else f'exit {code}')
         self.progress('quality-writer', writer=label, state='local test ' + ('passed' if not reason else 'failed'), detail=reason)
         return {'command': str(self.args.test_command), 'exit': code, 'tree_changed': changed, 'passed': not reason,

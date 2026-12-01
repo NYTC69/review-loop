@@ -1,0 +1,39 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0
+rootdir: /work/proj
+plugins: anyio-4.12.1
+collected 3 items
+
+test_p.py FF.                                                            [100%]
+
+=================================== FAILURES ===================================
+______________________________ test_price[basic] _______________________________
+
+x = 'basic'
+
+    @pytest.mark.parametrize('x', ['basic', 'basic] - premium'])
+    def test_price(x):
+>       assert x == 'zzz'
+E       AssertionError: assert 'basic' == 'zzz'
+E
+E         - zzz
+E         + basic
+
+test_p.py:4: AssertionError
+_________________________ test_price[basic] - premium] _________________________
+
+x = 'basic] - premium'
+
+    @pytest.mark.parametrize('x', ['basic', 'basic] - premium'])
+    def test_price(x):
+>       assert x == 'zzz'
+E       AssertionError: assert 'basic] - premium' == 'zzz'
+E
+E         - zzz
+E         + basic] - premium
+
+test_p.py:4: AssertionError
+=========================== short test summary info ============================
+FAILED test_p.py::test_price[basic] - AssertionError: assert 'basic' == 'zzz'
+FAILED test_p.py::test_price[basic] - premium] - AssertionError: assert 'basi...
+========================= 2 failed, 1 passed in 0.03s ==========================

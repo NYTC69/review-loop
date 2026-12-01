@@ -1,0 +1,29 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0
+rootdir: /work/proj/nest
+plugins: anyio-4.12.1
+collected 2 items
+
+test_inner.py F.                                                         [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+
+    def test_a():
+>       assert 0
+E       assert 0
+
+test_inner.py:2: AssertionError
+=========================== short test summary info ============================
+FAILED test_inner.py::test_a - assert 0
+========================= 1 failed, 1 passed in 0.02s ==========================
+F                                                                        [100%]
+=================================== FAILURES ===================================
+____________________________________ test_b ____________________________________
+
+    def test_b():
+>       assert 0
+E       assert 0
+
+test_inner.py:4: AssertionError
+1 failed in 0.02s

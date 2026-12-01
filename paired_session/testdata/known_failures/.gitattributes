@@ -1,0 +1,2 @@
+# Captured real pytest output: a 40-column run prints 7-character "=======" rules that are not conflict markers.
+*.txt -text conflict-marker-size=32

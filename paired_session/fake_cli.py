@@ -981,6 +981,9 @@ def main():
                             'output': os.environ.get('FAKE_REVIEW_TEST_OUTPUT', 'FAILED fake test')}]
                           if vendor == 'codex' and role == 'reviewer' and phase == 'EXEC'
                           and configured_test and os.environ.get('FAKE_REVIEW_TEST_FAILURE') else None)
+        if command_events and os.environ.get('FAKE_REVIEW_TEST_RUNS'):   # WI-KIF R2: several runs, [[exit_code, output], ...]
+            command_events = [{'command': configured_test, 'exit_code': code, 'output': output}
+                              for code, output in json.loads(os.environ['FAKE_REVIEW_TEST_RUNS'])]
         if (command_events is None and vendor == 'codex' and role == 'reviewer' and phase == 'EXEC' and configured_test
                 and os.environ.get('FAKE_CODEX_LONG')):   # FIELD-20: the configured test outlives the first yield
             command_events = long_command([{'command': configured_test, 'exit_code': 0, 'output': 'OK'}], configured_test)

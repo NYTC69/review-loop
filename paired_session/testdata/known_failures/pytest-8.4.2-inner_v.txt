@@ -1,0 +1,60 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.9.6, pytest-8.4.2, pluggy-1.6.0 -- /usr/bin/python3
+rootdir: /work/proj/nest
+plugins: anyio-4.12.1
+collecting ... collected 6 items
+
+test_inner.py::test_a FAILED                                             [ 16%]
+test_inner.py::test_b FAILED                                             [ 33%]
+test_inner.py::test_ok PASSED                                            [ 50%]
+test_par.py::test_eq[1-2] FAILED                                         [ 66%]
+test_par.py::test_eq[3-3] PASSED                                         [ 83%]
+test_par.py::test_list FAILED                                            [100%]
+
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+
+    def test_a():
+>       assert 0
+E       assert 0
+
+test_inner.py:2: AssertionError
+____________________________________ test_b ____________________________________
+
+    def test_b():
+>       assert 0
+E       assert 0
+
+test_inner.py:4: AssertionError
+_________________________________ test_eq[1-2] _________________________________
+
+a = 1, b = 2
+
+    @pytest.mark.parametrize('a,b', [(1, 2), (3, 3)])
+    def test_eq(a, b):
+>       assert a == b
+E       assert 1 == 2
+
+test_par.py:4: AssertionError
+__________________________________ test_list ___________________________________
+
+    def test_list():
+>       assert [1] == [2]
+E       AssertionError: assert [1] == [2]
+E
+E         At index 0 diff: 1 != 2
+E
+E         Full diff:
+E           [
+E         -     2,
+E         ?     ^...
+E
+E         ...Full output truncated (3 lines hidden), use '-vv' to show
+
+test_par.py:6: AssertionError
+=========================== short test summary info ============================
+FAILED test_inner.py::test_a - assert 0
+FAILED test_inner.py::test_b - assert 0
+FAILED test_par.py::test_eq[1-2] - assert 1 == 2
+FAILED test_par.py::test_list - AssertionError: assert [1] == [2]
+========================= 4 failed, 2 passed in 0.03s ==========================
