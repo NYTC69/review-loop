@@ -6,8 +6,7 @@
 
 ## P2 — normal
 
-- WI-E — Keep prior reviewer verdicts out of operator notes delivered to fresh roles. (added 2026-11-22)
-  - Preserve the operator’s substantive decision and ordinary tool names. Cover new and previously saved notes. Rejection routing shipped in v3.20.0.
+(none)
 
 ## P3 — nice to have / someday
 
@@ -24,8 +23,9 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~Default host acceptance for routine skill and documentation changes.~~ (closed 2026-12-02, v3.24.0)
 - ~~WI-P3-01 — Reconcile shipped fixes and close resume/header coverage gaps.~~ (closed 2026-12-02, c1fdb33)
 - ~~WI-P3-02 — Review convergence, gate evidence and stale comparison records.~~ (closed 2026-12-03, c1fdb33)
 - ~~WI-P3-03 — Post-gate recovery, audit records and backlog delivery.~~ (closed 2026-12-03, c1fdb33)
 - ~~WI-P3-04 — Operator notes, parked runs and acceptance controls.~~ (closed 2026-12-03, c1fdb33)
+- ~~WI-E — Keep prior reviewer verdicts out of operator notes delivered to fresh roles.~~ (closed 2026-12-03, e4eb4d0)
+  - Preserve the operator’s substantive decision and ordinary tool names. Cover new and previously saved notes. Rejection routing shipped in v3.20.0.
