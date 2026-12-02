@@ -179,7 +179,8 @@ legacy workflow was removed in v2.13.0.
 ## Operator commands
 
 Operator commands (`accept`, `reject`, `withdraw-findings`) follow the shared
-entry contract. Run `withdraw-findings` only on the user's explicit decision
+entry contract. At DONE, apply its default acceptance rule for routine skill and documentation
+changes and its manual sign-off exceptions. Run `withdraw-findings` only on the user's explicit decision
 naming the findings and a nonempty reason, never on the host's own judgment or
 in handsfree mode. Issue `--intent-only --finding ID --reason TEXT` first
 (repeat `--finding` for each named id), show the digest, then submit the same

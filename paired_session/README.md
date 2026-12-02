@@ -1021,7 +1021,8 @@ At a round-limit HOLD, `run` and `resume` print `NEXT: resume --add-rounds N`; a
 inspect whether `round_limit_hold.hold_reason` equals the current `hold_reason`.
 Other exits are `note --scope-change` or `abort`. Ordinary notes cannot extend a cap.
 
-A run ending in `DONE` is awaiting explicit operator acceptance. Acceptance writes the Chinese `delivery-report.md` only at ACCEPTED and
+A run ending in `DONE` awaits the `accept` command. For routine skill and documentation changes,
+the driving skill applies the [DONE and acceptance rules](../docs/protocol/paired-session-entry.md#done-and-acceptance). Acceptance writes the Chinese `delivery-report.md` only at ACCEPTED and
 prints `REPORT: <path>`. A local commit prints `COMMIT: ...; not pushed`; a
 review-only acceptance leaving changes uncommitted prints `UNCOMMITTED: ...`. Use `accept` to
 record acceptance and move it to terminal `ACCEPTED`; repeating `accept` is a

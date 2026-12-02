@@ -245,8 +245,7 @@ and refusals). code-quality-loop takes no base, so no `--base` is passed.
   the quality writers. It runs once, on its own round outside `--max-exec-rounds`, and is skipped with the reason when the
   invocation budget has no room; findings still open stay advisory.
 - Result: DONE (or HOLD) as for any review-only run; report each quality writer's outcome and the fix
-  round (state.json `lifecycle.quality_writers` and `advisory_fix`) with the stage receipts, and accept or
-  reject only on the user's explicit decision. `accept` writes the delivery report (DONE and acceptance).
+  round (state.json `lifecycle.quality_writers` and `advisory_fix`) with the stage receipts, then follow DONE and acceptance below. `accept` writes the delivery report (DONE and acceptance).
 
 ## Review-PR entry
 
@@ -407,12 +406,21 @@ option `--polish-round on|off` remains an accepted deprecated no-op (removed in 
 the stage receipts, open findings, operator verification records still valid
 for the tree, and whether the run's frozen `config.auto_commit` (the operator
 profile, the CLI or the review-only default) will make one local commit on
-acceptance with lifecycle on. Off acceptance returns the uncommitted tree; offer `accept` or `reject`, or `withdraw-findings` for eligible rows. Never accept, reject or withdraw findings
-under handsfree, and never on your own judgment:
-- Accept only after the user explicitly accepts in this conversation. Run
-  `accept --intent-only` with the user's reason as `--reason TEXT` (or no
-  `--reason` if they give none), show the digest, then run
-  `accept --expect <digest>` with the same `--reason`. Relay its `COMMIT:`
+acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
+
+- **Default for routine skill and documentation changes.** At DONE, check the actual delivery diff
+  against the approved scope. If it contains only routine skill instructions or documentation,
+  the latest EXEC reviewer verdict is APPROVE and the gate recorded PASS for every work item,
+  run `accept` without asking again. Judge the effect of the content, including commands a skill
+  instructs an agent to run. Mixed or uncertain scope, high-impact changes, and changes affecting
+  production, production database data, user assets or payments require the user's explicit decision.
+  Honor any request for manual sign-off. If acceptance would create a local commit, check that the
+  user's instructions authorize that commit. Without that authority, leave acceptance pending.
+- For other DONE changes, offer `accept` or `reject` and wait for the user's decision. Under
+  handsfree leave all DONE runs pending. Never reject or withdraw findings under handsfree.
+- For default acceptance, give the reviewer and gate verdicts as the `--reason TEXT`. For explicit
+  acceptance, use the user's reason if supplied. Run `accept --intent-only`, show the digest, then run
+  `accept --expect <digest>` with the same reason arguments. Relay its `COMMIT:`
   (the local commit, never pushed) or `UNCOMMITTED:` (the files to commit
   yourself) line verbatim, and show the delivery report named by its
   `REPORT:` line (`RUN_DIR/delivery-report.md`, written only at ACCEPTED).

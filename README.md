@@ -2,7 +2,7 @@
 
 A Claude Code and Codex plugin that drives a work item through the paired-session coordinator: an author and an
 independent reviewer plan and implement it, an adversarial gate checks the result, then finish, quality polish, docs
-and security run with lifecycle on, and nothing is delivered until you accept.
+and security run with lifecycle on, and acceptance produces a delivery report.
 
 The plugin does not create `CODEX_HOME`. For an isolated home, provision
 `<repo>/.review-loop/codex-home/<lane>/` and select it before starting the session.
@@ -215,7 +215,7 @@ through its four skills (`review-loop`, `guide`, `paired-session`, `review-pr`).
 │              pr-test-analyzer (plus the simplifier and test consolidation when the quality writers are on)
 ├── DOCS       a docs writer brings the docs in line and adds the run's entry to the docs file; a reviewer checks it
 ├── SECURITY   a secret and .gitignore scan, then a fresh security reviewer
-└── DONE       acceptance pending: you accept or reject
+└── DONE       apply the acceptance rules below
 ```
 
 In PLAN a blocking finding goes back to the author for the next plan round. From EXEC on, a blocking finding of the
@@ -308,7 +308,9 @@ A review-pr run follows EXEC review, shadow, GATE, POLISH-Q and SECURITY to REPO
 ## Ending a run
 
 A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and says why). Nothing is delivered at DONE:
-- **accept** — only on your explicit decision. The agent accepts the approved tree. Lifecycle on requires SECURITY to pass; lifecycle off stops after the gate. It shows the delivery
+- **accept** — at DONE, the agent accepts routine skill- or documentation-only changes when the EXEC reviewer approved and every gate item passed.
+  It waits for your decision for other changes, including high-impact work or anything affecting production, production database data, user assets or payments.
+  You can request manual sign-off. A local commit still needs your authorization. Lifecycle on requires SECURITY to pass; lifecycle off stops after the gate. It shows the delivery
   report it writes, `delivery-report.md` in the run directory (in Chinese: the stages, the commit, the finding counts
   by severity and final status with the ids still open, the rounds, the verdicts and the token totals). A review-only run (`/review-loop`
   on existing code, code-quality-loop) with lifecycle on makes one local commit by default when its commit checks pass (otherwise the

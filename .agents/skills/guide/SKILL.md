@@ -13,7 +13,10 @@ runs the coordinator through plan, implementation and review. With lifecycle on,
 and security follow, up to DONE. After the gate the stages report: POLISH-Q and DOCS findings never reopen EXEC (a
 review-only run keeps the POLISH-Q fix leg), and a security reviewer finding gets a narrow fix loop (author fix, delta
 review, FINISH, docs touch-up, SECURITY). With lifecycle off, it stops after the gate; acceptance returns the uncommitted tree.
-It accepts only on your explicit acceptance.
+At DONE, the agent normally accepts routine skill- or documentation-only changes after EXEC reviewer APPROVE
+and gate PASS. It waits for your decision for other changes, including high-impact work and anything affecting
+production, production database data, user assets or payments. Manual sign-off requests and commit permissions
+still apply. Handsfree leaves acceptance pending.
 A request to review existing code hands off the same way as `run --review-only`, and an existing
 plan becomes the work item (PLAN drafts and reviews it again). `entry: legacy`, asking for "the legacy
 review-loop workflow" and resuming a legacy session are refused, and a failed check before the

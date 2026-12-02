@@ -27,7 +27,7 @@ review-loop entry (resolves `entry`, runs the stage A checks)
     ├── with lifecycle on: FINISH → POLISH-Q specialists → docs → security
     │   (after the gate the stages report: POLISH-Q and DOCS findings never reopen EXEC; a security
     │    reviewer finding gets a narrow fix loop: author fix, delta review, FINISH, docs touch-up, SECURITY)
-    └── DONE (or HOLD) → you accept or reject; nothing ships without your decision
+    └── DONE (or HOLD) → at DONE the agent applies the acceptance rules below
 ```
 
 ## Commands
@@ -35,7 +35,7 @@ review-loop entry (resolves `entry`, runs the stage A checks)
 | Command | What it does |
 |---|---|
 | `/review-loop <work item>` | The default entry: fresh work → paired-session; existing code → paired-session `run --review-only`; an existing plan → paired-session with the plan as the work item (Entry below) |
-| `/review-loop:paired-session <work item> [--plan-only]` | Runs the paired-session coordinator directly: independent PLAN review, EXEC implementation and review, adversarial gate, then finish, quality polish, docs and security with lifecycle on. Lifecycle off stops after the gate; acceptance returns the uncommitted tree. It ends at DONE (or HOLD); the agent accepts or rejects a DONE run only on your explicit decision. `--plan-only` stops after the approved plan |
+| `/review-loop:paired-session <work item> [--plan-only]` | Runs the paired-session coordinator directly: independent PLAN review, EXEC implementation and review, adversarial gate, then finish, quality polish, docs and security with lifecycle on. Lifecycle off stops after the gate; acceptance returns the uncommitted tree. It ends at DONE (or HOLD); see the DONE acceptance rule below. `--plan-only` stops after the approved plan |
 | `/review-loop:review-pr [PR number\|PR URL\|ref] [aspects]` | Paired-session report mode (below) |
 | `/review-loop:code-quality-loop [max-rounds]` | A review-only paired-session run on the uncommitted change (with lifecycle on, one fix round for the non-blocking findings, quality writers on; `accept` normally commits locally unless `auto_commit: false`; lifecycle off stops after the gate and acceptance returns the uncommitted tree); `--legacy`, `--reorganize` and `entry: legacy` are refused (legacy removed in v2.13.0) |
 | `/review-loop:reorganize` | Reorganizes code file structure without changing behaviour (standalone) |
@@ -168,7 +168,7 @@ review_focus: |
   own run evidence and the current tree. See [round rules and gate repair](../../paired_session/README.md#acceptance-rejection-and-round-limits)
   and the [delivery scenario matrix](../../docs/protocol/scenario-matrix.md).
   See [the advisory rules](../../paired_session/README.md#minor-only-review-revisions) for open ledger rows.
-- **Acceptance stays yours** — a DONE run is accepted or rejected only on your explicit decision
+- **DONE acceptance** — the agent normally accepts routine skill- or documentation-only changes after EXEC reviewer APPROVE and gate PASS. It waits for your decision on other changes, for manual sign-off, or if a local commit needs authorization. High-impact changes and changes affecting production, production database data, user assets or payments need explicit acceptance.
 - **Resume settings** — on a continuing `resume`, use `--author-model`, `--reviewer-model`, `--gate-model` or the
   corresponding `--*-effort` flags. Omitted flags keep their saved values. At a HOLD, `--*-vendor` with an explicit
   `--*-model` moves a role to another provider; model policy stays fixed.
