@@ -388,7 +388,7 @@ Direct `run` and `resume` print one NOTE when the conventional operator profile
 absolute path to pass with `--config`.
 The selected JSON profile may set `"usage_context": "single-user local tool"`. An unindented
 `usage-context: single-user local tool` line in the work-item header below the title and before the
-body overrides it. Supply one nonempty line without control characters. A declaration in the opening
+body overrides it. The header parser skips blank or whitespace-only lines before the title. Supply one nonempty line without control characters. A declaration in the opening
 metadata without a `# ` title prints a NOTE and uses the selected profile's fallback, if any. The declaration and its source
 are frozen at creation and reused on resume, reviewer replacement, and reduced PLAN.
 See [resume settings and relocation](#changing-role-settings-or-moving-an-install) for the explicit overrides.
@@ -789,6 +789,8 @@ one docs review past the cap described above still runs; otherwise DOCS complete
 `budget_spent: true` and `leftover` (the open docs rows). The rollback, protected-path and git-guard HOLDs and a docs
 writer's HOLD answer stay HOLDs, and an operator code edit at a DOCS stop still goes to the EXEC reviewer.
 
+A failed DOCS writer receipt records the restored paths and the saved diff in `docs_rollback`. Quota retries run the same attribution check before the next writer. A review beyond the DOCS cap is labelled `budget_recheck`.
+
 **Owner decision.** The `decide` rows (risk-first), a spent DOCS budget with its leftover rows, and every docs touch-up no
 docs reviewer saw are listed under `## 不阻塞、需要你决定`: at DONE in `open-findings.md` (with a note: `reject --text`
 fixes them now, `accept` leaves them to the backlog) and in a DONE NOTE, after accept at the top of `delivery-report.md`,
@@ -1176,8 +1178,13 @@ resume reuses is not dispatched again and takes no note. `note` prints which tur
 refused while a turn is active or uncertain, when the invocation budget is
 exhausted, at a PLAN-reviewer wait, at a SECURITY wait, at a gate wait with lifecycle off, and at DONE
 (use `reject`). A note file must be outside the workspace and run directory.
-The note cannot authorize new scope. For a scope
-change, use `note --scope-change --text/--file` on an idle active or ordinary
+Use an ordinary note for an in-scope clarification. The coordinator warns when wording could trigger the review-history check if quoted in code. When the only remaining EXEC blocker at the limit is such wording, the author gets one correction and the reviewer checks the resulting tree. This correction consumes invocation budget and leaves the EXEC round count unchanged.
+
+For changed requirements at an idle delivery HOLD or DONE, run `note --replan --text "updated requirement"`, then `resume` with the original run directory. The prior plan, receipts and state are archived under `replans/`. A new PLAN author and reviewer run before EXEC. The item identity, elapsed deadline, invocation use and unresolved findings carry forward.
+
+When HEAD moved or the checkout contains pending changes, the new plan runs in an isolated checkout of the current HEAD. Repeat `--include-path <repository-relative-file>` on the replan command for each existing changed working file you want to bring into scope. Omit it to start from the committed tree. The gate checks current test proof and the operator checkout. Acceptance transfers the reviewed paths and preserves other files and staged entries. Changes to a delivery path in the operator checkout require reconciliation before delivery.
+
+To create a successor work item, use `note --scope-change --text/--file` on an idle active or ordinary
 HOLD run, or `reject --scope-change` before accepting a DONE run (also allowed
 after the rejection limit). The old run ends as `ABORTED(scope-change)` and
 prints the exact `Start:` command for one successor. Run it. The successor starts a fresh PLAN, review, and configured gate, with
@@ -1312,6 +1319,8 @@ before the run, leaving conflicts in the worktree; the author only edits files.
 Ordinary runs with lifecycle on or off do not refuse `MERGE_HEAD` and can accept
 the resulting tree with `--auto-commit false`; acceptance leaves the index and
 merge state for the operator to stage and complete the merge afterwards.
+At acceptance, pass `--auto-commit false` on both `--intent-only` and `--expect` to leave a committing run uncommitted. The intent binds this choice. A commit already journaled must finish its original replay.
+
 In an ordinary lifecycle-on run (lifecycle off never commits), an explicit `--auto-commit true` refuses an index that differs
 from HEAD; every auto-commit is a single-parent commit and would drop the merge
 parent, so keep auto-commit off for this route. `--review-only` refuses unmerged

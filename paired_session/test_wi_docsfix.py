@@ -8,6 +8,7 @@ import io
 import json
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from paired_session import test_worktree_lifecycle as twl
@@ -173,7 +174,7 @@ class DocsOperatorEditTests(unittest.TestCase):
         state = self.state()
         self.assertEqual(self.after(state, held['sequence']), [('reviewer', 'DOCS'), ('reviewer', 'SECURITY')])
         recheck, last = self.docs_rows(state)[-2:]
-        self.assertEqual((recheck['route'], recheck['review']['status'], recheck['review'].get('operator_recheck'),
+        self.assertEqual((recheck['route'], recheck['review']['status'], recheck['review'].get('budget_recheck'),
                           recheck['writer_skipped']), ('DOCS', 'REVISE', True, True))
         self.assertEqual((last['route'], last['budget_spent'], last['leftover']), ('SECURITY', True, [finding]))
         self.assertIn('# operator attempt', changelog.read_text())
@@ -253,7 +254,7 @@ class DocsOperatorEditTests(unittest.TestCase):
         state = self.state()
         self.assertEqual(self.docs_turns(state), [('author', 'DOCS'), ('reviewer', 'DOCS')])
         [docs] = self.docs_rows(state)
-        self.assertEqual((docs['route'], docs['review']['status'], docs['review'].get('operator_recheck'), docs.get('budget_spent')),
+        self.assertEqual((docs['route'], docs['review']['status'], docs['review'].get('budget_recheck'), docs.get('budget_spent')),
                          ('SECURITY', 'APPROVE', None, None))
 
     def test_a_revise_of_the_last_docs_review_moves_on_to_security_without_another_docs_writer(self):
@@ -302,8 +303,70 @@ class DocsOperatorEditTests(unittest.TestCase):
         self.assertEqual(self.after(state, held['sequence']), [('author', 'DOCS'), ('reviewer', 'DOCS'), ('reviewer', 'SECURITY')])
         self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
         self.assertIn('docs-rollback', self.progress_kinds())
+        failed = next(turn for turn in state['turns'] if 'docs_rollback' in turn)
+        rollback = failed['docs_rollback']
+        self.assertIn('sum_ints.py', rollback['paths'])
+        self.assertTrue(Path(rollback['diff']).is_file())
         [docs] = self.docs_rows(state)
         self.assertEqual((docs['route'], docs['docs_paths']), ('SECURITY', ['CHANGELOG.md']))
+
+    def test_discarded_writer_rollback_includes_protected_paths_and_allowlisted_links(self):
+        co = self.coordinator_for()
+        request = {'request_id': 'doc-retry'}
+        base = dict(rc.git_snapshot(self.workspace)[1])
+        protected = 'docs/protocol/note.md'
+        link = 'CHANGELOG.md'
+        (self.workspace / protected).parent.mkdir(parents=True)
+        (self.workspace / protected).write_text('writer draft')
+        (self.workspace / link).symlink_to('tracked.txt')
+        after = dict(rc.git_snapshot(self.workspace)[1])
+        turn = {'role': 'author', 'phase': 'DOCS', 'sequence': 1, 'discarded': 'answer refused'}
+        co.state['turns'] = [turn]
+        with mock.patch.object(co, '_docs_allowlist', return_value=[link, protected]), \
+                mock.patch.object(co, '_docs_turn_manifests', return_value=(base, after)), \
+                mock.patch.object(co, '_revert_paths', return_value='saved.diff') as rollback:
+            co._docs_failed_writer_rollback(request, base, 0)
+            self.assertEqual(rollback.call_args.args[0], sorted([protected, link]))
+        self.assertEqual(turn['docs_rollback']['diff'], 'saved.diff')
+
+    def test_review_past_the_docs_stage_cap_still_requires_an_invocation(self):
+        co = self.coordinator_for()
+        co.state['invocations_used'] = co.invocation_limit()
+        with mock.patch.object(co, '_worktree_run_cap', return_value=0):
+            with self.assertRaisesRegex(RuntimeError, 'invocation'):
+                co._docs_beyond_cap({'request_id': 'last-docs'}, 'new-tree')
+
+    def test_quota_retry_rolls_back_a_failed_writer_inside_the_same_invocation(self):
+        env = {**DOCS_ENV, 'FAKE_DOCS_CODE_ONCE': str(self.root / 'docs-code'),
+               'FAKE_DOCS_FAIL_ONCE': str(self.root / 'docs-quota'), 'FAKE_DOCS_ERROR': 'HTTP 429 rate limit exceeded'}
+        with mock.patch.object(rc, 'sleep_rate_limit'):
+            status, reason, out = self.drive_with_docs_cap(None, env)
+        self.assertEqual(status, 'DONE', reason + out)
+        [first, second] = self.docs_writer_turns(self.state())
+        self.assertEqual((first['error_kind'], first['docs_rollback']['paths']), ('rate_limited', ['sum_ints.py']))
+        self.assertNotIn('error', second)
+        self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
+
+    def test_a_second_failed_writer_after_a_rollback_can_be_recovered(self):
+        env, _ = self.errored_docs_writer()
+        retry = {**env, 'FAKE_DOCS_CODE_ONCE': str(self.root / 'second-code'),
+                 'FAKE_DOCS_FAIL_ONCE': str(self.root / 'second-failure')}
+        held = self.run_operator_action('resume', *ON, env=retry)
+        self.assertEqual(self.state()['status'], 'HOLD', held.stdout + held.stderr)
+        self.assert_done(self.run_operator_action('resume', *ON, env=retry))
+        rollbacks = [turn['docs_rollback'] for turn in self.docs_writer_turns(self.state()) if turn.get('docs_rollback')]
+        self.assertEqual([row['paths'] for row in rollbacks], [['sum_ints.py'], ['sum_ints.py']])
+        self.assertEqual(len({row['diff'] for row in rollbacks}), 2)
+        self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
+
+    def test_unreadable_writer_snapshot_preserves_the_edit_for_exec_review(self):
+        env, held = self.errored_docs_writer()
+        [writer] = self.docs_writer_turns(held)
+        snapshot = self.run_dir / 'evidence' / f"{writer['sequence']:03d}-docs-author.snapshot-after.json"
+        snapshot.write_text('incomplete')
+        self.assert_done(self.run_operator_action('resume', *ON, env=env))
+        self.assertEqual(self.after(self.state(), held['sequence'])[0], ('reviewer', 'EXEC'))
+        self.assertNotIn('docs-rollback', self.progress_kinds())
 
     def test_an_operator_edit_over_an_errored_docs_writer_write_is_never_reverted(self):
         env, held = self.errored_docs_writer()

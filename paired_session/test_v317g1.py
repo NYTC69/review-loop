@@ -344,8 +344,8 @@ class TextTests(unittest.TestCase):
         git('commit', '-qm', 'a submodule')
         with self.assertRaises(ValueError) as caught:
             co._commit_refusals(['tracked.txt'])
-        self.assertEqual(str(caught.exception), 'auto_commit refuses a repository with submodules; abort and commit the tree '
-                                                'yourself (auto_commit is frozen at run start)')
+        self.assertEqual(str(caught.exception), 'auto_commit refuses a repository with submodules; request a new accept '
+                                                'intent with --auto-commit false')
 
 
 if __name__ == '__main__':

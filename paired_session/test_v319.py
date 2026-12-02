@@ -466,9 +466,15 @@ class ToAuthorTests(unittest.TestCase):
     def test_a_refused_to_author_saves_no_reviewer_command_change_first(self):   # review R2 #1: lifecycle off re-freezes on load
         self.reviewer_hold()
         self.workitem.write_text(self.workitem.read_text() + '\n```reviewer-commands\npython3 -m unittest\n```\n')
-        saved = (self.run_dir / 'state.json').read_bytes()
+        state_path = self.run_dir / 'state.json'
+        progress_path = self.run_dir / 'progress.jsonl'
+        evidence_dir = self.run_dir / 'evidence'
+        saved_state, saved_progress = state_path.read_bytes(), progress_path.read_bytes()
+        saved_evidence = set(evidence_dir.iterdir())
         self.assert_refused(self.resume('--to-author'), 'needs an undelivered EXEC operator note')
-        self.assertEqual((self.run_dir / 'state.json').read_bytes(), saved)
+        self.assertEqual(state_path.read_bytes(), saved_state)
+        self.assertEqual(progress_path.read_bytes(), saved_progress)
+        self.assertEqual(set(evidence_dir.iterdir()), saved_evidence)
         done = self.resume()   # plain resume records the new block and goes on
         self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
         self.assertEqual(self.state()['config']['workitem_reviewer_commands'], ['python3 -m unittest'])

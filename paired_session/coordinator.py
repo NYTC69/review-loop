@@ -49,6 +49,7 @@ try:
     from paired_session import leak_scan
     from paired_session import sensitive_policy
     from paired_session import worktree_lifecycle
+    from paired_session import replan
     from paired_session import review_report
     from paired_session import scenario_matrix
     from paired_session import timeout_scale
@@ -68,6 +69,7 @@ except ModuleNotFoundError:
     import leak_scan
     import sensitive_policy
     import worktree_lifecycle
+    import replan
     import review_report
     import scenario_matrix
     import timeout_scale
@@ -258,7 +260,7 @@ FRESH_HISTORY_RE = re.compile(
     r'|(?:reviewer|review)\s+(?:said|requested|asked|found|approved|rejected)', re.I)
 BLOCKING_REVIEW_SEVERITIES = {'CRITICAL', 'MAJOR', 'SECURITY'}
 DECISION_NOTE = ('to fix them in this run: reject --text "<what to fix>" (EXEC reopens); to keep them for later: accept '
-                 '(they go to BACKLOG.md as P1).')   # WI-POSTGATE F
+                 '(open findings are carried at their backlog priority).')   # WI-POSTGATE F
 SECURITY_FIX_LOOPS = 2   # WI-POSTGATE E (owner Q2): automatic author fixes of SECURITY-reviewer findings per run
 SECURITY_HOLD_PATCH = 'delta-since-security-hold.patch'   # the narrow loop's fix delta, in the review context
 # WI-GATE1 S3 (owner 2026-11-19, item 5): one blocking threshold for every reviewer-type role. A row blocks only when its
@@ -357,7 +359,7 @@ STAT_FULL_PATHS = ('--stat=100000,100000', '--no-renames')   # a rename lists bo
 def pending_item_blockers(state: dict, run_dir: Path) -> list[dict]:
     """Freeze open item-wide blockers for a successor without changing legacy dispatch."""
     rows = {}
-    for source in (*state.get('item_blockers', []), *state.get('finding_ledger', [])):
+    for source in (*state.get('item_blockers', []), *state.get('replan_pending_findings', []), *state.get('finding_ledger', [])):
         if source.get('status') not in ('open', 'awaiting-revalidation') or not (source.get('severity') in BLOCKING_REVIEW_SEVERITIES or
                 source.get('source') == 'adversarial-gate' and source.get('severity') in ('CRITICAL', 'HIGH', 'MEDIUM')) \
                 or not category_blocks(source):   # WI-GATE1 S3
@@ -3153,10 +3155,27 @@ class Coordinator:
     def __init__(self, args: argparse.Namespace):
         saved = Path(args.run_dir).expanduser() / 'state.json'
         saved_state = json.loads(saved.read_text(encoding='utf-8')) if saved.exists() else None
+        if (saved.parent / 'replan-pending.json').exists():
+            raise ValueError('a replan is being activated; repeat the original note --replan')
+        if generation := (saved_state or {}).get('replan'):
+            if args.supersedes and str(Path(args.supersedes).resolve()) == generation.get('entry_supersedes'):
+                args.supersedes = None
+            if Path(args.workspace).expanduser().resolve() == Path(generation['entry_workspace']):
+                args.workspace = saved_state['workspace']
+            if Path(args.workitem).expanduser().resolve() == Path(generation['entry_workitem']):
+                args.workitem = saved_state['workitem']
         if (saved_state is not None and saved_state.get('version') != STATE_VERSION or   # V3-B6: before any key of it,
                 getattr(args, 'supersedes', None) and saved_state_is_old(Path(args.supersedes).resolve())):   # or of a parent, is read
             raise ValueError(OLD_STATE_REFUSAL)
+        if saved_state is None and args.supersedes:
+            validate_supersedes_parent(Path(args.supersedes).expanduser().resolve())
         refuse_removed_options(args)
+        self.accept_without_commit = False
+        if args.action == 'accept' and saved_state and getattr(args, 'auto_commit_explicit', False):
+            saved_commit = bool(saved_state['config'].get('auto_commit'))
+            if args.auto_commit and not saved_commit:
+                raise ValueError('accept cannot enable auto_commit on an uncommitted delivery')
+            self.accept_without_commit = saved_commit and not args.auto_commit
         if getattr(args, 'lifecycle_mode', None) is None:
             args.lifecycle_mode = saved_state['config']['lifecycle_mode'] if saved_state else (
                 'off' if os.environ.get('PAIRED_SESSION_INTERNAL_TEST_LIFECYCLE_OFF') == '1' else 'on')
@@ -4918,7 +4937,11 @@ class Coordinator:
         lines = ['# Review comparison', '']
         total = {'persistent': 0, 'shadow': 0, 'gate': 0}
         for comparison in self.state['exec_comparisons']:
-            lines += [f"## EXEC round {comparison['round']}", '',
+            sequence = comparison.get('review_sequence')
+            heading = f"## EXEC round {comparison['round']}"
+            if sequence is not None:
+                heading += f" (review turn {sequence})"
+            lines += [heading, '',
                       '| Role | Verdict | Severity | File | Summary |',
                       '|---|---|---|---|---|']
             for role in ('persistent', 'shadow', 'gate'):
@@ -5161,6 +5184,109 @@ class Coordinator:
         self._cleanup_scratch()
         return command()
 
+    def replan(self, text: str, selected: list[str]) -> str:
+        old = self.state
+        if (old.get('status') not in ('HOLD', 'DONE') or old.get('active') or old.get('uncertain_active') or old.get('rate_limit_wait')
+                or old.get('scope_change_intent') or old.get('delivery_pending')
+                or any((self.evidence / name).exists() for name in ('delivery-commit.json', 'replan-delivery.json', 'scoped-backlog.json'))
+                or self.unrestored_workspace_issue()):
+            raise ValueError('replan requires an idle HOLD or pending acceptance with no unfinished delivery or restoration')
+        if old.get('review_only') or old['config'].get('review_report'):
+            raise ValueError('a review-only run has no PLAN author; replan requires a delivery run')
+        if not text.strip() or len(text.encode()) > 16384:  # bounded operator input
+            raise ValueError('replan needs a nonempty scope note of at most 16384 bytes')
+        if '```reviewer-commands' in text or self._history_markers('scope-note', text, self._history_workitem()[1]):
+            raise ValueError('state the new requirements without reviewer commands or review history')
+        entry = old.get('replan') or {}
+        source = Path(entry.get('entry_workspace', self.workspace))
+        head = replan.git(source, 'rev-parse', '--verify', 'HEAD').decode().strip()
+        if not old.get('base_commit'):
+            raise ValueError('the parked run has no recorded Git baseline')
+        number = entry.get('number', 0) + 1
+        generation = Path(tempfile.mkdtemp(prefix=f'{number:03d}-', dir=self._replan_archive_root()))
+        prior = generation / 'prior'
+        prior.mkdir()
+        atomic_json(prior / 'state.json', old)
+        item = generation / 'workitem.md'
+        atomic_text(item, (self.context / 'workitem.md').read_text(encoding='utf-8').rstrip() + '\n\n## Updated requirements\n' + text.strip() + '\n')
+        binding = None
+        if head != old['base_commit'] or replan.changed(source, head) or selected or entry.get('scope'):
+            private = generation / 'workspace'
+            if source == private or source in private.parents:
+                private = Path(tempfile.mkdtemp(prefix='review-loop-replan-')) / 'workspace'
+            binding = replan.prepare(source, private, head, selected, git_snapshot(source)[1], generation / 'operator-baseline.json')
+        prepared = generation / 'prepared'
+        args = copy.copy(self.args)
+        args.action, args.run_dir, args.workspace, args.workitem = 'run', str(prepared), str(private if binding else source), str(item)
+        args.supersedes = None
+        if binding:
+            args.extra_writable_roots = [root for root in args.extra_writable_roots
+                                         if Path(root) != source and source not in Path(root).parents and Path(root) not in source.parents]
+            args.docs_file = str(Path(args.docs_file).relative_to(self.workspace)) if args.docs_file else ''
+            args.docs_allowlist = [str(Path(path).relative_to(self.workspace)) for path in args.docs_allowlist]
+        fresh = Coordinator(args)
+        resolved_docs = {key: fresh.state['config'][key] for key in ('docs_file', 'docs_allowlist', 'extra_writable_roots')}
+        state = fresh.state
+        state['config'] = {**copy.deepcopy(old['config']), **resolved_docs}
+        for key in ('item_uuid', 'started_at', 'invocations_used', 'wi_clock', 'rate_limit_wait_used', 'sequence',
+                    'next_finding_id', 'item_blockers_complete', 'test_command_explicit', 'gemini_bin',
+                    'role_resume_changes', 'automatic_invocation_allowances'):
+            if key in old:
+                state[key] = copy.deepcopy(old[key])
+        state['prior_counted_rejections'] = self._counted_rejections()
+        # Re-review remaining findings in their owning phase, keeping identifiers monotone across generations.
+        # Rows freshly adjudicated in this run supersede their inherited copy.
+        remaining, state['next_finding_id'] = replan.outstanding_findings(old, prior)
+        state['finding_ledger'] = [row for row in remaining if row.get('phase') == 'PLAN']
+        state['replan_pending_findings'] = [row for row in remaining if row.get('phase') != 'PLAN']
+        state['replan'] = {'number': number, 'archive': str(prior), 'scope': binding,
+                           'entry_supersedes': entry.get('entry_supersedes', old.get('supersedes')),
+                           'entry_workspace': str(source), 'entry_workitem': str(entry.get('entry_workitem', self.workitem))}
+        state['effective_task_sha256'] = hashlib.sha256(item.read_bytes()).hexdigest()
+        if life := state.get('lifecycle'):
+            life['item_uuid'] = state['item_uuid']
+            if q := old['lifecycle'].get('quality_writers'):
+                life['quality_writers'] = copy.deepcopy(q)
+            baseline = life['security_baseline']
+            if head == old['base_commit'] and not binding:
+                baseline = copy.deepcopy(old['lifecycle']['security_baseline'])
+                source_baseline = Path(baseline['path'])
+                if hashlib.sha256(source_baseline.read_bytes()).hexdigest() != baseline['sha256']:
+                    raise ValueError('parked security baseline changed')
+                shutil.copyfile(source_baseline, fresh.evidence / source_baseline.name)
+            elif binding:
+                path = fresh.evidence / 'replan-commit-baseline.json'
+                baseline['path'] = str(path)
+                proc = fresh._security_script('delivery_scope.py', 'capture', '--scope', '.', '--from-commit', head,
+                                              '--output', str(path))
+                if proc.returncode:
+                    raise ValueError('cannot bind the selected change to its new security baseline: ' + proc.stderr.strip()[-300:])
+                baseline['sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
+            baseline['path'] = str(self.evidence / Path(baseline['path']).name)
+            life['security_baseline'] = baseline
+        fresh.run_dir = self.run_dir
+        fresh.context, fresh.evidence, fresh.internal = self.context, self.evidence, self.internal
+        if fresh.scratch_root == prepared:
+            fresh.scratch_root = generation / 'scratch'
+            fresh.scratch_root.mkdir(mode=0o700)
+            fresh.author_temp_dir = fresh.scratch_root / 'author-tmp'
+        state['scratch_root'] = str(fresh.scratch_root)
+        fresh._freeze_role_dispatch()
+        atomic_json(generation / 'next-state.json', state)
+        transaction = {'generation': str(generation), 'text': text, 'paths': sorted(selected),
+                       'old': [name for name in replan.OUTPUTS if (self.run_dir / name).exists()],
+                       'new': [name for name in replan.OUTPUTS if (prepared / name).exists()]}
+        transaction['old'].extend(path.name for path in self.run_dir.glob('plan-*.md')
+                                  if path.name not in transaction['old'])
+        atomic_json(self.run_dir / 'replan-pending.json', transaction)
+        replan.activate(self.run_dir, generation, transaction['old'], transaction['new'], atomic_json)
+        return 'REPLAN: new PLAN awaiting author and independent reviewer; resume this run'
+
+    def _replan_archive_root(self) -> Path:
+        root = self.run_dir / 'replans'
+        root.mkdir(exist_ok=True)
+        return root
+
     def _write_scope_change_report(self, spec_path: Path) -> None:
         atomic_text(self.run_dir / 'scope-change-report.md', 'Superseded run; turns: ' + str(len(self.state['turns'])) +
                     '\nSuperseded acceptance: ' + self.state.get('acceptance_state', 'IN_PROGRESS') +
@@ -5222,6 +5348,9 @@ class Coordinator:
         except UnicodeDecodeError as exc: raise ValueError('note must be UTF-8') from exc
         if not raw or len(raw) > 16384 or not decoded.strip():
             raise ValueError('note must be nonempty UTF-8 and at most 16384 bytes')
+        if self._history_markers('operator-note', decoded, self._history_workitem()[1]):
+            print('NOTE: this note contains text the review-history check may flag if quoted into the change; '
+                  'describe the requested behavior directly.')
         at_limit = ((phase == 'PLAN' and self.state['plan_rounds'] >= self.plan_round_limit()) or
                     (phase == 'EXEC' and self.state['exec_rounds'] >= self.exec_round_limit()))
         deliver_to = ('the run record (the reduced PLAN review is closed)' if core_held else
@@ -5296,8 +5425,10 @@ class Coordinator:
             record['operator_verifications'] = verified
         if (declared := known_failures.summary(self.state)) is not None:   # WI-KIF
             record['known_failures'] = declared
-        self._append_repo_backlog()   # WI-GATE1 S3 (owner Q1): lifecycle off never commits: the rows stay in the working tree
+        self._append_repo_backlog(record['intent'])   # WI-GATE1 S3 (owner Q1): lifecycle off never commits: the rows stay in the working tree
         record['uncommitted'] = self._uncommitted_files()   # no commit on the lifecycle-off route
+        if scope := (self.state.get('replan') or {}).get('scope'):
+            record['delivered_paths'] = replan.deliver(scope, {}, self.evidence, git_snapshot, atomic_json)
         if backlog := self.state.get('repo_backlog'):
             record['repo_backlog'] = backlog
             print(self._repo_backlog_note(False))
@@ -5340,12 +5471,18 @@ class Coordinator:
         journal_path = self.evidence / 'delivery-commit.json'
         journal = json.loads(journal_path.read_text(encoding='utf-8')) if journal_path.exists() else None
         receipts = hashlib.sha256(json.dumps(life['receipts'], sort_keys=True).encode()).hexdigest()
+        if journal and self.accept_without_commit:
+            raise ValueError('a journaled commit delivery must finish with its original accept intent')
         if journal and self.args.expect == journal['intent']['digest'] and life.get('stage') == 'DONE' and (
                 self.state.get('status') in ('DONE', 'HOLD')) and (   # never ABORTED: a superseded run stays superseded
                 journal['intent'].get('receipts_sha256') == receipts) and not self.state.get('scope_change_intent'):
             intent = journal['intent']   # a replay of a journaled commit (HEAD may already be the commit)
-            if (git_snapshot(self.workspace)[0] != intent['tree_sha256']
-                    and not self._tree_is_intent_plus_backlog(intent, journal)):
+            digest, current = git_snapshot(self.workspace)
+            scoped_commit = bool((self.state.get('replan') or {}).get('scope') and self._head_commit() == journal['commit'])
+            expected_files = {name: value for name, value in intent['tree_snapshot'] if value != 'missing'}
+            current_files = {name: value for name, value in current if value != 'missing'}
+            if (digest != intent['tree_sha256'] and not (scoped_commit and current_files == expected_files)
+                    and not self._tree_is_intent_plus_backlog(intent, journal, normalize_missing=scoped_commit)):
                 raise ValueError('the tree changed since the journaled accept; restore it or abort')
         else:
             if self.state.get('status') != 'DONE' or life.get('stage') != 'DONE':
@@ -5357,9 +5494,10 @@ class Coordinator:
                                  'HEAD and the approved tree and resume (SECURITY runs again), or abort')
             intent = self.operator_intent('accept', None, None, self.args.expect, True)
             journal = None
-        untracked = self._git_names(['ls-files', '-z', '--others', '--exclude-standard']) if config.get('auto_commit') else []
+        commit = config.get('auto_commit') and not self.accept_without_commit
+        untracked = self._git_names(['ls-files', '-z', '--others', '--exclude-standard']) if commit else []
         try:
-            delivery = (self._worktree_commit(intent, journal) if config.get('auto_commit') else
+            delivery = (self._worktree_commit(intent, journal) if commit else
                         {'auto_commit': False, 'commit': None, 'head': life['parent'], 'external_delivery': False})
             if delivery.get('commit') and untracked:   # FIELD-25 gate MINOR: name the untracked files the commit took in
                 delivery['committed_untracked'] = [review_scope_path(name) for name in untracked]
@@ -5378,8 +5516,10 @@ class Coordinator:
         if (declared := known_failures.summary(self.state)) is not None:   # WI-KIF
             record['known_failures'] = declared
         if not delivery.get('commit'):
-            self._append_repo_backlog()   # WI-GATE1 S3: no commit: the rows stay in the working tree (listed as uncommitted)
+            self._append_repo_backlog(intent)   # WI-GATE1 S3: no commit: the rows stay in the working tree (listed as uncommitted)
             record['uncommitted'] = self._uncommitted_files()
+        if scope := (self.state.get('replan') or {}).get('scope'):
+            record['delivered_paths'] = replan.deliver(scope, delivery, self.evidence, git_snapshot, atomic_json)
         if backlog := self.state.get('repo_backlog'):
             record['repo_backlog'] = backlog
             print(self._repo_backlog_note(bool(delivery.get('commit'))))
@@ -5407,7 +5547,8 @@ class Coordinator:
 
     def _counted_rejections(self) -> int:
         """Rejections that granted a round; a note kept at the rejection limit (R2 F11) grants none."""
-        return len([row for row in self.state.get('rejections', []) if not row.get('over_limit')])
+        return self.state.get('prior_counted_rejections', 0) + sum(
+            not row.get('over_limit') for row in self.state.get('rejections', []))
 
     def _commit_refusals(self, paths: list[str]) -> None:
         """W04 parity before an auto_commit: no work staged before the run, no content-transforming attribute or
@@ -5420,11 +5561,11 @@ class Coordinator:
         if not winplat.IS_WINDOWS and self._git(['config', '--get', 'core.autocrlf'], ok=(0, 1)).strip().lower() not in ('', 'false', 'no', 'off', '0'):
             raise ValueError('auto_commit refuses core.autocrlf; unset it (or set it to false in this repository) and accept again')
         if not winplat.IS_WINDOWS and self._git(['config', '--bool', '--get', 'core.fileMode'], ok=(0, 1)).strip() == 'false':   # no reliable mode bits
-            raise ValueError('auto_commit refuses core.fileMode false; set it to true and accept again, or abort and commit the tree yourself (auto_commit is frozen at run start)')
+            raise ValueError('auto_commit refuses core.fileMode false; set it to true and accept again, or request a new accept intent with --auto-commit false')
         if any(row.startswith('160000 ') for row in self._git(['ls-files', '-s', '-z']).split('\0')):
-            raise ValueError('auto_commit refuses a repository with submodules; abort and commit the tree yourself (auto_commit is frozen at run start)')
+            raise ValueError('auto_commit refuses a repository with submodules; request a new accept intent with --auto-commit false')
         if any(row.startswith('S ') for row in self._git(['ls-files', '-t', '-z']).split('\0')):
-            raise ValueError('auto_commit refuses skip-worktree (sparse) entries; abort and commit the tree yourself, or start a new run with auto_commit false (the value is frozen at run start)')
+            raise ValueError('auto_commit refuses skip-worktree (sparse) entries; request a new accept intent with --auto-commit false')
         proc = candidate_tree.run_bounded(['git', *candidate_tree.GIT_NO_EXEC, 'check-attr', '-z', '--stdin', 'filter',
                                            'text', 'eol', 'working-tree-encoding', *(['ident', 'crlf'] if winplat.IS_WINDOWS else [])], cwd=self.workspace,
                                           input='\0'.join(paths) + '\0', stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
@@ -5568,12 +5709,27 @@ class Coordinator:
                    (Path(file).expanduser().read_text(encoding='utf-8') if file else text or self.args.reason or '')).encode()
         index = self.workspace / self._git(['rev-parse', '--git-path', 'index']).strip()
         tree_sha, tree_snapshot = git_snapshot(self.workspace)
+        replaying_backlog = False
+        scoped_backlog = self.evidence / 'scoped-backlog.json'
+        if action == 'accept' and self.state.get('replan') and scoped_backlog.exists():
+            prior = json.loads(scoped_backlog.read_text(encoding='utf-8'))
+            if (self.state.get('status') == 'DONE' and self.state.get('approved_snapshot') == prior['intent']['tree_sha256']
+                    and self._tree_is_intent_plus_backlog(prior['intent'], prior)):
+                replaying_backlog = True
+                tree_sha, tree_snapshot = prior['intent']['tree_sha256'], prior['intent']['tree_snapshot']
+        if (action == 'accept' and (scope := (self.state.get('replan') or {}).get('scope'))
+                and not (self.evidence / 'replan-delivery.json').exists()):
+            replan.check_source(scope, git_snapshot)
         data = {'action': action, 'uid': winplat.uid(), 'run_id': str(self.run_dir), 'item_uuid': self.state['item_uuid'],
                 'workspace': str(self.workspace), 'workitem': str(self.workitem), 'head': self._head_commit(),
                 'tree_sha256': tree_sha, 'workitem_sha256': hashlib.sha256(self.workitem.read_bytes()).hexdigest(),
                 'index_sha256': hashlib.sha256(index.read_bytes()).hexdigest(),
                 'state_sha256': hashlib.sha256(json.dumps(self.state, sort_keys=True).encode()).hexdigest(),
                 'payload_sha256': hashlib.sha256(payload).hexdigest()}
+        if action == 'accept' and self.accept_without_commit and worktree_lifecycle.is_worktree(self.state):
+            if (self.evidence / 'delivery-commit.json').exists():
+                raise ValueError('a journaled commit delivery must finish with its original accept intent')
+            data['auto_commit'] = False
         if action == 'withdraw-findings': data['finding_ids'] = sorted(set(self.args.finding))
         if worktree_lifecycle.is_worktree(self.state):   # W3b: the intent names the stage receipts it accepts
             data['receipts_sha256'] = hashlib.sha256(json.dumps(self.state['lifecycle']['receipts'], sort_keys=True).encode()).hexdigest()
@@ -5584,7 +5740,7 @@ class Coordinator:
                 self.state['status'] != 'HOLD' or self.state.get('active') or self.state.get('uncertain_active') or
                 tree_sha != self._override_tree()):
             raise ValueError('override requires HOLD rejected-tree or a round-limit HOLD, unchanged held tree, and non-empty --reason')
-        if not override and action != 'withdraw-findings': self.refuse_rejected_tree(stale_done=True)
+        if not override and action != 'withdraw-findings': self.refuse_rejected_tree(stale_done=not replaying_backlog)
         if required and not expected:   # FIELD-25: name the full next command, digest filled in
             raise ValueError(f'intent is stale or missing: {action} needs --expect with the digest of {action} --intent-only; '
                              f'to {action} the run as it is now, run: {self.next_intent_command(data["digest"], action)}')
@@ -6298,7 +6454,7 @@ class Coordinator:
         if not worktree_lifecycle.is_worktree(self.state):
             return rows
         loop = bool(self._security_fix_active())   # WI-POSTGATE E: the narrow loop review leaves the reported post-gate rows out
-        return [row for row in rows if not row.get('owner_role') and not (loop and self._post_gate_class(row) in ('decide', 'report'))]
+        return [row for row in rows if not row.get('owner_role') and not (loop and self._post_gate_class(row) in ('decide', 'report', 'security'))]
 
     def open_findings_prompt(self) -> str:
         findings = self._reviewer_open_findings()
@@ -7037,11 +7193,11 @@ class Coordinator:
     def _author_delta_history(self, phase: str, sequence: int, replaying: bool) -> list[dict]:
         """FIELD-31: review history the run's own change adds to the code (a finding id in a test title or a comment) is a
         blocking finding for the author, at the cost of a normal EXEC round, instead of the fresh shadow/gate HOLD. Only added
-        lines of context/delta.patch count; every other input, report mode and the last EXEC round keep that HOLD."""
+        lines of context/delta.patch count. At the cap a sole history finding may earn one reviewed reword."""
         fresh = (self.args.shadow == 'on' or   # WI-GATE1: a fresh role still to scan: the shadow, or the gate once (R1 F8: a replay too)
                  (self.args.adversarial_gate == 'on' and not self.state.get('gate_ran')))
         if (phase != 'EXEC' or not fresh or self.state['config'].get('review_report')
-                or self.state['exec_rounds'] >= self.exec_round_limit() or self._recorded_shadow_result(phase, sequence)):
+                or self._recorded_shadow_result(phase, sequence)):
             return []
         self.materialize_review_context()
         path = self.context / 'delta.patch'
@@ -7971,6 +8127,8 @@ class Coordinator:
                                 'transient_retried': transient_retried, 'restored_note': restored_note})
                             wait = self.state['rate_limit_wait']
                         self._await_rate_limit(wait, writer_guard)
+                        if writer_guard and phase == 'DOCS':
+                            self._docs_quota_retry(request, base['sequence'])
                         pending = {}
                     scratch = self._scratch_root(role)   # b295-f1: a fresh scratch root for each dispatch, re-dispatch included
                     overrides = ({**(env_overrides or {}), **{key: str(scratch) for key in ('TMPDIR', 'TMP', 'TEMP')},
@@ -8574,7 +8732,8 @@ class Coordinator:
         if role == 'author' and phase in ('PLAN', 'EXEC'):
             scheduled_round = f"{phase} round {self.state[f'{phase.lower()}_rounds'] + 1}"
             automatic = scheduled_round in self.state.get('automatic_invocation_allowances', {})
-            if ((phase == 'PLAN' and self._reduced_plan_status() == 'author') or
+            if ((phase == 'EXEC' and answer['status'] == 'READY' and (self.state.get('exec_history_reword') or {}).get('status') == 'requested') or
+                    (phase == 'PLAN' and self._reduced_plan_status() == 'author') or
                     (answer['status'] == 'READY' and (automatic or (phase == 'PLAN' and self._fast_plan_draft(0))))):
                 self.state['pending_author_result_sequence'] = seq
         self.save()
@@ -8589,7 +8748,7 @@ class Coordinator:
         atomic_text(path, render_markdown(actor, phase, payload, result['snapshot'], evidence_file))
 
     def _fast_plan_draft(self, rounds: int) -> bool:
-        return (self.state['config'].get('fast_plan', False) and self.state['plan_rounds'] == rounds
+        return (not self.state.get('replan') and self.state['config'].get('fast_plan', False) and self.state['plan_rounds'] == rounds
                 and self.state['plan_reviews'] == 0 and not self.state.get('plan_history_rewrite'))
 
     def _fast_plan_issue(self, draft: str) -> Optional[str]:
@@ -8616,6 +8775,8 @@ class Coordinator:
                 or (self._plan_history_issue() if self._fresh_role_will_scan() else None))
 
     def _enter_exec_from_plan(self) -> bool:
+        if inherited := self.state.pop('replan_pending_findings', []):
+            self.state['finding_ledger'].extend(inherited)
         self.state.update(phase='EXEC', next='author', review_findings=[])
         if self.args.stop_after_plan and not self.state.get('plan_stop_done'):
             self.state.update(plan_stop_done=True, pending_reviewer_result_sequence=None)
@@ -8629,9 +8790,12 @@ class Coordinator:
         reduced = phase == 'PLAN' and self._reduced_plan_status() == 'author'
         pending = self.state.get('pending_author_result_sequence')
         receipt = next((row for row in self.state['turns'] if row['sequence'] == pending), None)
+        prompt = self._author_prompt()
+        if phase == 'EXEC' and (self.state.get('exec_history_reword') or {}).get('status') == 'requested':
+            prompt += '\nReword only the listed review-history wording. Preserve behavior and return the correction for review.'
         result = ({'answer': receipt['answer'], 'snapshot': receipt['snapshot_after'],
                    'sequence': pending, 'role': 'author'} if receipt else
-                  self.invoke('author', phase, self._author_prompt(), author_schema(reduced)))
+                  self.invoke('author', phase, prompt, author_schema(reduced)))
         self.render(result, 'implementer', phase)
         answer = result['answer']
         if reduced:
@@ -8654,7 +8818,10 @@ class Coordinator:
             self.state.pop('pending_rejection_id', None)
             self.state['rejection_repair'] = rejection['id']   # R2 F5: the EXEC reviewer's until it approves
         key = f'{phase.lower()}_rounds'
-        if not rewriting and self.state.get('next') not in ('polish-fix', 'security-fix'): self.state[key] += 1   # R5: a POLISH-Q fix
+        correction = self.state.get('exec_history_reword')
+        if phase == 'EXEC' and correction and correction['status'] == 'requested':
+            correction.update(status='written', author_sequence=result['sequence'])
+        elif not rewriting and self.state.get('next') not in ('polish-fix', 'security-fix'): self.state[key] += 1   # R5: a POLISH-Q fix
         # or (WI-POSTGATE E) a narrow SECURITY loop fix uses no EXEC round
         if phase == 'PLAN':
             atomic_text(self.run_dir / 'plan.md', answer['body'].rstrip() + '\n')
@@ -8668,7 +8835,8 @@ class Coordinator:
             self.progress('plan_rewrite', status='written', sequence=result['sequence'])
         self.state['delivered_review'] = ''
         # R1/R2 F5: a rejection repair is the persistent EXEC reviewer's (with the rejection notes) until it approves
-        self.state['next'] = 'reviewer' if self.state.get('rejection_repair') else self._post_author_next()
+        self.state['next'] = ('reviewer' if self.state.get('rejection_repair') or phase == 'EXEC' and correction
+                              and correction.get('author_sequence') == result['sequence'] else self._post_author_next())
         self.state.pop('pending_author_result_sequence', None)
         if phase == 'PLAN' and self._fast_plan_draft(1):
             issue = self._fast_plan_issue(answer['body'])
@@ -8983,6 +9151,8 @@ class Coordinator:
                 self.state['lifecycle']['docs_recheck'] = {'request_id': request['request_id'], 'tree': tree}
                 self.save()
             review = self._docs_review_turn(tree, sorted({*changed, *owned}), recheck=recheck)
+            if recheck and result is None:
+                review['operator_recheck'] = True   # legacy marker for the route with no recorded writer
             receipt['review'] = review
             if recheck:
                 receipt['sequence'] = receipt['sequence'] or review['sequence']
@@ -9041,6 +9211,18 @@ class Coordinator:
             pass
         return None
 
+    def _docs_quota_retry(self, request: dict, since: int) -> None:
+        base_file = self.evidence / f"{request['request_id']}-docs-base.json"
+        base = dict(json.loads(base_file.read_text(encoding='utf-8')))
+        self._docs_failed_writer_rollback(request, base, since)
+        current = dict(git_snapshot(self.workspace)[1])
+        allow = set(self._docs_allowlist())
+        if any(path not in allow or worktree_lifecycle.docs_denied(path, current.get(path))
+               for path in worktree_lifecycle.manifest_delta(base, current)):
+            self.state.pop('rate_limit_wait', None)
+            self.save()
+            raise RuntimeError('workspace changed outside the DOCS allowlist during quota recovery; inspect it and resume')
+
     def _docs_failed_writer_rollback(self, request: dict, base: dict, since: int) -> None:
         """WI-DOCSFIX2 (AC2): before a docs writer is dispatched again, an outside-the-allowlist write by an errored or
         discarded docs writer turn of this request (timeout, unusable answer, git guard) is the writer's own, so it is rolled
@@ -9059,19 +9241,28 @@ class Coordinator:
                 if before.get(path) != left.get(path, base.get(path)):
                     uncertain.add(path)
                 left[path] = after.get(path)
+            rollback = turn.get('docs_rollback') or {}
+            if rollback.get('request_id') == request['request_id']:
+                for path in rollback['paths']:
+                    left[path] = base.get(path)
         current = dict(git_snapshot(self.workspace)[1])
         allow = set(self._docs_allowlist())
-        if not (paths := sorted(path for path, value in left.items() if path not in allow and path not in uncertain
+        if not (paths := sorted(path for path, value in left.items() if path not in uncertain
+                                and (path not in allow or worktree_lifecycle.docs_denied(path, value))
                                 and current.get(path) == value != base.get(path))):
             return
         try:
-            self._revert_paths(paths, self._docs_capture_dir(request), turns[-1]['sequence'], 'docs-outside')
+            diff = self._revert_paths(paths, self._docs_capture_dir(request), turns[-1]['sequence'], 'docs-failed-writer')
         except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as exc:
             raise RuntimeError(f'a failed DOCS writer turn changed paths outside the docs allowlist ({", ".join(paths[:10])}) '
                                f'and the rollback failed: {exc}; restore them or abort') from exc
         print('NOTE: a failed DOCS writer turn changed paths outside the docs allowlist; they were rolled back: '
               + ', '.join(paths[:10]))
-        self.progress('docs-rollback', paths=paths[:20])
+        failed = turns[-1]
+        failed['docs_rollback'] = {'request_id': request['request_id'], 'paths': paths, 'diff': diff}
+        atomic_json(self.evidence / f"{failed['sequence']:03d}-docs-author.receipt.json", failed)
+        self.save()
+        self.progress('docs-rollback', paths=paths[:20], diff=diff)
 
     def _docs_operator_route(self, base: dict, current: dict, tree: str, request: Optional[dict] = None,
                              sequence: Optional[int] = None, exempt=frozenset()) -> bool:
@@ -9099,7 +9290,7 @@ class Coordinator:
         self.state.update(phase='EXEC', next='reviewer', delivered_review='')
         self.save()
         print('NOTE: the workspace changed outside the docs paths since the DOCS stage began (' + ', '.join(paths[:10]) +
-              '); nothing was rolled back: the EXEC reviewer reviews the change, then FINISH..SECURITY run again')
+              '); these paths are preserved for EXEC review, then FINISH..SECURITY run again')
         self.progress('docs-operator-change', paths=paths[:20])
         return True
 
@@ -9117,7 +9308,7 @@ class Coordinator:
         if not replay and (reviewed or not docs):
             return 'spent'
         self._require_polish_invocations(1, 'the DOCS recheck')
-        print(f'NOTE: the DOCS budget has no room for a docs writer; one docs review of the changed tree {tree[:12]} runs')
+        print(f'NOTE: the DOCS budget has no room for a docs writer; one docs review of the unreviewed tree {tree[:12]} runs')
         return True
 
     def _docs_spent(self, request: dict, paths: list[str], sequence: Optional[int] = None,
@@ -9134,9 +9325,13 @@ class Coordinator:
             life = lifecycle_spine.begin(life, request)
         leftover = [row['id'] for row in self.open_findings() if row.get('source') == 'docs-reviewer']
         written = {path: current.get(path) for path in paths if path in allow}
+        reviewed = any(row.get('stage') == 'DOCS' and row.get('output_oid') == tree
+                       and (row.get('review') or {}).get('status') in ('APPROVE', 'REVISE')
+                       for row in life['receipts'])
         life = lifecycle_spine.complete(life, {**request, 'status': 'READY', 'output_oid': tree, 'sequence': sequence,
                                                'docs_paths': list(paths), 'docs_written': written, 'route': 'SECURITY',
-                                               'budget_spent': True, 'leftover': leftover, **(audit or {})})
+                                               'budget_spent': True, 'leftover': leftover,
+                                               **({'unreviewed_docs': sorted(paths)} if paths and not reviewed else {}), **(audit or {})})
         for key in ('writer_git', 'docs_feedback', 'docs_recheck', 'docs_skip', 'docs_only'):
             life.pop(key, None)
         life['docs_owned'] = {**life.get('docs_owned', {}), **written}
@@ -9316,7 +9511,7 @@ class Coordinator:
         return {'sequence': result['sequence'], 'status': 'REVISE' if blocking or still else 'APPROVE', 'observed_test': self._observed_test(answer),
                 'finding_ids': [row['id'] for row in self.state['finding_ledger']
                                 if row.get('source') == 'docs-reviewer' and row.get('origin_round') == result['sequence']],
-                **({'operator_recheck': True} if recheck else {}), **self._test_provenance(proof, result['sequence'])}
+                **({'budget_recheck': True} if recheck else {}), **self._test_provenance(proof, result['sequence'])}
 
     def _record_round_split(self, phase: str, trigger: str, sequence: int, rows: list[dict], scope: str,
                             **audit) -> None:
@@ -9360,7 +9555,7 @@ class Coordinator:
         source, phase, origin round and ledger id (the open non-blocking ledger rows at DONE)."""
         entries = self.state.setdefault('backlog', [])
         known = {(row['source'], row['file'], row['summary']): row for row in entries}
-        added, promoted = [], False
+        added, updated = [], False
         for row in rows:
             entry = {'source': row.get('source') or source, 'phase': row.get('phase') or phase,
                      'sequence': row.get('origin_round', sequence), 'severity': str(row.get('severity', '')).upper(),
@@ -9375,10 +9570,11 @@ class Coordinator:
                 added.append(entry)
             else:
                 if entry.get('id') and entry['id'] not in (kept.get('id'), *kept.get('ids', ())):
+                    updated = True
                     kept.setdefault('ids', []).append(entry['id'])   # WI-POSTFIX F022: accept writes it while any id is open
                 if entry.get('priority') == 'P1' and kept.get('priority') != 'P1':
-                    kept['priority'], promoted = 'P1', True   # v3.18.2: an owner-decision duplicate lands under ## P1 at accept
-        if not (added or promoted) or not publish:
+                    kept['priority'], updated = 'P1', True   # v3.18.2: an owner-decision duplicate lands under ## P1 at accept
+        if not (added or updated) or not publish:
             return
         self._write_run_backlog()
         if added:
@@ -9388,7 +9584,8 @@ class Coordinator:
     def _write_run_backlog(self) -> None:
         entries = self.state['backlog']
         atomic_text(self.run_dir / 'backlog.md', '# Run backlog (non-blocking)\n\n' + ''.join(
-            f"- {'[P1] ' if row.get('priority') == 'P1' else ''}[{row['source']} {row['phase']} #{row['sequence']}] " + (f"{row['id']} " if row.get('id') and row['source'] != 'auto-split by rule' else '')
+            f"- {'[P1] ' if row.get('priority') == 'P1' else ''}[{row['source']} {row['phase']} #{row['sequence']}] " + (
+                ', '.join([row['id'], *row.get('ids', ())]) + ' ' if row.get('id') and row['source'] != 'auto-split by rule' else '')
             + f"{row['severity']} {row['file']}: {row['summary']}"
             + (f" ({row['failure_scenario']})" if row['failure_scenario'] else '')
             + (f" [{row['advisory_reason']}]" if row.get('advisory_reason') else '') + '\n' for row in entries))
@@ -9417,7 +9614,9 @@ class Coordinator:
         tracked = self._git_names(['ls-files', '-z', '--', ':(icase,literal)BACKLOG.md'])
         name = 'BACKLOG.md' if 'BACKLOG.md' in tracked else next(iter(tracked), 'BACKLOG.md')
         path = self.workspace / name
-        problem = ('it is a symbolic link' if path.is_symlink() else
+        retained = ((self.state.get('replan') or {}).get('scope') or {}).get('excluded', [])
+        problem = ('the operator retained this file outside the delivery' if name in retained else
+                   'it is a symbolic link' if path.is_symlink() else
                    'it is not a regular file' if path.exists() and not path.is_file() else
                    'git ignores it' if self._git(['check-ignore', '--', name], ok=(0, 1)).strip() else None)
         if problem:
@@ -9442,11 +9641,13 @@ class Coordinator:
                 text = backlog_insert(text, priority, [f'{line} (added {today})\n' for line in heads])
         return {'path': str(path), 'text': text, 'rows': sum(map(len, lines.values()))}
 
-    def _append_repo_backlog(self) -> bool:
+    def _append_repo_backlog(self, intent=None) -> bool:
         """An accept without a commit: the planned BACKLOG.md text is written to the working tree. Returns True when it was."""
         plan = self._repo_backlog_plan()
         if plan is None:
             return False
+        if intent and (self.state.get('replan') or {}).get('scope'):
+            atomic_json(self.evidence / 'scoped-backlog.json', {'intent': intent, 'backlog': plan})
         atomic_text(Path(plan['path']), plan['text'])
         self.state['repo_backlog'] = {'path': plan['path'], 'rows': plan['rows']}
         return True
@@ -9461,7 +9662,7 @@ class Coordinator:
         return (f"NOTE: {backlog['rows']} non-blocking finding(s) appended to {backlog['path']} "
                 + ('in the accepted commit' if committed else 'in the working tree (not committed)'))
 
-    def _tree_is_intent_plus_backlog(self, intent: dict, journal: dict) -> bool:
+    def _tree_is_intent_plus_backlog(self, intent: dict, journal: dict, *, normalize_missing=False) -> bool:
         """S3 R2 F3: a replayed accept also takes the tree whose only difference from the accepted one is the journaled
         BACKLOG.md text (written after the journal, before the ref moved)."""
         backlog = journal.get('backlog')
@@ -9471,7 +9672,8 @@ class Coordinator:
         if path.is_symlink() or not path.is_file():
             return False
         name = path.relative_to(self.workspace).as_posix()
-        rest = lambda snapshot: [list(entry) for entry in snapshot if entry[0] != name]
+        rest = lambda snapshot: [list(entry) for entry in snapshot if entry[0] != name
+                                 and (not normalize_missing or entry[1] != 'missing')]
         return (path.read_bytes() == backlog['text'].encode('utf-8')
                 and rest(git_snapshot(self.workspace)[1]) == rest(intent['tree_snapshot']))
 
@@ -9506,7 +9708,7 @@ class Coordinator:
     def _gate_lacks_test_proof(self, reviewed: int) -> bool:
         """S3 R2 F10: before dispatch, recheck the evidence used by an EXEC approval that reused a test result."""
         receipt = next((turn for turn in self.state.get('turns', []) if turn.get('sequence') == reviewed), None)
-        return bool(self.args.test_command and receipt and (receipt.get('operator_test_evidence') or receipt.get('reused_test_evidence'))
+        return bool(self.args.test_command and (self.state.get('replan') or receipt and (receipt.get('operator_test_evidence') or receipt.get('reused_test_evidence')))
                     and not self._test_proof(git_snapshot(self.workspace)[0]))
 
     def _operator_test_record(self, tree):
@@ -9668,7 +9870,7 @@ class Coordinator:
         if missing:
             print('WARNING: the tracked .gitignore does not cover ' + ', '.join(missing) + '; SECURITY will stop for '
                   'review at the end of this run. Commit a .gitignore covering them before starting (abort and start '
-                  'again), or after that HOLD edit .gitignore without committing and resume (EXEC review replays)')
+                  'again), or after that HOLD edit .gitignore without committing and resume (the narrow security loop reviews the edit)')
         return {'checked': True, 'uncovered': missing}
 
     def worktree_security_turn(self) -> None:
@@ -9817,8 +10019,10 @@ class Coordinator:
         try:
             self._capture_baseline('security-hold')
             mirror = True
-        except (OSError, RuntimeError, subprocess.CalledProcessError):
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
             mirror = False   # the reviewer gets the changed paths instead of the patch
+            self.progress('security-hold-mirror-unavailable', error_type=type(exc).__name__)
+            print('NOTE: SECURITY could not capture its comparison snapshot; the fix review will use changed paths')
         self.state['lifecycle']['security_hold'] = {'request_id': request_id, 'tree': tree, 'mirror': mirror,
                                                     'manifest': self._save_approval_manifest('security-hold')}
         self.save()
@@ -9948,6 +10152,7 @@ class Coordinator:
         except (OSError, ValueError) as exc:
             raise RuntimeError(f'DOCS touch-up base manifest is unreadable: {exc}; abort') from exc
         if self.state['lifecycle']['pending'] == request and (writer_git := self.state['lifecycle'].get('writer_git')):
+            self._check_lifecycle_writer_git('DOCS', writer_git, 'docs writer')
             self._docs_failed_writer_rollback(request, base, writer_git['sequence'])   # WI-DOCSFIX2: an errored writer's outside write
 
         def prompt():   # called only for a dispatch, never for a reused recorded turn
@@ -10849,6 +11054,9 @@ class Coordinator:
         verify them; the other writer's files stay. The diff is kept as evidence."""
         recorded = json.loads((keep / 'record.json').read_text(encoding='utf-8'))
         base_tree, perms = recorded['tree'], recorded.get('perms') or {}
+        for path in paths:
+            if any(parent.is_symlink() for parent in (self.workspace / path).parents if self.workspace in parent.parents):
+                raise RuntimeError(f'cannot restore {path} through a symbolic-link parent')
         diff = self.evidence / f"{self.state['sequence']:03d}-{label}.workspace-change.diff"
         now = readonly_guard.state(self.workspace, keep)['tree']
         winplat.write_text(diff, self._git(['diff', '--binary', '--no-ext-diff', '--no-textconv', base_tree, now, '--', *paths]))
@@ -11824,6 +12032,11 @@ class Coordinator:
             if phase == 'EXEC' and self._writer_review_rollback('reviewer', result['sequence']):   # D09 §2: no fix round
                 return
             rounds = self.state[f'{phase.lower()}_rounds']
+            reword_only = (phase == 'EXEC' and rounds == limit and leak and reviewer_raw_verdict == 'APPROVE'
+                    and not (self.state.get('exec_history_reword') or ruling or stop_rule or structural or failures or secrets)
+                    and all(row['source'] == 'independence-scan' for row in blocking))
+            if reword_only:
+                self.state['exec_history_reword'] = {'sequence': result['sequence'], 'round': rounds, 'status': 'requested'}
             split_rows = self._exec_split_rows() if auto_exec and not ruling and not structural else []
             if split_rows:
                 stop_rule = None
@@ -11847,7 +12060,7 @@ class Coordinator:
                         return
                 elif rounds < limit:
                     self._allow_next_exec_round()
-            if rounds >= limit and not auto_plan and (secrets or not stop_rule):   # a stop rule (R4) names the cause better than the cap
+            if rounds >= limit and not auto_plan and not reword_only and (secrets or not stop_rule):   # a stop rule (R4) names the cause better than the cap
                 self.state['pending_reviewer_result_sequence'] = None
                 if secrets:
                     self.hold(self._secret_scan_hold_reason())
@@ -12318,6 +12531,8 @@ class Coordinator:
         return legacy[-1] if legacy and legacy[-1]['sequence'] > self._last_exec_review_sequence() else None
 
     def gate_turn(self) -> None:
+        if scope := (self.state.get('replan') or {}).get('scope'):
+            replan.check_source(scope, git_snapshot)
         verdict = self._gate_verdict_turn()
         reviewed = self._last_exec_review_sequence()
         if pending_legacy := self._pending_legacy_verdict():
@@ -12522,7 +12737,7 @@ class Coordinator:
             self.state.clear()
             self.state.update(before)
             return self.hold(f'post-gate migration failed ({type(exc).__name__}: {exc}); the state was left unchanged: '
-                             'inspect it, then resume, or abort')
+                             'inspect the migration error; resume after correcting its cause, or abort')
         while self.state['status'] == 'ACTIVE':
             if self.state['config'].get('review_report'):
                 record = self.state.get('review_only') or {}   # no writer: the frozen tree holds before EVERY dispatch
@@ -12718,6 +12933,13 @@ class Coordinator:
         to_author = getattr(self.args, 'to_author', False)
         if self.state['status'] in ('ACCEPTED', 'CLOSED', 'REPORTED'):
             return self.state['status']
+        if (self.state['status'] in ('HOLD', 'DONE') and self.state.get('base_commit')
+                and not (self.state.get('review_only') or self.state.get('active') or self.state.get('uncertain_active')
+                         or self.state.get('delivery_pending') or (self.evidence / 'delivery-commit.json').exists())):
+            source = Path((self.state.get('replan') or {}).get('entry_workspace', self.workspace))
+            if replan.git(source, 'rev-parse', '--verify', 'HEAD').decode().strip() != self.state['base_commit']:
+                raise ValueError('HEAD moved since the run started; note --replan --text "<requirements>" and resume '
+                                 'to review a new plan on the current base, or restore the original HEAD')
         if issue := self._missing_review_start_issue():
             return self.hold(issue)
         self.refuse_rejected_tree(stale_done=True, allow_author=self.state.get('next') == 'author' or
@@ -13177,7 +13399,7 @@ def parser() -> argparse.ArgumentParser:
                    help='worktree lifecycle: one author round for the non-blocking findings left after POLISH-Q (ADVFIX)')
     p.add_argument('--quality-writers', choices=tuple(worktree_lifecycle.QUALITY_WRITERS), default=None,
                    help='worktree lifecycle POLISH-Q writer passes (default: both for --review-only, else off)')
-    p.add_argument('--auto-commit', type=config_bool, default=None,
+    p.add_argument('--auto-commit', type=config_bool, default=None, action=StoreExplicit,
                    help='worktree lifecycle: accept --expect makes one hook-free local commit of the accepted tree '
                         '(default: true for a --review-only run, else false)')
     p.add_argument('--external-delivery', type=config_bool, default=False,
@@ -13263,6 +13485,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--finding', action='append', help='withdraw-findings: open finding ID; repeat to withdraw several at DONE (acceptance pending), PLAN/EXEC round-limit HOLD or rejected-tree HOLD; requires --reason and intent/--expect')
     p.add_argument('--expect', help='operator intent digest required by accept/reject/withdraw-findings')
     p.add_argument('--intent-only', action='store_true', help='print an operator intent for confirmation')
+    p.add_argument('--replan', action='store_true', help='replace the plan of this parked run and require fresh review')
+    p.add_argument('--include-path', action='append', default=[], help='existing changed file to include on the new Git base (repeatable)')
     p.add_argument('--scope-change', action='store_true', help='end this run and print a successor command; the note text comes from --text or --file')   # V325-NOTE
     p.add_argument('--quiet-progress', action='store_true', help='suppress the per-event progress lines (the final status line and RUN/progress.jsonl stay)')
     p.add_argument('--brief', nargs='?', type=int, const=20, default=None, metavar='N', help='status: print the last N (default 20) progress events instead of state.json')
@@ -13710,6 +13934,21 @@ def status_brief(run_dir: Path, count: int) -> int:
 
 
 def _execute_locked(args: argparse.Namespace) -> int:
+    if args.replan or args.include_path:
+        if args.action != 'note' or not args.replan or args.scope_change or args.intent_only or args.expect or bool(args.file) == bool(args.text):
+            raise ValueError('use note --replan with exactly one of --text and --file, and optional --include-path')
+        text = Path(args.file).expanduser().read_text(encoding='utf-8') if args.file else args.text
+        root = Path(args.run_dir)
+        pending = root / 'replan-pending.json'
+        if pending.exists():
+            tx = json.loads(pending.read_text())
+            if text != tx['text'] or sorted(args.include_path) != tx['paths']:
+                raise ValueError('resume the pending replan with the same requirements and paths')
+            replan.activate(root, Path(tx['generation']), tx['old'], tx['new'], atomic_json)
+            print('REPLAN: new PLAN awaiting author and independent reviewer; resume this run')
+        else:
+            print(Coordinator(args).replan(text, args.include_path))
+        return 0
     if args.scope_change and args.action not in ('note', 'reject'):
         raise ValueError('--scope-change requires note or reject')
     if args.action == 'status':

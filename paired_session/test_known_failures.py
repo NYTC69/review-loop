@@ -76,6 +76,18 @@ class ParserTests(unittest.TestCase):
         same_test = section + 'FAILED t.py::test_a - x\nERROR t.py::test_a - teardown\n=== 1 failed, 1 error in 1.00s ===\n'
         self.assertEqual(kf.failing_ids(same_test), {'t.py::test_a'})
 
+    def test_quiet_runs_with_the_same_test_name_cannot_share_a_traceback(self):
+        first = ('E\n===== ERRORS =====\n'
+                 '________ ERROR at setup of test_smoke ________\n'
+                 'test_old.py:4: ValueError\n')
+        second = ('E         [100%]\n===== short test summary info =====\n'
+                  'ERROR test_new.py::test_smoke - ValueError\n1 error in 0.02s\n')
+        declared = ['test_new.py::test_smoke']
+        self.assertEqual(kf.failing_ids(second, declared), set(declared))
+        for progress in ('E', 'test_new.py E'):
+            with self.subTest(progress=progress):
+                self.assertIsNone(kf.failing_ids(first + second.replace('E         [', progress + '         ['), declared))
+
     def test_unknown_outputs_do_not_match(self):   # S4
         ok = pytest_output('t.py::test_a')
         for label, output in (

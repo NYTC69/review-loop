@@ -102,7 +102,10 @@ class OperatorVerificationReplayTests(unittest.TestCase):
         self.assertEqual(finished['status'], 'DONE', finished['hold_reason'])
         stale = finished['exec_comparisons'][0]   # v3.16.5: the re-routed approval is not shown as effective
         self.assertEqual((stale['review_sequence'], stale['effective_verdict']), (reviewed['sequence'], 'STALE'))
-        self.assertIn('Effective workflow verdict: **STALE**', (self.run_dir / 'review-comparison.md').read_text())
+        comparison_report = (self.run_dir / 'review-comparison.md').read_text()
+        self.assertIn('Effective workflow verdict: **STALE**', comparison_report)
+        for row in finished['exec_comparisons']:
+            self.assertIn(f"## EXEC round {row['round']} (review turn {row['review_sequence']})", comparison_report)
         first, second = [turn for turn in finished['turns'] if turn['role'] == 'reviewer']
         self.assertEqual((first['sequence'], second['answer']['reviewed_snapshot'],
                           second.get('operator_test_evidence')), (reviewed['sequence'], live_tree, 'V001'))

@@ -344,7 +344,7 @@ class PosixDeliveryPinTests(unittest.TestCase):
             git(co.workspace, 'config', 'core.autocrlf', 'false')
             with self.assertRaises(ValueError) as caught:
                 co._commit_refusals(['run.txt'])
-            self.assertEqual(str(caught.exception), 'auto_commit refuses core.fileMode false; set it to true and accept again, or abort and commit the tree yourself (auto_commit is frozen at run start)')
+            self.assertEqual(str(caught.exception), 'auto_commit refuses core.fileMode false; set it to true and accept again, or request a new accept intent with --auto-commit false')
             git(co.workspace, 'config', 'core.fileMode', 'true')
             for attrs in ('text', 'text eol=lf'):
                 (co.workspace / '.gitattributes').write_bytes(('run.txt ' + attrs + '\n').encode())

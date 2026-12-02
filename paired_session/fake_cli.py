@@ -584,12 +584,14 @@ def main():
                 module.write_text(module.read_text() + '# touch-up comment fix\n')
                 print('fake docs touch-up writer failed after writing', file=sys.stderr)
                 return 1
+        if 'Narrow security fix' in prompt and os.environ.get('FAKE_TOUCHUP_CODE'):
+            module.write_text(module.read_text() + '# unsolicited comment in touch-up\n')
         if 'Phase: DOCS' in prompt and (marker := os.environ.get('FAKE_DOCS_CODE_ONCE')) and not Path(marker).exists():
             Path(marker).write_text('written\n')   # one comment fix outside the docs allowlist: rolled back (WI-GATE1)
             module.write_text(module.read_text() + '# docs comment fix\n')
         if 'Phase: DOCS' in prompt and (marker := os.environ.get('FAKE_DOCS_FAIL_ONCE')) and not Path(marker).exists():
             Path(marker).write_text('failed\n')   # WI-DOCSFIX2: a docs writer CLI that fails after its writes
-            print('fake docs writer failed after writing', file=sys.stderr)
+            print(os.environ.get('FAKE_DOCS_ERROR', 'fake docs writer failed after writing'), file=sys.stderr)
             return 1
         if 'Phase: DOCS' in prompt and 'The fresh docs review of the current documentation requested changes' in prompt:
             changelog = Path.cwd() / 'CHANGELOG.md'   # WI-GATE1: a docs review REVISE goes back to the docs writer
@@ -789,7 +791,8 @@ def main():
                 Path(docs_block).write_text('blocked once\n')
             revise = True
             findings = [{'severity': 'MAJOR', 'file': 'CHANGELOG.md', 'summary': 'docs describe the wrong behavior',
-                         'failure_scenario': 'a reader trusts the stale changelog entry'}]
+                         'failure_scenario': 'a reader trusts the stale changelog entry',
+                         **({'category': 'security', 'security': True} if os.environ.get('FAKE_DOCS_SECURITY') else {})}]
         if 'Role: docs reviewer,' in prompt and os.environ.get('FAKE_DOCS_REVIEW_CODE_COMMENT'):   # WI-GATE1 R1 F6: every time
             revise = True
             findings = [*findings, {'severity': 'MAJOR', 'file': 'sum_ints.py', 'summary': 'stale code comment',
@@ -877,7 +880,11 @@ def main():
             with open(log, 'a') as out:   # WI-GATE1: what each EXEC reviewer round was asked to check
                 out.write(json.dumps(prompt) + '\n')
         post_gate = os.environ.get('FAKE_POST_GATE_FINDING')   # WI-GATE1 S4: a new correctness finding in every post-gate review
-        if post_gate is not None and role == 'reviewer' and phase == 'EXEC' and '## Post-gate review' in prompt:
+        narrow_once = os.environ.get('FAKE_NARROW_FINDING_ONCE')
+        narrow = '## Narrow security loop' in prompt and narrow_once and not Path(narrow_once).exists()
+        if post_gate is not None and role == 'reviewer' and phase == 'EXEC' and ('## Post-gate review' in prompt or narrow):
+            if narrow:
+                Path(narrow_once).touch()
             revise = True   # 'a|b': the reachability of the first, second, ... post-gate finding (the last one repeats)
             reaches = post_gate.split('|')
             reach = reaches[min(prompt.count('post-gate finding '), len(reaches) - 1)]

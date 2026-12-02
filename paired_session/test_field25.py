@@ -112,6 +112,26 @@ class Field25Tests(unittest.TestCase):
         self.assertNotIn('UNCOMMITTED', accepted.stdout)
         self.assertIn('auto_commit 一并提交的未跟踪文件：sum_ints.py', (self.run_dir / 'delivery-report.md').read_text())
 
+    def test_accept_can_downgrade_a_commit_only_with_the_matching_intent(self):
+        roe.ReviewOnlyEntryTests.w_ready(self)
+        self.change()
+        flags = ('--review-only', '--lifecycle-mode', 'on', '--max-invocations', '60')
+        self.assertIn(DONE, self.run_coordinator(*flags).stdout)
+        parent = self.git('rev-parse', 'HEAD')
+        cmd = self.command(*flags, '--skip-probe')
+        cmd[2] = 'accept'
+        normal = json.loads(self.run_cli([*cmd, '--intent-only']).stdout)
+        plain = [*cmd, '--auto-commit', 'false']
+        downgrade = json.loads(self.run_cli([*plain, '--intent-only']).stdout)
+        self.assertIs(downgrade['auto_commit'], False)
+        self.assertNotEqual(normal['digest'], downgrade['digest'])
+        self.assertEqual(self.run_cli([*cmd, '--expect', downgrade['digest']]).returncode, 2)
+        self.assertEqual(self.run_cli([*plain, '--expect', normal['digest']]).returncode, 2)
+        self.assertEqual(self.run_cli([*plain, '--expect', downgrade['digest']]).returncode, 0)
+        self.assertEqual(self.git('rev-parse', 'HEAD'), parent)
+        self.assertIs(self.state()['config']['auto_commit'], True)
+        self.assertIsNone(self.state()['acceptance']['delivery']['commit'])
+
     def test_the_default_source_is_frozen_and_re_derived_by_a_successor(self):   # FIELD-25 gate
         self.change()
         w = ('--review-only', '--lifecycle-mode', 'on')

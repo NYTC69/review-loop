@@ -148,6 +148,7 @@ class ConvergeTests(TestCase):
                 ('plain', 'Plain title\nowner: operator\nusage-context: ignored\n\nBody\n', True,
                  ('selected fallback', 'operator-profile')),
                 ('titled', '# Work\nusage-context: work item\n\nBody\n', False, ('work item', 'workitem')),
+                ('leading-space', ' \t\n# Work\nusage-context: work item\n\nBody\n', False, ('work item', 'workitem')),
                 ('body', 'Plain title\n\nBody\nusage-context: example\n', False,
                  ('selected fallback', 'operator-profile'))):
             with self.subTest(name=name):

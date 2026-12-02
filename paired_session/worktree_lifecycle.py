@@ -270,10 +270,12 @@ def owner_decision_lines(state, classes):
                      + (f", {row['category']}" if row.get('category') else '')
                      + f"; {str(row.get('owner_role') or row.get('source')).replace('specialist:', 'specialist ')}, {row.get('phase')}] "
                      + f"{row.get('file') or '-'}: {' '.join(str(row.get('summary', '')).split())}")
-    docs = next((row for row in reversed(state['lifecycle']['receipts']) if row.get('stage') == 'DOCS'), {})
+    docs = next((row for row in reversed(state['lifecycle']['receipts']) if row.get('stage') == 'DOCS' and not row.get('touchup')), {})
     if docs.get('budget_spent'):
         left = [row['id'] for row in state['finding_ledger'] if row.get('status') == 'open' and row.get('source') == 'docs-reviewer']
         lines.append('- DOCS 预算已用完，文档评审未关闭的发现：' + ('、'.join(left) if left else '无'))
+        if docs.get('unreviewed_docs'):
+            lines.append('- DOCS 预算用完时尚未评审的文档：' + '、'.join(docs['unreviewed_docs']))
     for row in state['lifecycle']['receipts']:   # WI-POSTGATE E (owner Q3): the narrow security loop's docs touch-up
         if row.get('stage') == 'DOCS' and row.get('touchup') and row.get('docs_paths'):
             lines.append(f"- 安全修复后的文档补写（DOCS touch-up，{row['request_id']}）没有经过文档评审：" + '、'.join(row['docs_paths']))

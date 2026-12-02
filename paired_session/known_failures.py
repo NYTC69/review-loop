@@ -94,12 +94,19 @@ def _pytest(lines: list[str], declared) -> Optional[frozenset]:
     start, end = sections[0], finals[0]
     summary = PYTEST_SUMMARY_RE.match(stripped[end])
     progress, verbose, previous = [], set(), None
+    # A new progress line after pytest has started reporting tracebacks can belong to a
+    # second invocation. Its short summary cannot corroborate the earlier traceback.
+    reporting = False
     for line in stripped:
+        if PYTEST_TRACEBACK_RE.match(line):
+            reporting = True
         status = PYTEST_VERBOSE_RE.match(line)
         if status and status.group(2) in ('FAILED', 'ERROR'):
             verbose.add(status.group(1))
         if (match := PYTEST_PROGRESS_RE.search(line)) and not (status and status.group(2) == 'ERROR'
                                                                 and status.group(1) == previous):
+            if reporting and (status or re.search(r'(?:^|\s)[.EFsxXu]+\s+\[\s*\d+%\]$', line)):
+                return None
             progress.append(int(match.group(1)))
         previous = status.group(1) if status else (previous if not line else None)
     once = [line for line in stripped if PYTEST_ONCE_RE.match(line)]

@@ -66,6 +66,13 @@ class PostGateClassTests(unittest.TestCase):
         self.assertTrue(lines[1].startswith('- F001 '), lines)
         self.assertIn('F003', lines[2])
         self.assertIn('DOCS', lines[2])
+        history = state['lifecycle']['receipts']
+        history[0]['unreviewed_docs'] = ['guide.md']
+        history.append({'stage': 'DOCS', 'touchup': True, 'request_id': 'touchup', 'docs_paths': ['README.md']})
+        report = rc.worktree_lifecycle.owner_decision_lines(state, {})
+        self.assertIn('F003', report[0])
+        self.assertIn('guide.md', report[1])
+        self.assertIn('README.md', report[2])
         self.assertEqual(rc.worktree_lifecycle.owner_decision_lines({**state, 'lifecycle': {'receipts': []}}, {}), [])
 
     def test_backlog_rows_go_to_the_end_of_their_section_or_a_new_one_before_done(self):
@@ -151,6 +158,11 @@ class PostGateClassTests(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()):   # a later non-P1 duplicate never lowers it
                 rc.Coordinator.add_run_backlog(co, 'ledger', 'DONE', 3, [{**row, 'id': 'F003', 'severity': 'MINOR'}])
             self.assertEqual(co.state['backlog'][0]['priority'], 'P1')
+            co.run_dir.mkdir()
+            rc.Coordinator._write_run_backlog(co)
+            self.assertIn('F001, F002, F003', (co.run_dir / 'backlog.md').read_text())
+            co.state['finding_ledger'] = [{'id': finding, 'status': 'fixed'} for finding in ('F001', 'F002', 'F003')]
+            self.assertIsNone(rc.Coordinator._repo_backlog_plan(co))
 
 
 class PostGateRunTests(unittest.TestCase):
@@ -308,6 +320,13 @@ class PostGateRunTests(unittest.TestCase):
         before = self.legacy_hold(BLOCK, worktree_polish_fix_turn=mock.Mock(side_effect=limit))
         life = before['lifecycle']
         self.assertEqual((before['next'], life['stage'], life['fix_base']), ('polish-fix', 'POLISH-Q', life['candidate_oid']))
+        for entry in ('polish-recheck', 'reviewer'):
+            co = self.coordinator_for('resume')
+            co.state['next'] = entry
+            with mock.patch.object(co, 'save'):
+                co._migrate_post_gate()
+            self.assertEqual(co.state['post_gate_migration'][-1]['from'], entry)
+            self.assertEqual(co.state['next'], 'docs')
         self.assert_done(self.run_operator_action('resume', *ON, env=BLOCK))
         state = self.state()
         after = self.after(state, before['sequence'])
@@ -389,19 +408,80 @@ class PostGateRunTests(unittest.TestCase):
                                     {**row, 'id': 'F901', 'status': 'open', 'status_history': []}]
         state['backlog'].append({**row, 'sequence': 1, 'id': 'F900'})   # the earlier DONE listed only F900
         (self.run_dir / 'state.json').write_text(json.dumps(state))
+        co = self.coordinator_for('resume')
+        for finding in co.state['finding_ledger']:
+            if finding['id'] == 'F901':
+                finding['status'] = 'fixed'
+        self.assertNotIn('stale changelog line', (co._repo_backlog_plan() or {}).get('text', ''))
         self.accept()
         self.assertIn('- a stale changelog line (review-loop run', (self.workspace / 'BACKLOG.md').read_text())
+
+    def test_docs_security_finding_reaches_its_owning_reviewer(self):
+        env = {**DOCS_ENV, 'FAKE_DOCS_REVIEW_BLOCK': '1', 'FAKE_DOCS_SECURITY': '1'}
+        status, reason, out = self.drive_with_docs_cap(2, env)
+        self.assertEqual(status, 'DONE', out + reason)
+        state = self.state()
+        [row] = [r for r in state['finding_ledger'] if r['source'] == 'docs-reviewer']
+        [security] = [turn for turn in state['turns'] if turn['phase'] == 'SECURITY']
+        self.assertEqual((row['status'], row['status_history'][-1]['round']), ('fixed', security['sequence']))
+
+    def test_narrow_security_review_leaves_forwarded_docs_findings_to_security(self):
+        co = self.coordinator_for()
+        row = {'id': 'F001', 'phase': 'DOCS', 'source': 'docs-reviewer', 'status': 'open',
+               'category': 'security', 'severity': 'MAJOR'}
+        co.state.update(phase='EXEC', finding_ledger=[row])
+        with mock.patch.object(co, '_security_fix_active', return_value={'by': 'author'}):
+            self.assertEqual(co._reviewer_open_findings(), [])
+            self.assertEqual(co._security_owned(), [row])
+
+    def test_security_loop_counts_the_docs_slot_and_scales_its_cap_after_rejection(self):
+        co = self.coordinator_for()
+        co.state['invocations_used'] = co.invocation_limit() - 4
+        with mock.patch.object(co, '_docs_allowlist', return_value=['guide.md']):
+            self.assertIn('needs 5 more invocations (4 left', co._security_author_block())
+        co.state['invocations_used'] = 0
+        co.state['lifecycle']['security_fix_history'] = [{'by': 'author'}] * rc.SECURITY_FIX_LOOPS
+        self.assertIn('its cap is', co._security_author_block())
+        with mock.patch.object(co, '_counted_rejections', return_value=1):
+            self.assertIsNone(co._security_author_block())
+
+    def test_spent_review_only_and_skipped_writer_routes(self):
+        co = self.coordinator_for()
+        base = dict(rc.git_snapshot(self.workspace)[1])
+        (self.workspace / 'CHANGELOG.md').write_text('documented change\n')
+        tree = rc.git_snapshot(self.workspace)[0]
+        original = dict(co.state['lifecycle'])
+        for route in ('docs_only', 'blocked', 'skip'):
+            life = co.state['lifecycle'] = {**original, 'stage': 'DOCS', 'candidate_oid': tree,
+                                           'docs_only': {'paths': ['CHANGELOG.md'], 'tree': tree}}
+            with mock.patch.object(co, '_docs_review_turn', side_effect=rc.DocsBudgetSpent('spent')), \
+                    mock.patch.object(co, '_approval_manifest', return_value=base), \
+                    mock.patch.object(co, 'blocking_open_findings', return_value=['open'] if route == 'blocked' else []):
+                if route == 'blocked':
+                    with self.assertRaises(rc.DocsBudgetSpent):
+                        co.worktree_docs_review_only_turn()
+                    continue
+                if route == 'skip':
+                    self.assertTrue(co._docs_writer_skip(rc.worktree_lifecycle.stage_request(life, 'docs-writer')))
+                else:
+                    co.worktree_docs_review_only_turn()
+                self.assertEqual(co.state['lifecycle']['receipts'][-1]['unreviewed_docs'], ['CHANGELOG.md'])
 
     def test_a_failing_post_gate_migration_holds_instead_of_a_traceback(self):
         for error in (RuntimeError('migration boom'), KeyError('fix_base')):
             with self.subTest(error=type(error).__name__):
                 self.run_dir = self.root / f'migration-{type(error).__name__}'
-                status, reason, _ = self.drive_with_docs_cap(None, {}, _migrate_security_loop=mock.Mock(side_effect=error))
+                def fail_after_partial_migration(co):
+                    co.state['lifecycle']['epoch'] += 1
+                    co.state['next'] = 'reviewer'
+                    raise error
+                status, reason, _ = self.drive_with_docs_cap(None, {}, _migrate_security_loop=fail_after_partial_migration)
                 self.assertEqual(status, 'HOLD')
                 self.assertIn('post-gate migration', reason)
                 self.assertIn(str(error.args[0]), reason)
                 state = self.state()
-                self.assertEqual((state['status'], state['next'], state['turns']), ('HOLD', 'author', []))
+                self.assertEqual((state['status'], state['next'], state['turns'], state['lifecycle']['epoch']),
+                                 ('HOLD', 'author', [], 0))
 
     def test_a_budget_spent_after_a_writer_keeps_the_rollback_and_carried_records(self):
         original = rc.Coordinator._docs_beyond_cap
@@ -417,6 +497,7 @@ class PostGateRunTests(unittest.TestCase):
         self.assertEqual((docs['route'], docs['budget_spent'], docs['rolled_back_outside'], docs['opv_carried']),
                          ('SECURITY', True, ['sum_ints.py'], ['V001']))
         self.assertTrue(docs['rollback_diff'])
+        self.assertIn('CHANGELOG.md', docs['unreviewed_docs'])
         self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
 
 
@@ -539,6 +620,31 @@ class SecurityLoopTests(unittest.TestCase):
         self.assertIn('# security fix', module)   # the reviewed security fix stays
         self.assertIn('docs-rollback', docsfix.DocsOperatorEditTests.progress_kinds(self))
         self.assertEqual([item['route'] for item in self.receipts(state, 'SECURITY')], ['SECURITY-FIX', 'DONE'])
+
+    def test_ready_touchup_writer_rolls_back_its_outside_code_write(self):
+        self.assert_done(self.run_coordinator(*ON, env=self.env({'FAKE_TOUCHUP_CODE': '1'})))
+        self.assertNotIn('# unsolicited comment', (self.workspace / 'sum_ints.py').read_text())
+        touchup = self.receipts(self.state(), 'DOCS')[-1]
+        self.assertIn('sum_ints.py', touchup['rolled_back'])
+
+    def test_narrow_exec_reviewer_requires_a_regression_fix(self):
+        env = self.env({'FAKE_NARROW_FINDING_ONCE': str(self.root / 'narrow-finding'),
+                        'FAKE_POST_GATE_FINDING': 'regression: operator input is dropped'})
+        self.assert_done(self.run_coordinator(*ON, env=env))
+        state = self.state()
+        [row] = [item for item in state['finding_ledger'] if item['summary'].startswith('post-gate finding')]
+        self.assertEqual(row['status'], 'fixed')
+        self.assertFalse(row.get('post_gate_nonblocking'))
+        self.assertIn(('author', 'EXEC'), self.after(state, row['origin_round']))
+
+    def test_narrow_exec_reviewer_reports_an_unrelated_finding_in_backlog(self):
+        env = self.env({'FAKE_NARROW_FINDING_ONCE': str(self.root / 'narrow-finding'),
+                        'FAKE_POST_GATE_FINDING': 'existing issue outside the fix'})
+        self.assert_done(self.run_coordinator(*ON, env=env))
+        state = self.state()
+        [row] = [item for item in state['finding_ledger'] if item['summary'].startswith('post-gate finding')]
+        self.assertTrue(row['post_gate_nonblocking'])
+        self.assertTrue(any(item.get('id') == row['id'] for item in state['backlog']))
 
     def test_without_docs_config_the_loop_has_no_docs_touch_up(self):
         self.assert_done(self.run_coordinator(*ON, '--docs-file', '', env=self.env()))

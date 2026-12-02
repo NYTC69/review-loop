@@ -86,7 +86,7 @@ New delivery runs freeze automatic PLAN continuation and round-cap splits on by 
 The JSON profile can set `"auto_split_rounds": false`, or the CLI can set `--auto-split-rounds false`.
 PLAN uses the configured cap, grants and up to two automatic rounds, with an early cut at the cap after two reviews
 with new blockers. The reduced PLAN gets one review. If the retained core remains blocked, plain resume
-keeps the HOLD and ordinary notes are saved without dispatch. `note --scope-change` starts a successor run.
+keeps the HOLD and ordinary notes are saved without dispatch. `note --scope-change` starts a successor run. For changed requirements or a moved baseline on a parked delivery run, use `note --replan --text "<requirements>"` and resume the same run for a fresh PLAN and approval. Pass `--include-path <file>` only for existing changed files the operator explicitly includes.
 A scope-change successor must `abort` and start a new run.
 Initial delivery EXEC uses round five regardless of `--max-exec-rounds`.
 Models are operator-set (ADR-9); a role without one gets its vendor's default
@@ -315,6 +315,8 @@ Do not pass `--skip-probe`, `--strict` or any `--accept-*` waiver: since v3.7.0 
 For entries other than review-pr, when the user selects the stop-after-gate route, pass `--lifecycle-mode off`.
 The removed `--adversarial-gate off`, `--override-rejection`, `--accept-unverified-claude-author` and
 `--accept-probe-skip` options are refused; `--accept-unverified-codex-cli` prints a NOTE and is ignored.
+For an operator-requested uncommitted acceptance, pass `--auto-commit false` on both the intent request and its matching accept command.
+
 Use the enabled gate, and `resume --add-rounds N` or `note --scope-change` at HOLD.
 `--lifecycle-mode off` is the supported stop-after-gate route: PLAN -> EXEC -> GATE -> DONE (acceptance pending). The operator then handles FINISH, POLISH-Q, docs, security review and merging. Accept never commits on this route: it hands back the uncommitted tree. New runs default to `on` (the full lifecycle); CLI, operator/workspace profiles and Python entry points may select `off`, and saved off runs resume, accept, reject, note and abort normally.
 Every run uses one mode (`paired_session/docs/efficient-mode.md`): every sandbox applies, no permission probe is

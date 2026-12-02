@@ -1842,6 +1842,9 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
             with self.subTest(state=state):
                 if state is not None:
                     state_path.write_text(state, encoding='utf-8')
+                argv = self.command('--supersedes', str(parent))[2:]
+                with self.assertRaisesRegex(ValueError, reason):
+                    rc.Coordinator(rc.parser().parse_args(argv))
                 result = self.run_coordinator('--supersedes', str(parent), skip_probe=False)
                 self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                 self.assertIn(f'REFUSED: --supersedes {parent}:', result.stdout)
@@ -1977,8 +1980,12 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         co = self.coordinator()
         co.hold('operator pause')
         with patch.object(co, 'invoke') as invoke:
-            first = co.note('First clarification.', None)
-            second = co.note('New clarification.', None)
+            with patch('builtins.print') as output:
+                first = co.note('Codex approved [F010].', None)
+                self.assertTrue(any('review-history check' in str(call) for call in output.call_args_list))
+                output.reset_mock()
+                second = co.note('New clarification.', None)
+                self.assertFalse(any('review-history check' in str(call) for call in output.call_args_list))
             invoke.assert_not_called()
         self.assertEqual((first, second), ('N001', 'N002'))
         notes = co.state['operator_notes']

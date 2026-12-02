@@ -2,7 +2,7 @@
 check rejected history in context/delta-since-last-review.patch: F010". The persistent author had written the ledger id into
 its own code: a test title "... account-scoped page state (F010)" and a comment "// F010: Range keeps ...". The author prompt
 now forbids that, and review history in the run's own change is a blocking author finding that costs a normal EXEC round;
-every other source, and the last EXEC round, still HOLD."""
+other sources still HOLD. A sole last-round reword can earn one reviewed correction."""
 from contextlib import nullcontext
 import unittest
 from unittest.mock import patch
@@ -111,12 +111,34 @@ class AuthorDeltaHistoryTests(unittest.TestCase):
         self.assertEqual(row['summary'].count("'F010' at web/many.js:"), 10)
         self.assertIn(', +2 more)', row['summary'])
 
-    def test_the_last_exec_round_still_holds_at_the_shadow(self):
+    def test_the_last_exec_round_grants_one_reviewed_reword(self):
+        self.t.write(TEST, WITH_IDS)
+        limit = self.co.exec_round_limit()
+        self.co.state['exec_rounds'] = limit
+        self.review(shadow_scans=True)
+        self.assertEqual((self.co.state['next'], self.co.exec_round_limit(), self.shadows), ('author', limit, []))
+        [finding] = self.scan_rows()
+        def write(role, phase, prompt, *args):
+            self.assertIn('Reword only', prompt)
+            self.t.write(TEST, REWORDED)
+            self.co.state['sequence'] += 1
+            return {'answer': {'status': 'READY', 'body': 'updated wording'}, 'sequence': self.co.state['sequence'],
+                    'role': role, 'snapshot': rc.git_snapshot(self.t.ws)[0]}
+        with patch.object(self.co, 'invoke', side_effect=write), patch.object(self.co, 'render'):
+            self.co.author_turn()
+        self.assertEqual((self.co.state['next'], self.co.state['exec_rounds']), ('reviewer', limit))
+        self.review(dispositions=[{'id': finding['id'], 'disposition': 'fixed', 'evidence': 'reworded'}], shadow_scans=True)
+        self.assertEqual((self.co.state['next'], len(self.shadows)), ('gate', 1))
+
+    def test_an_unsuccessful_reword_does_not_extend_the_cap_again(self):
         self.t.write(TEST, WITH_IDS)
         self.co.state['exec_rounds'] = self.co.exec_round_limit()
-        with self.assertRaisesRegex(RuntimeError, r'shadow independence check rejected history in context/delta.*: F010'):
-            self.review(shadow_scans=True)
-        self.assertEqual(self.scan_rows(), [])
+        self.review()
+        [finding] = self.scan_rows()
+        limit = self.co.exec_round_limit()
+        self.co.state.update(next='reviewer', exec_rounds=limit)
+        self.review(dispositions=[{'id': finding['id'], 'disposition': 'still_open', 'evidence': 'unchanged'}])
+        self.assertEqual((self.co.state['status'], self.co.exec_round_limit(), self.shadows), ('HOLD', limit, []))
 
     def test_history_outside_the_change_still_holds(self):
         (self.co.context / 'plan.md').write_text('# Plan\n1. Fix F010 from the earlier review.\n')
