@@ -1167,7 +1167,13 @@ note appears as an operator decision in subsequent reviewer prompts, with its
 ID shown only to the persistent reviewer.
 Subsequent EXEC, FINISH, DOCS and POLISH-Q writers also receive the decision and implement and document it as decided.
 Shadow, gate, POLISH-Q specialists, DOCS review and SECURITY review receive the note with finding IDs such as
-`F123` replaced by `[finding ID]`. Describe the approved behavior in words so those reviewers can apply it.
+`F123` replaced by `[finding ID]`. The fresh view also removes a standalone opening verdict such as
+`Codex approved F010.`. A verdict alone contributes no decision. An ordinary tool name such as `Codex CLI`
+remains in the instruction. These rules apply when rendering both newly delivered and saved notes or rejections.
+If attribution is mixed with a requirement and its meaning is unclear, the run holds before fresh review.
+Use the ID printed in the HOLD, for example `note --fresh-for N001 --text "Keep empty-list behavior"`,
+then resume. Restate the same in-scope behavior. The coordinator stores and checks the restatement separately;
+the original evidence and the persistent roles’ account remain available.
 When a new clarification is delivered after an earlier note, the author follows the new clarification on any
 conflicting point. Later prompts list delivered notes oldest first. Within approved scope, the later note takes
 precedence on each conflicting point, and unrelated points in earlier notes still apply.

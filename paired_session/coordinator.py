@@ -45,6 +45,7 @@ try:
     from paired_session import ignored_config
     from paired_session import readonly_guard
     from paired_session import lifecycle_spine
+    from paired_session import operator_decisions
     from paired_session import operator_verification as opv
     from paired_session import leak_scan
     from paired_session import sensitive_policy
@@ -65,6 +66,7 @@ except ModuleNotFoundError:
     import ignored_config
     import readonly_guard
     import lifecycle_spine
+    import operator_decisions
     import operator_verification as opv
     import leak_scan
     import sensitive_policy
@@ -250,7 +252,7 @@ def tool_timeout_seconds(rows: list) -> Optional[int]:
             units = {'h': 3600, 'm': 60, 's': 1, 'ms': 0.001}
             return -int(-sum(float(n) * units[u] for n, u in re.findall(r'([0-9.]+)(ms|[hms])', match.group(1))) // 1)   # whole seconds, rounded up
     return None
-LEDGER_ID_RE = re.compile(r'\bF\d{3,}\b')
+LEDGER_ID_RE = operator_decisions.FINDING_ID
 # Ledger ids are upper-case F###; the scan is case-insensitive elsewhere, so scope that
 # alternative to upper case or an identifier such as `f720` (a 720p frame) trips it.
 FRESH_HISTORY_RE = re.compile(
@@ -5293,6 +5295,60 @@ class Coordinator:
                     '\nOpen findings: ' + ', '.join(row['id'] for row in self.open_findings()) +
                     '\nSuccessor: ' + str(spec_path) + '\n')
 
+    def _note_text(self, text, file):
+        if bool(text) == bool(file):
+            raise ValueError('note requires exactly one of --text or --file')
+        if file:
+            source = Path(file).expanduser().resolve()
+            if source == self.workspace or self.workspace in source.parents or source == self.run_dir or self.run_dir in source.parents:
+                raise ValueError('note source must be outside workspace and run dir')
+            try:
+                with source.open('rb') as stream:
+                    raw = stream.read(16385)
+            except OSError as exc:
+                raise ValueError('cannot read note source') from exc
+        else:
+            raw = (text or '').encode('utf-8')
+        try: decoded = raw.decode('utf-8')
+        except UnicodeDecodeError as exc: raise ValueError('note must be UTF-8') from exc
+        if not raw or len(raw) > 16384 or not decoded.strip():
+            raise ValueError('note must be nonempty UTF-8 and at most 16384 bytes')
+        return raw, decoded
+
+    def _fresh_decision(self, row, text):
+        restatement = (self.state.get('fresh_restatements') or {}).get(row['id'])
+        if restatement:
+            if restatement['source_sha256'] != row['sha256']:
+                raise RuntimeError('fresh restatement source changed for ' + row['id'])
+            text = self._read_operator_note(restatement)
+        decision = operator_decisions.fresh_text(text)
+        if decision is None:
+            raise RuntimeError(f"fresh review needs the operator decision from {row['id']} without prior review history; "
+                               f'use note --fresh-for {row["id"]} --text "<same requirement in your own words>", then resume')
+        return decision
+
+    def restate_for_fresh_review(self, record_id, text, file):
+        if (self.state['status'] != 'HOLD' or self.state.get('active') or self.state.get('uncertain_active')
+                or f'fresh review needs the operator decision from {record_id} without prior review history'
+                not in self.state.get('hold_reason', '')):
+            raise ValueError('--fresh-for requires the HOLD requesting a restatement of that record')
+        row = next((row for row in (*self.state.get('operator_notes', []), *self.state.get('rejections', []))
+                    if row['id'] == record_id and row.get('status') == 'delivered'), None)
+        if row is None:
+            raise ValueError('no such delivered note or rejection')
+        original = self._read_operator_note(row) if record_id.startswith('N') else self._read_rejection_text(row)
+        if operator_decisions.fresh_text(original) is not None:
+            raise ValueError('that record does not need a restatement')
+        raw, decoded = self._note_text(text, file)
+        if operator_decisions.fresh_text(decoded) != LEDGER_ID_RE.sub('[finding ID]', decoded):
+            raise ValueError('restate the operator decision without prior review history')
+        digest = hashlib.sha256(raw).hexdigest()
+        path = self.evidence / f'fresh-decision-{record_id}-{digest}.txt'
+        atomic_text(path, decoded)
+        self.state.setdefault('fresh_restatements', {})[record_id] = {
+            'id': record_id, 'source_sha256': row['sha256'], 'sha256': digest, 'evidence': str(path)}
+        self.save()
+
     def note(self, text: Optional[str], file: Optional[str]) -> str:
         self._refuse_report_feedback()
         if self.state['status'] != 'HOLD':
@@ -5331,23 +5387,7 @@ class Coordinator:
                            'then add the note at the next eligible PLAN/EXEC HOLD')
         if unavailable:
             raise ValueError('next author turn is unavailable; note remains undelivered; ' + unavailable)
-        if bool(text) == bool(file):
-            raise ValueError('note requires exactly one of --text or --file')
-        if file:
-            source = Path(file).expanduser().resolve()
-            if source == self.workspace or self.workspace in source.parents or source == self.run_dir or self.run_dir in source.parents:
-                raise ValueError('note source must be outside workspace and run dir')
-            try:
-                with source.open('rb') as stream:
-                    raw = stream.read(16385)
-            except OSError as exc:
-                raise ValueError('cannot read note source') from exc
-        else:
-            raw = (text or '').encode('utf-8')
-        try: decoded = raw.decode('utf-8')
-        except UnicodeDecodeError as exc: raise ValueError('note must be UTF-8') from exc
-        if not raw or len(raw) > 16384 or not decoded.strip():
-            raise ValueError('note must be nonempty UTF-8 and at most 16384 bytes')
+        raw, decoded = self._note_text(text, file)
         if self._history_markers('operator-note', decoded, self._history_workitem()[1]):
             print('NOTE: this note contains text the review-history check may flag if quoted into the change; '
                   'describe the requested behavior directly.')
@@ -5910,12 +5950,13 @@ class Coordinator:
             return withdrawals + decisions
         if audience == 'fresh':
             withdrawals = ''.join(f"operator decision: {row['reason']}\n" for row in rulings)
-            decisions = ''.join('operator decision: ' + LEDGER_ID_RE.sub('[finding ID]', note) + '\n' for _, note in notes)
+            clean = [decision for row, text in entries if (decision := self._fresh_decision(row, text))]
+            decisions = ''.join('operator decision: ' + decision + '\n' for decision in clean)
             return ('\n## Operator decisions\n'
                     'The operator owns the work item. Treat these decisions as part of the approved scope; '
                     'do not report the decided point itself as a finding. Review everything else, including '
                     'implementation of the approved behavior, as usual.\n' +
-                    withdrawals + precedence + decisions if rulings or notes else '')
+                    withdrawals + (precedence if len(clean) > 1 else '') + decisions if rulings or clean else '')
         withdrawals = ('\n## Operator withdrawals\n' + '\n'.join(self.operator_ruling_lines()) +
                        '\nNo disposition is due for these withdrawn ids. Do not raise the same objection again as a new finding.\n'
                        if rulings else '')
@@ -6499,7 +6540,7 @@ class Coordinator:
 
     def _mask_guidance(self, text: str) -> str:
         """Mask operator guidance and decisions in one pass, longest first, in fresh prompt checks."""
-        decisions = self.operator_rulings_prompt('fresh')
+        decisions = self.operator_rulings_prompt('fresh') if '## Operator decisions\n' in text else ''
         texts = sorted(self._guidance_texts() + ([decisions] if decisions else []), key=len, reverse=True)
         return re.sub('|'.join(map(re.escape, texts)), '<project-guidance>', text) if texts else text
 
@@ -13487,6 +13528,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--intent-only', action='store_true', help='print an operator intent for confirmation')
     p.add_argument('--replan', action='store_true', help='replace the plan of this parked run and require fresh review')
     p.add_argument('--include-path', action='append', default=[], help='existing changed file to include on the new Git base (repeatable)')
+    p.add_argument('--fresh-for', metavar='ID', help='restate a delivered operator decision that held fresh review')
     p.add_argument('--scope-change', action='store_true', help='end this run and print a successor command; the note text comes from --text or --file')   # V325-NOTE
     p.add_argument('--quiet-progress', action='store_true', help='suppress the per-event progress lines (the final status line and RUN/progress.jsonl stay)')
     p.add_argument('--brief', nargs='?', type=int, const=20, default=None, metavar='N', help='status: print the last N (default 20) progress events instead of state.json')
@@ -13934,6 +13976,12 @@ def status_brief(run_dir: Path, count: int) -> int:
 
 
 def _execute_locked(args: argparse.Namespace) -> int:
+    if args.fresh_for is not None:
+        if (args.action != 'note' or args.replan or args.scope_change or args.include_path or args.intent_only or args.expect):
+            raise ValueError('--fresh-for requires a separate note action')
+        Coordinator(args).restate_for_fresh_review(args.fresh_for, args.text, args.file)
+        print('Restatement saved for fresh review; resume to continue.')
+        return 0
     if args.replan or args.include_path:
         if args.action != 'note' or not args.replan or args.scope_change or args.intent_only or args.expect or bool(args.file) == bool(args.text):
             raise ValueError('use note --replan with exactly one of --text and --file, and optional --include-path')

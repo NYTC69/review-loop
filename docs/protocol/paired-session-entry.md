@@ -315,6 +315,8 @@ Do not pass `--skip-probe`, `--strict` or any `--accept-*` waiver: since v3.7.0 
 For entries other than review-pr, when the user selects the stop-after-gate route, pass `--lifecycle-mode off`.
 The removed `--adversarial-gate off`, `--override-rejection`, `--accept-unverified-claude-author` and
 `--accept-probe-skip` options are refused; `--accept-unverified-codex-cli` prints a NOTE and is ignored.
+If a fresh-review HOLD names a delivered note or rejection, ask the operator to restate the same behavior without the earlier verdict. Save their wording with `note --fresh-for <ID> --text "<requirement>"`, then resume the run.
+
 For an operator-requested uncommitted acceptance, pass `--auto-commit false` on both the intent request and its matching accept command.
 
 Use the enabled gate, and `resume --add-rounds N` or `note --scope-change` at HOLD.
