@@ -139,6 +139,8 @@ class AuthorDeltaHistoryTests(unittest.TestCase):
         self.co.state.update(next='reviewer', exec_rounds=limit)
         self.review(dispositions=[{'id': finding['id'], 'disposition': 'still_open', 'evidence': 'unchanged'}])
         self.assertEqual((self.co.state['status'], self.co.exec_round_limit(), self.shadows), ('HOLD', limit, []))
+        self.assertIsNone(self.co._override_tree())
+        self.assertIn(TEST, self.co.state['hold_reason'])
 
     def test_history_outside_the_change_still_holds(self):
         (self.co.context / 'plan.md').write_text('# Plan\n1. Fix F010 from the earlier review.\n')

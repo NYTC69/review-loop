@@ -51,14 +51,15 @@ class HistoryScanSubjectTests(unittest.TestCase):
     def state(self):
         return json.loads((self.h.run_dir / 'state.json').read_text())
 
-    def test_last_exec_shadow_holds_without_subject(self):
+    def test_last_exec_reword_still_holds_without_subject(self):
         result = self.run_adapter('--auto-split-rounds', 'false', '--max-exec-rounds', '1')
         state = self.state()
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertEqual(state['status'], 'HOLD')
         self.assertEqual([row['answer']['status'] for row in state['turns']
-                          if row['role'] == 'reviewer' and row['phase'] == 'EXEC'], ['APPROVE'])
-        self.assertIn('shadow independence check rejected history in context/delta.patch', state['hold_reason'])
+                          if row['role'] == 'reviewer' and row['phase'] == 'EXEC'], ['APPROVE', 'APPROVE'])
+        self.assertEqual((state['exec_rounds'], state['exec_history_reword']['status']), (1, 'written'))
+        self.assertIn('independence check rejected history in context/delta.patch', state['hold_reason'])
         self.assertEqual(re.findall(r'claude\.py:\d+', state['hold_reason']), ['claude.py:96'])
         self.assertFalse(any(row['role'] == 'shadow' for row in state['turns']))
 

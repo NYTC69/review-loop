@@ -12090,6 +12090,12 @@ class Coordinator:
                     and all(row['source'] == 'independence-scan' for row in blocking))
             if reword_only:
                 self.state['exec_history_reword'] = {'sequence': result['sequence'], 'round': rounds, 'status': 'requested'}
+            elif leak and not secrets and rounds >= limit:
+                # A failed independence check still needs a clean tree. A round-limit HOLD would allow an override.
+                self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
+                self.hold('fresh review independence check rejected history in context/delta.patch: ' + leak[0]['summary']
+                          + '; reword the listed lines in the workspace, then resume for review')
+                return
             split_rows = self._exec_split_rows() if auto_exec and not ruling and not structural else []
             if split_rows:
                 stop_rule = None

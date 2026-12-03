@@ -29,7 +29,7 @@ class OperatorRecoveryTests(unittest.TestCase):
 
     def test_filemode_and_autocrlf_refusal_and_retry(self):
         for key, value, hint in (
-                ('core.fileMode', 'false', 'set it to true and accept again, or abort and commit the tree yourself (auto_commit is frozen at run start)'),
+                ('core.fileMode', 'false', 'set it to true and accept again, or request a new accept intent with --auto-commit false'),
                 ('core.autocrlf', 'input', 'unset it (or set it to false in this repository) and accept again')):
             with self.subTest(key=key), patch.dict('os.environ', {
                     'GIT_CONFIG_GLOBAL': str(self.test_home / '.gitconfig')}):
@@ -41,11 +41,10 @@ class OperatorRecoveryTests(unittest.TestCase):
                     self.git('config', key, value)
                 self.assertEqual(self.git('config', '--get', key), value)
                 self.done(*ON, '--auto-commit', 'true')
-                for extra in ((), ('--auto-commit', 'false')):
-                    refused = self.run_operator_action('accept', *extra)
-                    self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
-                    self.assertIn(hint, refused.stdout)
-                    self.assertTrue(self.state()['config']['auto_commit'])
+                refused = self.run_operator_action('accept')
+                self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+                self.assertIn(hint, refused.stdout)
+                self.assertTrue(self.state()['config']['auto_commit'])
                 self.git('config', key, 'true' if key == 'core.fileMode' else 'false')
                 accepted = self.run_operator_action('accept')
                 self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
@@ -54,19 +53,20 @@ class OperatorRecoveryTests(unittest.TestCase):
                     (self.test_home / '.gitconfig').unlink()
                     self.git('config', '--unset', key)
 
-    def test_sparse_refusal_and_new_run_without_commit(self):
+    def test_sparse_commit_refusal_allows_an_explicit_uncommitted_accept(self):
         self.git('update-index', '--skip-worktree', 'tracked.txt')
         self.done(*ON, '--auto-commit', 'true')
-        refused = self.run_operator_action('accept', '--auto-commit', 'false')
+        before = self.git('rev-parse', 'HEAD')
+        refused = self.run_operator_action('accept')
         self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
-        self.assertIn('abort and commit the tree yourself, or start a new run with auto_commit false (the value is frozen at run start)', refused.stdout)
-        aborted = self.run_operator_action('abort', *ON)
-        self.assertIn('aborted by operator', aborted.stdout)
-        self.run_dir = self.root / 'sparse-new'
-        self.done(*ON, '--auto-commit', 'false')
-        accepted = self.run_operator_action('accept')
+        self.assertIn('auto_commit refuses skip-worktree (sparse) entries', refused.stdout)
+        self.assertIn('request a new accept intent with --auto-commit false', refused.stdout)
+        accepted = self.run_operator_action('accept', '--auto-commit', 'false')
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
         self.assertIsNone(self.state()['acceptance']['delivery']['commit'])
+        self.assertTrue(self.state()['config']['auto_commit'])
+        self.assertEqual(self.git('rev-parse', 'HEAD'), before)
+        self.assertEqual(self.git('ls-files', '-t', 'tracked.txt'), 'S tracked.txt')
 
     def test_real_submodule_start_refusal_and_stop_after_gate_recovery(self):
         source = self.root / 'submodule-source'

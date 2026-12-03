@@ -1184,7 +1184,7 @@ resume reuses is not dispatched again and takes no note. `note` prints which tur
 refused while a turn is active or uncertain, when the invocation budget is
 exhausted, at a PLAN-reviewer wait, at a SECURITY wait, at a gate wait with lifecycle off, and at DONE
 (use `reject`). A note file must be outside the workspace and run directory.
-Use an ordinary note for an in-scope clarification. The coordinator warns when wording could trigger the review-history check if quoted in code. When the only remaining EXEC blocker at the limit is such wording, the author gets one correction and the reviewer checks the resulting tree. This correction consumes invocation budget and leaves the EXEC round count unchanged.
+Use an ordinary note for an in-scope clarification. The coordinator warns when wording could trigger the review-history check if quoted in code. When the only remaining EXEC blocker at the limit is such wording, the author gets one correction and the reviewer checks the resulting tree. This correction consumes invocation budget and leaves the EXEC round count unchanged. If the wording still appears in the change, the run holds with the affected locations. Edit those lines and resume for review.
 
 For changed requirements at an idle delivery HOLD or DONE, run `note --replan --text "updated requirement"`, then `resume` with the original run directory. The prior plan, receipts and state are archived under `replans/`. A new PLAN author and reviewer run before EXEC. The item identity, elapsed deadline, invocation use and unresolved findings carry forward.
 
