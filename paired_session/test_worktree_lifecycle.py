@@ -396,6 +396,9 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertEqual(len(json.loads((self.run_dir / 'state.json').read_text())['turns']), len(state['turns']))
         violating = next(row for row in state['turns'] if row['phase'] == 'FINISH')
         self.assertEqual(violating['discarded'], 'git guard')
+        blocked = self.run_operator_action('note', '--lifecycle-mode', 'on', '--replan', '--text', 'Keep the original scope.')
+        self.assertIn('HOLD: finisher changed HEAD, refs or the index', blocked.stdout)
+        self.assertFalse((self.run_dir / 'replans').exists())
         rc.subprocess.run(['git', 'reset', '-q', '--mixed', 'HEAD~1'], cwd=self.workspace, check=True)   # operator restore
         restored = self.run_operator_action('resume', '--lifecycle-mode', 'on')
         self.assertIn(DONE, restored.stdout, restored.stdout + restored.stderr)

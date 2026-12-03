@@ -54,11 +54,15 @@ class ReviewOnlyEntryTests(unittest.TestCase):
     # --- test 1: creation ----------------------------------------------------------------------------------------------------
     def test_refusals_leave_no_state(self):
         foreign = self.git('commit-tree', self.git('rev-parse', 'HEAD^{tree}'), '-m', 'not an ancestor')
+        parent = self.coordinator('--run-dir', str(self.root / 'delivery-parent'))
+        parent.args.action = 'note'
+        parent.scope_change('Also reject floats.', None)
         cases = [((), 'nothing to review: the workspace tree equals the review base'),
                  (('--base', 'no-such-ref'), '--base no-such-ref does not name a commit'),
                  (('--base', foreign), 'is not an ancestor of HEAD'),
                  (('--stop-after-plan',), 'has no PLAN phase'),
-                 (('--supersedes', str(self.root / 'parent')), "a scope-change successor keeps its parent's entry")]
+                 (('--supersedes', str(self.root / 'missing-parent')), 'cannot read parent state.json'),
+                 (('--supersedes', str(parent.run_dir)), "a scope-change successor keeps its parent's entry")]
         for extra, message in cases:
             with self.subTest(extra=extra):
                 if extra:

@@ -476,6 +476,9 @@ AUTH_FAILURE_RE = re.compile(r'(?i)\bunauthorized \(401\)|(?-i:\bUNAUTHENTICATED
                              r'"code"\s*:\s*40[13]\b')
 
 
+WRITER_GIT_RESTORE = "changed HEAD, refs or the index; restore the recorded baseline or abort"
+
+
 class WriterGitGuard(RuntimeError):
     """A lifecycle writer changed HEAD, refs or the index (D8): the run HOLDs; a writer leg never treats it as a failed attempt."""
 
@@ -5187,6 +5190,7 @@ class Coordinator:
         return command()
 
     def replan(self, text: str, selected: list[str]) -> str:
+        self._require_writer_git_restored()
         old = self.state
         if (old.get('status') not in ('HOLD', 'DONE') or old.get('active') or old.get('uncertain_active') or old.get('rate_limit_wait')
                 or old.get('scope_change_intent') or old.get('delivery_pending')
@@ -8973,13 +8977,21 @@ class Coordinator:
                      and not turn.get('discarded') and turn.get('sequence', 0) > base['sequence']
                      and isinstance(turn.get('answer'), dict)), None) if base else None
 
+    def _require_writer_git_restored(self) -> None:
+        # A recorded writer violation needs restoration before a moved HEAD can become a replan base.
+        reason = self.state.get('hold_reason', '')
+        base = (self.state.get('lifecycle') or {}).get('writer_git')
+        if self.state.get('status') == 'HOLD' and base and WRITER_GIT_RESTORE in reason:
+            if self._writer_git_state() != {key: base[key] for key in ('head', 'branch', 'index')}:
+                raise WriterGitGuard(reason)
+
     def _check_lifecycle_writer_git(self, phase: str, base: dict, label: str, cause=None) -> None:
         if self._writer_git_state() != {key: base[key] for key in ('head', 'branch', 'index')}:
             for turn in self.state['turns']:
                 if turn.get('phase') == phase and turn.get('sequence', 0) > base['sequence']:
                     turn.setdefault('discarded', 'git guard')
             self.save()
-            raise WriterGitGuard(f'{label} changed HEAD, refs or the index; restore the recorded baseline or abort'
+            raise WriterGitGuard(f'{label} {WRITER_GIT_RESTORE}'
                                  + (f' (the turn failed: {cause})' if cause else ''))
 
     def _lifecycle_writer(self, request: dict, label: str, prompt) -> dict:
@@ -12974,6 +12986,7 @@ class Coordinator:
         to_author = getattr(self.args, 'to_author', False)
         if self.state['status'] in ('ACCEPTED', 'CLOSED', 'REPORTED'):
             return self.state['status']
+        self._require_writer_git_restored()
         if (self.state['status'] in ('HOLD', 'DONE') and self.state.get('base_commit')
                 and not (self.state.get('review_only') or self.state.get('active') or self.state.get('uncertain_active')
                          or self.state.get('delivery_pending') or (self.evidence / 'delivery-commit.json').exists())):

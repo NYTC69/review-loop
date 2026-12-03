@@ -243,6 +243,7 @@ class RepositoryAttributesTests(unittest.TestCase):
 
 def delivery_fixture(root):
     co = executor(root, 'true')
+    co.accept_without_commit = False   # simulate the ordinary committing accept in this constructor-free fixture
     co.internal = co.run_dir / 'internal'
     co.internal.mkdir()
     co.workitem = co.run_dir / 'work-item.md'
