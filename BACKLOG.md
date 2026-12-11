@@ -1,4 +1,4 @@
-**Last updated**: 2026-12-03
+**Last updated**: 2026-12-11
 
 ## P0 — blocker / must-do-now
 
@@ -6,7 +6,8 @@
 
 ## P2 — normal
 
-(none)
+- attach-verification silently accepts a record whose `--command` differs from the configured test command, so the record never counts and the run keeps HOLDing with "EXEC APPROVE needs test evidence" (from poker-tools TEXT2 run f618f99c, v3.24.0, 2026-12-11): `command_invokes_test` needs an exact string match, the configured command was `/bin/bash <run>/test.sh` and the operator attached `bash <run>/test.sh`. `status` showed the records as `current` and `shown_to_reviewer: true`, and the reviewer even withdrew the sandbox `test-failure` finding citing the record, yet the coordinator kept converting APPROVE to REVISE + TEST_EVIDENCE_HOLD three times. Fix: refuse (or warn and print the configured command) at attach time when `--command` does not match, and name the mismatch in the TEST_EVIDENCE_HOLD reason when a current record exists for the tree but does not match. Also: `withdraw-findings` is refused at TEST_EVIDENCE_HOLD, so there is no operator escape hatch for a coordinator-raised `test-failure` row there. (added 2026-12-11)
+- `resume --add-rounds N` at a PLAN/EXEC round-limit HOLD delivers stale finding text to the author (from poker-news-bot run d96cf0be, 84247da, 2026-12-11; report ~/3Cats/poker-news-bot/.compass/results/2026-12-10_review_leftovers/rl_issue_round_limit_extension.md): `worktree_lifecycle.delivered_findings` copies only id/severity/file/summary/failure_scenario, so the `round-limit-extension` delivery omits each finding's latest `status_history` still_open evidence; the author repeated wording-only edits for two extension rounds. Fix: carry the latest reviewer evidence per finding in every delivered_findings delivery. Same report, lower priority: terminal actions such as `abort` are refused with "resume configuration differs: max_invocations" unless every original CLI flag is repeated (read the frozen config); no PLAN-author note at a PLAN round-limit HOLD (feature); a queued gate-vendor change applied before the gate's first dispatch (feature). (added 2026-12-11)
 
 ## P3 — nice to have / someday
 
