@@ -5012,13 +5012,20 @@ class Coordinator:
     def hold(self, reason: str, terminal_kind: Optional[str] = None, rate_limited: bool = False) -> str:
         if self.state.get('status') in ('ACCEPTED', 'ABORTED', 'CLOSED', 'REPORTED'):
             return self.state['status']
-        if reason.startswith(TEST_EVIDENCE_HOLD) and self.args.test_command and self.state.get('operator_verifications'):
-            records = opv.current_for_acceptance(self, git_snapshot(self.workspace)[0])
-            mismatch = next((row for row in reversed(records)
-                             if not command_invokes_test(row['command'], self.args.test_command)), None)
-            if mismatch:
-                reason += (f". Attached verification {mismatch['id']} command `{mismatch['command']}` does not match "
-                           f"the configured test command:\n{self.args.test_command}")
+        report_mode = (self.state.get('config') or {}).get('review_report')
+        if reason.startswith(TEST_EVIDENCE_HOLD) and self.args.test_command:
+            if report_mode:
+                reason = reason.replace(TEST_EVIDENCE_HOLD,
+                                        'EXEC needs evidence of a successful configured test (round rule R5, no round is used). '
+                                        + REPORT_TEST_EVIDENCE_GUIDANCE, 1)
+                reason += f'\nConfigured test command:\n{self.args.test_command}'
+            elif self.state.get('operator_verifications'):
+                records = opv.current_for_acceptance(self, git_snapshot(self.workspace)[0])
+                mismatch = next((row for row in reversed(records)
+                                 if not command_invokes_test(row['command'], self.args.test_command)), None)
+                if mismatch:
+                    reason += (f". Attached verification {mismatch['id']} command `{mismatch['command']}` does not match "
+                               f"the configured test command:\n{self.args.test_command}")
         if reason == 'rejected-tree':
             author = next((r for r in reversed(self.state['turns']) if r.get('role') == 'author'), {})
             self.state['rejected_tree_hold'] = {'tree_sha256': git_snapshot(self.workspace)[0],
@@ -5052,7 +5059,7 @@ class Coordinator:
             self.state['rate_limit'] = {key: last.get(key) for key in ('role', 'phase', 'sequence', 'reset_hint')}
         else:
             self.state.pop('hold_kind', None); self.state.pop('rate_limit', None)
-        if (self.state.get('config') or {}).get('review_report'):
+        if report_mode:
             self._report_mark(False, reason)
             self._write_review_report()
         if terminal_kind:
@@ -5061,7 +5068,7 @@ class Coordinator:
             self.state.pop('terminal_hold_kind', None)
         self.state['active'] = None
         self.save()
-        if reason.startswith('invocation limit reached') and not (self.state.get('config') or {}).get('review_report'):
+        if reason.startswith('invocation limit reached') and not report_mode:
             cap = (self.state.get('config') or {}).get('max_invocations')
             print(f'NOTE: resume with a higher --max-invocations; attach-verification and the other operator actions keep '
                   f'the saved cap: omit --max-invocations there, or pass --max-invocations {cap}')

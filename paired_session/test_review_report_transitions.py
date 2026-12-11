@@ -110,6 +110,42 @@ class ReviewReportTransitionTests(unittest.TestCase):
         self.assertTrue(any(f['source'] == 'fresh-shadow' and f['status'] == 'open'
                             for f in state['finding_ledger']))
 
+    def test_failed_shadow_revise_hold_names_the_test_the_role_must_run(self):
+        self.change()
+        configured = 'python3 -m unittest'
+        mismatched = configured + ' -v'
+        flags = (*FLAGS, '--reviewer-vendor', 'codex')
+        held = self.run_coordinator(*flags, env={'FAKE_MISSING_OBSERVED': '1'})
+        self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
+
+        log = self.root / 'host-test.log'
+        log.write_text('Ran 1 test\nOK\n')
+        for command in (mismatched, configured):
+            attached = self.run_operator_action('attach-verification', '--command', command, '--exit-code', '0',
+                                                '--log', str(log), '--log-sha256', hashlib.sha256(log.read_bytes()).hexdigest(),
+                                                '--note', 'ran on the host')
+            self.assertEqual(attached.returncode, 0, attached.stdout + attached.stderr)
+
+        (self.root / 'reviewer-EXEC.json').write_text(json.dumps([{'observed_test': {'exit_code': 0, 'output': 'OK'}}]))
+        (self.root / 'shadow-EXEC.json').write_text(json.dumps([{
+            'status': 'REVISE', 'observed_test': {'exit_code': 1, 'output': 'FAILED fake test'},
+        }]))
+        held = self.run_operator_action('resume', *flags, env={'FAKE_CONVERGE_RESPONSES': str(self.root)})
+        self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
+        state = self.state()
+        shadow = state['turns'][-1]
+        self.assertEqual((shadow['role'], shadow['phase'], shadow.get('answer', {}).get('status')),
+                         ('shadow', 'EXEC', 'REVISE'), held.stdout + held.stderr)
+        self.assertTrue(any(row['command'] == configured and row['exit_code'] == 1 for row in shadow['observed_commands']))
+        self.assertEqual([(row['command'], row['status']) for row in state['operator_verifications']],
+                         [(mismatched, 'current'), (configured, 'current')])
+
+        reason = state['hold_reason']
+        self.assertIn('the role must run the configured test itself', reason)
+        self.assertIn('Configured test command:\n' + configured, reason)
+        self.assertNotIn('attach-verification', reason)
+        self.assertNotIn(mismatched, reason)
+
     def test_category_a_void_restores_once_and_holds_on_a_second_violation(self):
         for strict in (True, False):
             for once in (True, False):
