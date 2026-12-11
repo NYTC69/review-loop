@@ -224,6 +224,7 @@ ROUND_LIMIT_REASONS = ('PLAN round limit reached', 'EXEC round limit reached', '
 REVIEW_LIMIT_REASONS = ROUND_LIMIT_REASONS[:3] + (GATE_SPLIT_REASON, HARD_CAP_REASON)   # held at a review: an extension goes to the author
 TEST_EVIDENCE_GUIDANCE = ('. If the sandbox cannot run it, run the configured test command on the host, record it with '
                           'attach-verification, then resume')   # S3 R2 F8: the same recovery as TEST_EVIDENCE_HOLD
+REPORT_TEST_EVIDENCE_GUIDANCE = 'In report mode, the role must run the configured test itself.'
 TEST_EVIDENCE_HOLD = ('EXEC APPROVE needs test evidence the role sandbox could not produce (round rule R5: no round is used): '
                       'run the configured test command on the host, record it with attach-verification, then resume (the '
                       'reviewer reviews the same tree again); if the failure is real, fix it in the workspace and resume')
@@ -2784,15 +2785,28 @@ def gate_answer_error(answer, scoped=False) -> str:
                 or type(row.get('met')) is not bool or not isinstance(row.get('evidence'), str)
                 or not row['evidence'].strip()):
             return f'criteria[{index}] needs a quoted criterion, met true/false and evidence'
-    for index, item in enumerate(items):
-        if not isinstance(item, dict):
-            return f'fail_items[{index}] is not an object'
-        if wrong := [key for key in ('basis', 'criterion', 'blocking_class', *GATE_ITEM_FIELDS)
-                     if not isinstance(item.get(key), str)]:
-            return f'fail_items[{index}] needs string keys: ' + ', '.join(wrong)
-        if scoped and item['basis'] == 'blocking-class':
-            if error := context_reachability_error(item, require_evidence=True):
-                return error
+    groups = [('fail_items', items)]
+    if scoped and isinstance(advisories := answer.get('advisory_items'), list):
+        groups.append(('advisory_items', advisories))
+    for group, rows in groups:
+        for index, item in enumerate(rows):
+            label = f'{group}[{index}]'
+            if not isinstance(item, dict):
+                return f'{label} is not an object'
+            if group == 'fail_items' and (wrong := [key for key in ('basis', 'criterion', 'blocking_class', *GATE_ITEM_FIELDS)
+                                                   if not isinstance(item.get(key), str)]):
+                return f'{label} needs string keys: ' + ', '.join(wrong)
+            blocking = item.get('basis') == 'blocking-class'
+            blocking_class = item.get('blocking_class')
+            if blocking_class not in GATE_BLOCKING_CLASSES and (blocking or blocking_class != ''):
+                return f'{label} needs blocking_class ' + '|'.join(GATE_BLOCKING_CLASSES) + ('' if blocking else ' or empty')
+            if scoped:
+                assessment = item.get('context_reachability')
+                if assessment not in CONTEXT_REACHABILITY and (blocking or assessment != ''):
+                    return (f'{label}: context_reachability must be supported or theoretical'
+                            + ('' if blocking else ' or empty'))
+                if group == 'fail_items' and blocking and (error := context_reachability_error(item, require_evidence=True)):
+                    return f'{label}: {error}'
     if answer['verdict'] == 'PASS':
         if unmet := [str(row['criterion']).strip() for row in criteria if not row['met']]:
             return 'PASS with an unmet criterion: ' + '; '.join(unmet)[:300]
@@ -2809,8 +2823,6 @@ def gate_answer_error(answer, scoped=False) -> str:
         basis = item.get('basis')
         if basis == 'criterion' and not str(item.get('criterion') or '').strip():
             return f'{label} (basis criterion) has no quoted criterion'
-        if basis == 'blocking-class' and item.get('blocking_class') not in GATE_BLOCKING_CLASSES:
-            return f'{label} (basis blocking-class) needs blocking_class ' + '|'.join(GATE_BLOCKING_CLASSES)
         if basis not in ('criterion', 'blocking-class'):
             return f'{label} needs basis criterion or blocking-class'
         if missing := [key for key in GATE_ITEM_FIELDS if not str(item.get(key) or '').strip()]:
@@ -8752,9 +8764,10 @@ class Coordinator:
                     if failed is not None:
                         # The test shortfall rejects approval, while the completed failure remains an observation.
                         receipt.update(answer=answer, error_kind='test_evidence_shortfall')
+                    guidance = '. ' + REPORT_TEST_EVIDENCE_GUIDANCE if report_mode else TEST_EVIDENCE_GUIDANCE
                     raise TestEvidenceShortfall(f'{role} EXEC approval lacks an observed successful configured test command'
                                      + (cause or ('; the configured test was not observed to completion (no exit status when '
-                                                    'the turn ended)' if unfinished else '')) + TEST_EVIDENCE_GUIDANCE)
+                                                    'the turn ended)' if unfinished else '')) + guidance)
             if not fresh:
                 if session:
                     self.state['sessions'][role] = session
@@ -11090,7 +11103,8 @@ class Coordinator:
             'context': "The quality writers' change was rolled back; these findings are about the current tree.",
             'findings': [{**{key: row.get(key, '') for key in
                             (('id', 'severity', 'file', 'body') if row['source'] == 'adversarial-gate' else
-                             ('id', 'severity', 'file', 'summary', 'failure_scenario'))}, 'source': row['source']}
+                             ('id', 'severity', 'file', 'summary', 'failure_scenario'))},
+                          'source': row['source'], **worktree_lifecycle.latest_review_fields(row)}
                          for row in rows],
         }, ensure_ascii=False)
 
@@ -14095,8 +14109,10 @@ def _execute_locked(args: argparse.Namespace) -> int:
     if args.action == 'attach-verification':
         print('VERIFICATION: ' + opv.attach(co, args, git_snapshot(co.workspace)[0], atomic_json))
         if args.test_command and not command_invokes_test(args.command, args.test_command):
+            guidance = (REPORT_TEST_EVIDENCE_GUIDANCE if co.state['config'].get('review_report') else
+                        'To provide configured-test evidence, attach that exact command.')
             print('WARNING: --command does not match the configured test command:\n' + args.test_command
-                  + '\nThis record can supplement the review. To provide configured-test evidence, attach that exact command.')
+                  + '\nThis record can supplement the review. ' + guidance)
         return 0
     if args.action == 'accept':
         status = co.accept()

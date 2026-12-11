@@ -364,15 +364,17 @@ def specialist_prompt(name, body, test_command, owned, protocol, change='the unc
             'Return only JSON matching the supplied schema.')
 
 
+def latest_review_fields(row: dict) -> dict:
+    """Select the latest reviewer evidence after the finding opened, if any."""
+    for entry in reversed(row.get('status_history', [])[1:]):
+        if (entry.get('status') in ('still_open', 'reopened') and entry.get('evidence')
+                and entry.get('actor') not in ('operator', 'coordinator')):
+            return {'latest_review': {'round': entry['round'], 'evidence': entry['evidence']}}
+    return {}
+
+
 def delivered_findings(source, rows):
     """The delivered review for an author repair turn (same shape as the gate's)."""
-    findings = []
-    for row in rows:
-        finding = {key: row.get(key, '') for key in ('id', 'severity', 'file', 'summary', 'failure_scenario')}
-        for entry in reversed(row.get('status_history', [])[1:]):
-            if (entry.get('status') in ('still_open', 'reopened') and entry.get('evidence')
-                    and entry.get('actor') not in ('operator', 'coordinator')):
-                finding['latest_review'] = {'round': entry['round'], 'evidence': entry['evidence']}
-                break
-        findings.append(finding)
+    fields = ('id', 'severity', 'file', 'summary', 'failure_scenario')
+    findings = [{**{key: row.get(key, '') for key in fields}, **latest_review_fields(row)} for row in rows]
     return json.dumps({'source': source, 'status': 'REVISE', 'findings': findings}, ensure_ascii=False)

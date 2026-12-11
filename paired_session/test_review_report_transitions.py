@@ -1,4 +1,5 @@
 """LG2-a2: report-only EXEC/gate/POLISH-Q transitions and applicable permission probes."""
+import hashlib
 import json
 import os
 import subprocess
@@ -65,6 +66,34 @@ class ReviewReportTransitionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.state()['status'], 'REPORTED')
         self.assertEqual(self.state()['turns'], state['turns'])
+
+    def test_host_verification_warning_says_the_report_role_must_run_the_test(self):
+        self.change()
+        configured = 'python3 -m unittest'
+        env = {'FAKE_MISSING_OBSERVED': '1'}
+        held = self.run_coordinator(*FLAGS, env=env)
+        self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
+        reason = 'reviewer EXEC approval lacks an observed successful configured test command'
+        self.assertIn(reason, self.state()['hold_reason'])
+
+        log = self.root / 'host-test.log'
+        log.write_text('Ran 1 test\nOK\n')
+        verification = ('--exit-code', '0', '--log', str(log), '--log-sha256', hashlib.sha256(log.read_bytes()).hexdigest(),
+                        '--note', 'ran on the host')
+        mismatch = self.run_operator_action('attach-verification', '--command', configured + ' -v', *verification)
+        self.assertEqual(mismatch.returncode, 0, mismatch.stdout + mismatch.stderr)
+        self.assertIn('WARNING: --command does not match the configured test command:\n' + configured, mismatch.stdout)
+        guidance = 'the role must run the configured test itself'
+        self.assertIn(guidance, mismatch.stdout)
+        self.assertNotIn('attach that exact command', mismatch.stdout)
+
+        exact = self.run_operator_action('attach-verification', '--command', configured, *verification)
+        self.assertEqual(exact.returncode, 0, exact.stdout + exact.stderr)
+        held = self.run_operator_action('resume', env=env)
+        self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
+        self.assertIn(reason, self.state()['hold_reason'])
+        self.assertIn(guidance, self.state()['hold_reason'])
+        self.assertNotIn('attach-verification', self.state()['hold_reason'])
 
     def test_gate_request_changes_still_runs_polish_q_and_keeps_findings_open(self):
         self.change()

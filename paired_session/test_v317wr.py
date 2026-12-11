@@ -141,6 +141,51 @@ class WriterRollbackTests(unittest.TestCase):
         self.assertEqual(state['exec_rounds'], 2)   # WI-GATE1 R5: the replay review used no round
         self.assertFalse(state.get('round_extensions'))
 
+    def assert_latest_review_after_writer_rollback(self, source, cap, route, *, to_author=False):
+        self.change()
+        flags = (*d09.RUN, '--max-exec-rounds', cap)
+        env = {'FAKE_WRITER_WRITE': 'simplifier', 'FAKE_WRITER_FILE': 'writer_note.py',
+               'FAKE_WRITER_BLOCK_SOURCE': 'reviewer', 'FAKE_EXEC_STILL_OPEN': 'original change still needs repair'}
+        hold_marker = self.root / 'hold-next-review'
+        env['FAKE_EXEC_HOLD_IF_FILE'] = str(hold_marker)
+        rollback = rc.Coordinator._writer_review_rollback
+
+        def hold_after_rollback(co, *args):
+            result = rollback(co, *args)
+            if result and to_author:
+                hold_marker.touch()
+            return result
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(rc.Coordinator, '_writer_review_rollback', hold_after_rollback):
+            co = rc.Coordinator(rc.parser().parse_args(self.command(*flags)[2:]))
+            self.assertEqual(co.drive(), 'HOLD')
+        before = self.state()
+        self.assertEqual(before['next'], 'reviewer')
+        self.assertEqual(before['lifecycle']['quality_writers']['simplifier']['state'], 'rolled-back:review')
+        [row] = [row for row in before['finding_ledger'] if row['status'] == 'open']
+        latest = row['status_history'][-1]
+        self.assertEqual((latest['status'], latest['evidence']), ('still_open', 'fake: not addressed'))
+        if to_author:
+            noted = self.run_operator_action('note', *flags, '--text', 'Cover the remaining input case.')
+            self.assertEqual(noted.returncode, 0, noted.stdout + noted.stderr)
+        done = self.run_operator_action('resume', *flags, *route)
+        self.assertIn(d09.DONE, done.stdout, done.stdout + done.stderr)
+        turn = next(turn for turn in self.state()['turns'] if turn['sequence'] > before['sequence'])
+        self.assertEqual((turn['role'], turn['phase']), ('author', 'EXEC'))
+        prompt = (self.run_dir / 'evidence' / f"{turn['sequence']:03d}-exec-author.prompt.txt").read_text()
+        review = json.loads(prompt.split('Delivered review:\n', 1)[1].splitlines()[0])
+        self.assertEqual(review['source'], source)
+        self.assertIn("quality writers' change was rolled back", review['context'])
+        [finding] = review['findings']
+        self.assertEqual((finding['id'], finding['summary']), (row['id'], row['summary']))
+        self.assertEqual(finding.get('latest_review'), {'round': latest['round'], 'evidence': latest['evidence']})
+
+    def test_add_rounds_delivers_latest_review_after_writer_rollback(self):
+        self.assert_latest_review_after_writer_rollback('round-limit-extension', '2', ('--add-rounds', '1'))
+
+    def test_to_author_delivers_latest_review_after_writer_rollback(self):
+        self.assert_latest_review_after_writer_rollback('operator-to-author', '3', ('--to-author',), to_author=True)
+
     def test_stop_after_gate_route_repair_is_unchanged_by_writer_rollback(self):
         # Invariance check: writers only run with lifecycle on; this off-route check also passes without V317.
         done = self.run_coordinator('--lifecycle-mode', 'off', '--shadow', 'off',

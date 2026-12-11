@@ -619,6 +619,47 @@ class ConvergeTests(TestCase):
                 [(_, recorded_reason)] = rc.gate_items(answer, scoped=True)
                 self.assertEqual(recorded_reason, reason)
 
+    def test_gate_validates_raw_item_domains_for_both_verdicts(self):
+        criterion = gate_item(basis='criterion', criterion='Reject bool input', blocking_class='',
+                              context_reachability='', reachability='')
+        blocking = gate_item(assessment='theoretical')
+        for scoped, verdict, key, item, field, value in (
+                (False, 'FAIL', 'fail_items', criterion, 'blocking_class', 'major'),
+                (True, 'FAIL', 'fail_items', criterion, 'context_reachability', 'unknown'),
+                (True, 'PASS', 'advisory_items', criterion, 'context_reachability', 'unknown'),
+                (True, 'PASS', 'advisory_items', criterion, 'blocking_class', 'major'),
+                (True, 'PASS', 'advisory_items', blocking, 'context_reachability', ''),
+                (True, 'FAIL', 'advisory_items', blocking, 'blocking_class', ''),
+        ):
+            with self.subTest(scoped=scoped, verdict=verdict, key=key, field=field, value=value):
+                answer = {'verdict': verdict, 'fail_items': [], 'advisory_items': [], 'criteria': [],
+                          'verified_claims': [], 'self_run_evidence': []}
+                answer[key] = [{**item, field: value}]
+                self.assertRegex(rc.gate_answer_error(answer, scoped), rf'{key}\[0\].*{field}')
+
+    def test_resume_redispatches_a_saved_theoretical_fail_with_an_invalid_blocking_class(self):
+        self.scope()
+        bad = {'verdict': 'FAIL', 'fail_items': [], 'advisory_items': [gate_item('major', 'theoretical')]}
+        env = self.script(gate_EXEC=[bad, {}])
+        co = rc.Coordinator(self.args(*OFF))
+        invoke = co.invoke
+
+        def stop_after_gate(role, *args, **kwargs):
+            result = invoke(role, *args, **kwargs)
+            if role == 'gate':
+                raise RuntimeError('interrupted after gate receipt')
+            return result
+
+        with mock.patch.dict(os.environ, env), mock.patch.object(co, 'invoke', side_effect=stop_after_gate):
+            self.assertEqual(co.drive(), 'HOLD')
+        [saved] = self.role_turns('gate')
+        self.assertEqual(saved['answer']['advisory_items'][0]['blocking_class'], 'major')
+        self.assertIsNone(saved.get('gate_malformed'))
+
+        self.assert_done(self.run_operator_action('resume', *OFF, env=env))
+        self.assertEqual([gate['answer']['verdict'] for gate in self.role_turns('gate')], ['FAIL', 'PASS'])
+        self.assertEqual(self.state()['finding_ledger'], [])
+
     def test_gate_retries_supported_fail_advisory_with_empty_basis_then_holds(self):
         self.scope()
         answer = {'verdict': 'FAIL', 'fail_items': [], 'advisory_items': [gate_item(basis='')],
