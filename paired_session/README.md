@@ -1222,6 +1222,10 @@ The record (command, cwd inside the workspace, exit code, log SHA-256, time, ope
 binds to the current workspace snapshot digest. The log must lie outside the workspace and run directory and
 match `--log-sha256`. The coordinator copies it to `evidence/operator-verification-V<n>.log`.
 
+If `--command` differs from the run's configured test command, the attachment is saved as supplemental evidence.
+The command prints a warning with the exact configured command to use for test proof. A test-evidence HOLD also
+identifies a mismatched record that is still current for the tree and prints the configured command.
+
 The EXEC reviewer, shadow, gate, POLISH-Q specialists, DOCS reviewer and SECURITY reviewer use the latest
 completed tool observation from a validated read-only turn on the same tree for the exact configured test command.
 An eligible failure supersedes an earlier observed pass. An intact host log with exit code 0 for that command

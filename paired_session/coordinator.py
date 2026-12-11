@@ -2741,7 +2741,8 @@ def gate_schema(scoped=False) -> dict:
     item = {'type': 'object', 'properties': {
         'basis': {'type': 'string', 'enum': ['criterion', 'blocking-class']},
         'criterion': {'type': 'string'},
-        'blocking_class': {'type': 'string', 'enum': [*GATE_BLOCKING_CLASSES, '']},
+        'blocking_class': {'type': 'string', 'description': 'Empty for a criterion item. Otherwise one of '
+                           + ', '.join(GATE_BLOCKING_CLASSES) + '.'},
         'evidence': {'type': 'string'}, 'smallest_change': {'type': 'string'}, 'proof': {'type': 'string'},
     }, 'required': ['basis', 'criterion', 'blocking_class', 'evidence', 'smallest_change', 'proof'],
         'additionalProperties': False}
@@ -2758,7 +2759,8 @@ def gate_schema(scoped=False) -> dict:
         'additionalProperties': False}
     if scoped:
         item['properties'].update(
-            context_reachability={'type': 'string', 'enum': ['', *CONTEXT_REACHABILITY]},
+            context_reachability={'type': 'string', 'description': 'Use supported or theoretical for a blocking-class item. '
+                                  'A criterion item may leave this empty.'},
             reachability={'type': 'string'})
         item['required'] += ['context_reachability', 'reachability']
         schema['properties']['advisory_items'] = {'type': 'array', 'items': item}
@@ -3278,13 +3280,24 @@ class Coordinator:
             if getattr(self.args, 'max_rate_limit_wait_explicit', False) and self.args.max_rate_limit_wait != saved_wait:
                 raise ValueError('resume configuration differs: max_rate_limit_wait')
             self.args.max_rate_limit_wait = saved_wait
-            if self.args.action in ('accept', 'reject', 'withdraw-findings', 'note', 'attach-verification'):
+            if self.args.action in ('accept', 'reject', 'withdraw-findings', 'note', 'attach-verification', 'abort'):
                 if Path(self.state['workspace']) != self.workspace or Path(self.state['workitem']) != self.workitem:
                     raise ValueError('accept/reject workspace/workitem differs from state')
                 if (getattr(self.args, 'max_invocations_explicit', False) and
                         self.args.max_invocations != self.state['config']['max_invocations']):
                     raise ValueError('resume configuration differs: max_invocations')
-                saved = self._restore_role_policy(getattr(self.args, 'explicit_role_flags', ()))
+                explicit = getattr(self.args, 'explicit_role_flags', ())
+                if self.args.action == 'abort':
+                    checked = [key for key in ROLE_EFFORT_DESTS if key in explicit]
+                    if getattr(self.args, 'max_exec_rounds_explicit', False):
+                        checked.append('max_exec_rounds')
+                    if any(arg == '--reviewer-command' or arg.startswith('--reviewer-command=')
+                           for arg in getattr(self.args, 'raw_argv', ())):
+                        checked.append('reviewer_command')
+                    for key in checked:
+                        if getattr(self.args, key) != self.state['config'][key]:
+                            raise ValueError('resume configuration differs: ' + key)
+                saved = self._restore_role_policy(explicit)
                 for key, value in saved.items():
                     if key == 'gate_prompt':
                         self.args.gate_prompt = saved_gate_prompt_path(value)
@@ -4210,7 +4223,7 @@ class Coordinator:
                 raise RuntimeError(reason)
             if current != value:
                 if key == 'gate_prompt' and all(str(v).startswith('<bundled-default>:') for v in (value, current)):
-                    refreeze_gate_prompt = self.args.action != 'abort'   # abort ends the run and dispatches nothing
+                    refreeze_gate_prompt = True
                     continue   # every other key is still compared before anything is recorded
                 raise ValueError(('role models are fixed for this run: ' if key in ROLE_DESTS else
                                   'resume configuration differs: ') + key)
@@ -4236,7 +4249,7 @@ class Coordinator:
             self._refreeze_known_failures(declared, reseal=reseal_known)
         if refreeze_gate_prompt:
             self._refreeze_bundled_gate_prompt()
-        if refreeze_commands and self.args.action != 'abort':
+        if refreeze_commands:
             self._refreeze_reviewer_commands(current_config['workitem_reviewer_commands'])
         if allow_overrides:
             self._switch_dispatch_manifest(saved)
@@ -4987,6 +5000,13 @@ class Coordinator:
     def hold(self, reason: str, terminal_kind: Optional[str] = None, rate_limited: bool = False) -> str:
         if self.state.get('status') in ('ACCEPTED', 'ABORTED', 'CLOSED', 'REPORTED'):
             return self.state['status']
+        if reason.startswith(TEST_EVIDENCE_HOLD) and self.args.test_command and self.state.get('operator_verifications'):
+            records = opv.current_for_acceptance(self, git_snapshot(self.workspace)[0])
+            mismatch = next((row for row in reversed(records)
+                             if not command_invokes_test(row['command'], self.args.test_command)), None)
+            if mismatch:
+                reason += (f". Attached verification {mismatch['id']} command `{mismatch['command']}` does not match "
+                           f"the configured test command:\n{self.args.test_command}")
         if reason == 'rejected-tree':
             author = next((r for r in reversed(self.state['turns']) if r.get('role') == 'author'), {})
             self.state['rejected_tree_hold'] = {'tree_sha256': git_snapshot(self.workspace)[0],
@@ -14074,6 +14094,9 @@ def _execute_locked(args: argparse.Namespace) -> int:
         return 0
     if args.action == 'attach-verification':
         print('VERIFICATION: ' + opv.attach(co, args, git_snapshot(co.workspace)[0], atomic_json))
+        if args.test_command and not command_invokes_test(args.command, args.test_command):
+            print('WARNING: --command does not match the configured test command:\n' + args.test_command
+                  + '\nThis record can supplement the review. To provide configured-test evidence, attach that exact command.')
         return 0
     if args.action == 'accept':
         status = co.accept()
@@ -14157,7 +14180,8 @@ def main(argv=None) -> int:
         return 2
     try:
         raw_argv = fill_from_run(raw_argv, known.action, known.run_dir)   # WI-ROR: `stop --run-dir RUN` on its own
-        args = configure_parser(cli_parser, raw_argv).parse_args(raw_argv)
+        saved_abort = known.action == 'abort' and known.run_dir and (Path(known.run_dir).expanduser() / 'state.json').is_file()
+        args = configure_parser(cli_parser, raw_argv, ignore_profile=saved_abort).parse_args(raw_argv)
         refuse_removed_options(args)
         if args.fast_plan and args.action != 'run':
             raise ValueError('--fast-plan is only for run')

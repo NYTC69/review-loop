@@ -176,6 +176,32 @@ class GeminiAuthorRunTests(unittest.TestCase):
         self.assertEqual({(t['role'], t['vendor']) for t in state['turns']},
                          {('author', 'gemini'), ('reviewer', 'claude'), ('shadow', 'claude'), ('gate', 'gemini')})
 
+    def test_gemini_role_answer_schemas_have_no_empty_enum_members(self):
+        profile = self.root / 'operator.json'
+        profile.write_text(json.dumps({'usage_context': 'single-user local tool'}))
+        done = self.run_coordinator(*GEMINI_AUTHOR, *tgv.GEMINI_REVIEWER, '--gemini-bin', str(self.fake_gemini_cli()),
+                                    '--config', str(profile), '--lifecycle-mode', 'off')
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        turns = self.state()['turns']
+        self.assertEqual({(turn['role'], turn['vendor']) for turn in turns},
+                         {(role, 'gemini') for role in ('author', 'reviewer', 'shadow', 'gate')})
+
+        def empty_enums(node, path=()):
+            if isinstance(node, dict):
+                if '' in node.get('enum', []):
+                    yield '.'.join(path)
+                for key, value in node.items():
+                    yield from empty_enums(value, (*path, key))
+            elif isinstance(node, list):
+                for index, value in enumerate(node):
+                    yield from empty_enums(value, (*path, str(index)))
+
+        for line in self.log.read_text().splitlines():
+            argv = json.loads(line)['args']
+            schema = Path(argv[argv.index('--json-schema') + 1])
+            with self.subTest(schema=schema.name):
+                self.assertEqual(list(empty_enums(json.loads(schema.read_text()))), [])
+
     def test_gemini_author_repairs_the_default_gemini_gates_failure(self):
         done = self.run_coordinator(*GEMINI_AUTHOR, '--gemini-bin', str(self.fake_gemini_cli()),
                                     '--lifecycle-mode', 'off', '--shadow', 'off', env={'FAKE_GATE_BLOCK': '1'})

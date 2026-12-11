@@ -18,8 +18,8 @@ class AddRoundsTests(unittest.TestCase):
     def state(self):
         return json.loads((self.run_dir / 'state.json').read_text())
 
-    def held(self, *flags, reason):
-        held = self.run_coordinator('--auto-split-rounds', 'false', '--exercise-revisions', *flags)   # the first review of each phase returns REVISE
+    def held(self, *flags, reason, env=None):
+        held = self.run_coordinator('--auto-split-rounds', 'false', '--exercise-revisions', *flags, env=env)   # the first review of each phase returns REVISE
         self.assertIn('NEXT: resume --add-rounds N (1-10) continues this run', held.stdout, held.stdout + held.stderr)
         self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: ' + reason)
         return self.state()
@@ -41,6 +41,37 @@ class AddRoundsTests(unittest.TestCase):
         before = self.held('--max-plan-rounds', '1', reason='PLAN round limit reached')
         state = self.continue_to_done(('--max-plan-rounds', '1'), 'PLAN', before)
         self.assertEqual((state['plan_rounds'], state['config']['max_plan_rounds']), (2, 1))   # the frozen cap stays
+
+    def test_a_plan_extension_delivers_the_latest_reviewer_evidence_to_the_author(self):
+        before = self.held('--max-plan-rounds', '2', reason='PLAN round limit reached',
+                           env={'FAKE_PLAN_STILL_OPEN': '1'})
+        state = self.continue_to_done(('--max-plan-rounds', '2'), 'PLAN', before)
+        turn = next(turn for turn in state['turns'] if turn['sequence'] > before['sequence'])
+        prompt = (self.run_dir / 'evidence' / f"{turn['sequence']:03d}-plan-author.prompt.txt").read_text()
+        review = json.loads(prompt.split('Delivered plan review:\n', 1)[1].splitlines()[0])
+        [finding] = review['findings']
+        [row] = before['finding_ledger']
+        self.assertEqual(finding['summary'], row['summary'])
+        self.assertEqual(finding['latest_review'], {'round': row['status_history'][-1]['round'],
+                                                    'evidence': 'fake: not addressed'})
+
+    def test_findings_delivery_keeps_only_the_latest_open_reviewer_evidence(self):
+        history = [
+            {'round': 2, 'status': 'open', 'evidence': 'program assigned identity'},
+            {'round': 4, 'status': 'still_open', 'evidence': 'earlier review'},
+            {'round': '10', 'status': 'reopened', 'evidence': 'new review'},
+            {'round': 11, 'status': 'withdrawn', 'actor': 'operator', 'evidence': 'operator ruling'},
+        ]
+        review = json.loads(rc.worktree_lifecycle.delivered_findings('convergence', [
+            {'id': 'F001', 'status_history': history},
+            {'id': 'F002', 'status_history': history[:1]},
+            {'id': 'F003'},
+        ]))
+        first, opened, legacy = review['findings']
+        self.assertEqual(first.pop('latest_review'), {'round': '10', 'evidence': 'new review'})
+        self.assertEqual(first, {'id': 'F001', 'severity': '', 'file': '', 'summary': '', 'failure_scenario': ''})
+        self.assertNotIn('latest_review', opened)
+        self.assertNotIn('latest_review', legacy)
 
     def test_an_exec_round_limit_hold_continues_on_both_routes(self):
         for route in ('off', 'on'):

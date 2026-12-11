@@ -269,6 +269,29 @@ class InvocationCapTests(unittest.TestCase):
                     ValueError, 'resume configuration differs: max_invocations'):
                 self.restored(action, '--max-invocations', '4')
 
+    def test_abort_uses_the_saved_cap_and_profile_only_settings_do_not_need_repeating(self):
+        profile = self.root / 'operator.json'
+        profile.write_text(json.dumps({'max_invocations': 20, 'max_plan_rounds': 3}))
+        command = self.command('--config', str(profile), '--max-invocations', '40', '--max-plan-rounds', '2',
+                               '--stop-after-plan', '--skip-probe')
+        started = rc.subprocess.run(command, cwd=self.root, text=True, capture_output=True)
+        self.assertIn('HOLD:', started.stdout, started.stdout + started.stderr)
+        path = self.run_dir / 'state.json'
+        before = path.read_bytes()
+        abort = [*command[:2], 'abort', '--run-dir', str(self.run_dir), '--config', str(profile)]
+        refused = rc.subprocess.run([*abort, '--max-invocations=20'], cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
+        self.assertIn('REFUSED: resume configuration differs: max_invocations', refused.stdout)
+        self.assertEqual(path.read_bytes(), before)
+
+        aborted = rc.subprocess.run(abort, cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(aborted.returncode, 2, aborted.stdout + aborted.stderr)
+        self.assertIn('HOLD: aborted by operator', aborted.stdout)
+        after = json.loads(path.read_bytes())
+        saved = json.loads(before)
+        self.assertEqual(after['config'], saved['config'])
+        self.assertEqual(after['turns'], saved['turns'])
+
 
 if __name__ == '__main__':
     unittest.main()

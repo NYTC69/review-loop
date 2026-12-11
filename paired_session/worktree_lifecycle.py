@@ -366,6 +366,13 @@ def specialist_prompt(name, body, test_command, owned, protocol, change='the unc
 
 def delivered_findings(source, rows):
     """The delivered review for an author repair turn (same shape as the gate's)."""
-    return json.dumps({'source': source, 'status': 'REVISE', 'findings': [
-        {key: row.get(key, '') for key in ('id', 'severity', 'file', 'summary', 'failure_scenario')} for row in rows]},
-        ensure_ascii=False)
+    findings = []
+    for row in rows:
+        finding = {key: row.get(key, '') for key in ('id', 'severity', 'file', 'summary', 'failure_scenario')}
+        for entry in reversed(row.get('status_history', [])[1:]):
+            if (entry.get('status') in ('still_open', 'reopened') and entry.get('evidence')
+                    and entry.get('actor') not in ('operator', 'coordinator')):
+                finding['latest_review'] = {'round': entry['round'], 'evidence': entry['evidence']}
+                break
+        findings.append(finding)
+    return json.dumps({'source': source, 'status': 'REVISE', 'findings': findings}, ensure_ascii=False)

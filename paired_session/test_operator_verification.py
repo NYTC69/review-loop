@@ -127,6 +127,33 @@ class OperatorVerificationTests(unittest.TestCase):
         self.assertFalse(any(HEADER in prompt for prompt in self.prompts(co).values()))
         self.assertEqual(co.state['operator_verifications'][2]['voided']['reason'], 'log copy changed')
 
+    def test_a_different_host_command_warns_and_the_hold_names_the_mismatch(self):
+        configured = 'python3 -m unittest -v'
+        attached_command = 'python3 -m unittest'
+        flags = ('--lifecycle-mode', 'off', '--shadow', 'off', '--test-command', configured)
+        env = {'FAKE_EXEC_MINOR_REVISE': '1', 'FAKE_MISSING_OBSERVED': '1'}
+        held = self.run_coordinator(*flags, env=env)
+        self.assertIn(rc.TEST_EVIDENCE_HOLD, held.stdout, held.stdout + held.stderr)
+        log, digest = self.log()
+        attach = self.run_operator_action('attach-verification', *flags, '--command', attached_command,
+                                          '--exit-code', '0', '--log', str(log), '--log-sha256', digest,
+                                          '--note', 'ran on the host')
+        self.assertEqual(attach.returncode, 0, attach.stdout + attach.stderr)
+        self.assertIn('VERIFICATION: V001', attach.stdout)
+
+        held = self.run_operator_action('resume', *flags, env=env)
+        state = json.loads((self.run_dir / 'state.json').read_text())
+        [record] = state['operator_verifications']
+        self.assertEqual((record['status'], record['command']), ('current', attached_command))
+        self.assertTrue(record['shown_to_reviewer'])
+        self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
+        reason = state['hold_reason']
+        self.assertIn(rc.TEST_EVIDENCE_HOLD, reason)
+        self.assertIn(f'V001 command `{attached_command}` does not match', reason)
+        self.assertIn(configured, reason)
+        self.assertIn('WARNING:', attach.stdout)
+        self.assertIn(f'does not match the configured test command:\n{configured}', attach.stdout)
+
     def test_host_log_vendor_names_reach_fresh_roles_but_review_attribution_is_refused(self):
         command = 'python3 -m unittest'
         flags = ('--lifecycle-mode', 'off', '--shadow', 'on', '--adversarial-gate', 'on')
