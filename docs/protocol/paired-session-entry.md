@@ -443,6 +443,12 @@ acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
   and records no rejection. It is never the host's own decision or an action
   under handsfree. Use the operator reference for eligibility and reason rules.
 - At a round-limit HOLD, use `resume --add-rounds N` on the user's instruction; acceptance requires DONE.
+- When the user wants to clarify a requirement for the plan author at a PLAN round-limit HOLD, queue it with
+  `note --text "<clarification>"` before that `resume --add-rounds N`; the next PLAN author turn gets it.
+- When the user wants another gate provider or model before the gate has run, run `queue-gate --gate-vendor VENDOR
+  --gate-model MODEL` (`--gate-effort` optional, `--gemini-bin PATH` for gemini) with the run's workspace, work item and
+  run directory. It is safe while the run works; do not stop the run for it. Relay a refusal verbatim. If the run later
+  HOLDs because the queued change was not applied, relay the reason and continue only as the user decides.
 - When the user wants the author to make a specific fix at an EXEC HOLD, queue it with
   `note --text "<what the author should do>"`, then run `resume --to-author` (with `--add-rounds N` at a round-limit
   HOLD) on the user's instruction; report a refusal verbatim, it names the command that fits.

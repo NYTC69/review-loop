@@ -41,6 +41,7 @@ try:
     from paired_session import codex_capability_guard
     from paired_session import docs_policy
     from paired_session import evidence_guard
+    from paired_session import gate_queue
     from paired_session import known_failures
     from paired_session import ignored_config
     from paired_session import readonly_guard
@@ -62,6 +63,7 @@ except ModuleNotFoundError:
     import codex_capability_guard
     import docs_policy
     import evidence_guard
+    import gate_queue
     import known_failures
     import ignored_config
     import readonly_guard
@@ -1622,7 +1624,7 @@ def remove_tree_nofollow(parent_fd: int, parent_path: str, name: str) -> None:
 
 def run_dir_inodes(run_dir: Path, skip: set, own: Path) -> dict:
     """b296-f1: inode and ctime of every regular file under run_dir except `skip`, this turn's own `<own>.*` evidence files and the
-    coordinator's own state.json / progress.jsonl.
+    coordinator's own state.json / progress.jsonl, and the queue-gate file.
     Making a hard link to a file, writing through one or changing its mode or times all change that inode's ctime, which no process can
     set back, so a link made, written through and removed within one turn still shows here."""
     found = {}
@@ -1631,7 +1633,8 @@ def run_dir_inodes(run_dir: Path, skip: set, own: Path) -> dict:
         for name in files:
             path = Path(parent, name)
             if (path in skip or (Path(parent) == own.parent and name.startswith(own.name + '.'))
-                    or (Path(parent) == run_dir and name in ('state.json', 'progress.jsonl'))):   # b296-f1b LOW: exactly these two
+                    or (Path(parent) == run_dir and name in ('state.json', 'progress.jsonl',   # b296-f1b LOW: exactly these
+                                                             gate_queue.NAME, gate_queue.NAME + '.tmp'))):   # queue-gate may replace it mid-turn
                 continue
             info = path.lstat()
             if stat.S_ISREG(info.st_mode):
@@ -3170,19 +3173,24 @@ class GatePromptParts:
         return iter((self.before_excerpt, self.matrix_excerpt, self.after_excerpt))
 
 
+def map_replan_entry_paths(args: argparse.Namespace, run_dir: Path, saved_state: Optional[dict]) -> None:
+    """After note --replan the operator keeps using the original paths; map them to the ones the run records now."""
+    if (run_dir / 'replan-pending.json').exists():
+        raise ValueError('a replan is being activated; repeat the original note --replan')
+    if generation := (saved_state or {}).get('replan'):
+        if args.supersedes and str(Path(args.supersedes).resolve()) == generation.get('entry_supersedes'):
+            args.supersedes = None
+        if Path(args.workspace).expanduser().resolve() == Path(generation['entry_workspace']):
+            args.workspace = saved_state['workspace']
+        if Path(args.workitem).expanduser().resolve() == Path(generation['entry_workitem']):
+            args.workitem = saved_state['workitem']
+
+
 class Coordinator:
     def __init__(self, args: argparse.Namespace):
         saved = Path(args.run_dir).expanduser() / 'state.json'
         saved_state = json.loads(saved.read_text(encoding='utf-8')) if saved.exists() else None
-        if (saved.parent / 'replan-pending.json').exists():
-            raise ValueError('a replan is being activated; repeat the original note --replan')
-        if generation := (saved_state or {}).get('replan'):
-            if args.supersedes and str(Path(args.supersedes).resolve()) == generation.get('entry_supersedes'):
-                args.supersedes = None
-            if Path(args.workspace).expanduser().resolve() == Path(generation['entry_workspace']):
-                args.workspace = saved_state['workspace']
-            if Path(args.workitem).expanduser().resolve() == Path(generation['entry_workitem']):
-                args.workitem = saved_state['workitem']
+        map_replan_entry_paths(args, saved.parent, saved_state)
         if (saved_state is not None and saved_state.get('version') != STATE_VERSION or   # V3-B6: before any key of it,
                 getattr(args, 'supersedes', None) and saved_state_is_old(Path(args.supersedes).resolve())):   # or of a parent, is read
             raise ValueError(OLD_STATE_REFUSAL)
@@ -3536,13 +3544,8 @@ class Coordinator:
     def _check_switch_independence(self, saved: dict) -> None:
         """WI-SWITCH (owner Q1): a resume role change must not newly give the reviewer or the gate the author's vendor and model;
         a run that started that way keeps it."""
-        pair = lambda source, role: (source[role + '_vendor'], source[role + '_model'])
-        now = vars(self.args)
-        for role in ('reviewer', 'gate'):
-            if pair(now, role) == pair(now, 'author') and pair(saved, role) != pair(saved, 'author'):
-                vendor, model = pair(now, role)
-                raise ValueError(f'resume role change refused: the author and the {role} would both run {vendor} {model}; '
-                                 f'choose another vendor or model for one of them')
+        if issue := shared_role_model_issue(vars(self.args), saved):
+            raise ValueError('resume role change refused: ' + issue)
 
     def _switch_dispatch_manifest(self, saved: dict) -> None:
         """WI-SWITCH (f), (g): before any state write, the new vendor's program binding is complete and its frozen slots build;
@@ -4181,16 +4184,7 @@ class Coordinator:
         saved = self._restore_role_policy(explicit, allow_overrides=allow_overrides)
         validate_role_models(self.args)
         if allow_overrides:
-            allowed = self.args.allowed_models or {}
-            for role in ('author', 'reviewer', 'gate'):
-                key = role + '_model'
-                vendor, model = getattr(self.args, role + '_vendor'), getattr(self.args, key)   # WI-SWITCH: the new vendor
-                changed = model != saved[key] or vendor != saved[role + '_vendor']   # a switch checks even the saved model id
-                if (changed and vendor != 'gemini' and model not in allowed.get(vendor, []) and
-                        any(model in allowed.get(other, []) or model.startswith(prefix)
-                            for other, prefix in VENDOR_MODEL_PREFIXES.items() if other != vendor)):
-                    raise ValueError(f"{key} {model} does not belong to the {'saved ' if vendor == saved[role + '_vendor'] else ''}"
-                                     f'{vendor} vendor')
+            refuse_foreign_changed_models(vars(self.args), saved)
             self._check_switch_independence(saved)
         for key, _ in GUIDANCE_KEYS:   # L105: fixed at run start; a resume without the flag keeps the saved text
             if getattr(self.args, key, None) is None: setattr(self.args, key, self.state['config'][key])
@@ -5392,6 +5386,12 @@ class Coordinator:
             'id': record_id, 'source_sha256': row['sha256'], 'sha256': digest, 'evidence': str(path)}
         self.save()
 
+    def _extension_runs_plan_author(self) -> bool:
+        """At this PLAN round-limit HOLD, resume --add-rounds N dispatches the PLAN author next (see _add_rounds)."""
+        held = self.state.get('round_limit_hold') or {}
+        return (self.at_round_limit_hold() and held.get('phase') == self.state['phase'] == 'PLAN'
+                and held['hold_reason'] in REVIEW_LIMIT_REASONS and self.state['next'] == 'reviewer')
+
     def note(self, text: Optional[str], file: Optional[str]) -> str:
         self._refuse_report_feedback()
         if self.state['status'] != 'HOLD':
@@ -5402,7 +5402,8 @@ class Coordinator:
         core_held = self._reduced_plan_status() == 'held'
         # FIELD-23: an EXEC HOLD that waits for the reviewer (or its shadow) takes a note too, so an operator change made in
         # that HOLD is on record. The next EXEC author turn (a REVISE) delivers it.
-        if waiting == 'reviewer' and self.state['phase'] == 'PLAN' and not core_held:
+        plan_extension = not core_held and self._extension_runs_plan_author()
+        if waiting == 'reviewer' and self.state['phase'] == 'PLAN' and not core_held and not plan_extension:
             raise ValueError('run is waiting for reviewer in PLAN, and an approval moves it to EXEC, where a PLAN note is never '
                              'delivered. To put an operator change on record: resume with --stop-after-plan and add the note '
                              'at the EXEC HOLD, or note --scope-change (abort; the successor run carries the note)')
@@ -5437,6 +5438,8 @@ class Coordinator:
         at_limit = ((phase == 'PLAN' and self.state['plan_rounds'] >= self.plan_round_limit()) or
                     (phase == 'EXEC' and self.state['exec_rounds'] >= self.exec_round_limit()))
         deliver_to = ('the run record (the reduced PLAN review is closed)' if core_held else
+                      'the next PLAN author turn after resume --add-rounds N at this PLAN round-limit HOLD; if the run continues '
+                      'another way and the plan is approved, the first EXEC author turn' if plan_extension else
                       self._note_recipient(waiting, phase, lifecycle, at_limit))
         notes = self.state.setdefault('operator_notes', [])
         note_id = f'N{len(notes) + 1:03d}'
@@ -8863,6 +8866,11 @@ class Coordinator:
         if inherited := self.state.pop('replan_pending_findings', []):
             self.state['finding_ledger'].extend(inherited)
         self.state.update(phase='EXEC', next='author', review_findings=[])
+        note = next((row for row in self.state.get('operator_notes', [])
+                     if row['id'] == self.state.get('pending_operator_note_id') and row['target_phase'] == 'PLAN'), None)
+        if note:   # queued at a PLAN round-limit HOLD that was left without --add-rounds: the first EXEC author turn gets it
+            note.update(target_phase='EXEC', retargeted_from='PLAN',
+                        deliver_to=self._note_recipient('author', 'EXEC', worktree_lifecycle.is_worktree(self.state), False))
         if self.args.stop_after_plan and not self.state.get('plan_stop_done'):
             self.state.update(plan_stop_done=True, pending_reviewer_result_sequence=None)
             self.hold(PLAN_STOP_REASON)
@@ -12573,6 +12581,8 @@ class Coordinator:
         if recorded:
             return {'answer': copy.deepcopy(recorded['answer']), 'sequence': recorded['sequence'],
                     'snapshot': recorded.get('snapshot_before')}
+        if not gate_queue.gate_dispatched(self.state) and not self._apply_queued_gate():
+            return None
         start = self.state.get('gate_attempt_from', 0)   # R1 F2: a resume after the HOLD below starts a new bounded attempt
         malformed = [turn for turn in self.state.get('turns', []) if turn.get('role') == 'gate' and turn.get('phase') == 'EXEC'
                      and turn.get('gate_malformed') and turn['sequence'] > start]
@@ -12613,6 +12623,99 @@ class Coordinator:
         self.hold('malformed gate verdict: ' + malformed[-1]['gate_malformed'] + '; fix the gate model or prompt and resume '
                   '(a new attempt: one try and one re-dispatch), or abort')
         return None
+
+    def _apply_queued_gate(self) -> bool:
+        """Just before the gate's first dispatch: apply the latest queue-gate change as a resume gate switch, or HOLD. The
+        queue lock is kept from the read to the save, so a later queue-gate is refused instead of being lost. False after a
+        HOLD; the queued change then stays and the previous gate is never used in its place."""
+        keys = ('gate_vendor', 'gate_model', 'gate_effort', 'gemini_bin', 'explicit_role_flags')
+        before = {key: getattr(self.args, key, None) for key in keys}
+        name, queued = '', None
+        try:
+            with gate_queue.lock(self.run_dir):
+                if queued := gate_queue.pending(self.run_dir, self.state):
+                    name = f' ({gate_queue.label(queued)})'
+                    saved = self._saved_config()
+                    flags = tuple(key for key in keys[:3] if queued.get(key) is not None)
+                    for key in flags:
+                        setattr(self.args, key, queued[key])
+                    self.args.explicit_role_flags = flags
+                    if queued['gate_vendor'] == 'gemini':
+                        if queued.get('gemini_bin') is not None:
+                            self.args.gemini_bin = queued['gemini_bin']
+                        elif not getattr(self.args, 'gemini_bin_explicit', False):
+                            self.args.gemini_bin = self._saved_gemini_bin()[0] or before['gemini_bin']
+                    self._check_queued_gate(saved)
+                    self._apply_resume_role_changes(f"queued by queue-gate at {queued['timestamp']}")
+                    self._refresh_resumed_config_digest()
+                    self._settle_gate_queue(queued['id'])
+                self.state['gate_dispatching'] = True
+                self.save()
+                if queued:
+                    gate_queue.settle(self.run_dir)
+        except (OSError, RuntimeError, ValueError) as exc:
+            for key, value in before.items():
+                setattr(self.args, key, value)
+            self.hold(f'queued gate change{name} was not applied and no gate turn was dispatched: {exc}; fix it and run resume to '
+                      'apply it, or choose the gate with resume --gate-vendor VENDOR --gate-model MODEL (--gemini-bin PATH for gemini)')
+            return False
+        if queued:
+            config = self.state['config']
+            self.progress('queued-gate', change=f"{saved['gate_vendor']}/{saved['gate_model']} -> "
+                          f"{config['gate_vendor']}/{config['gate_model']}" + (
+                              f" ({self.args.gemini_bin})" if config['gate_vendor'] == 'gemini' else ''))
+        return True
+
+    def _check_queued_gate(self, saved: dict) -> None:
+        """The checks of a gate switch on resume, against the run's current roles, and whether the queued CLI can start."""
+        validate_role_models(self.args)
+        refuse_foreign_changed_models(vars(self.args), saved)
+        if issue := shared_role_model_issue(vars(self.args), saved):
+            raise ValueError(issue)
+        vendor = self.args.gate_vendor
+        if vendor == 'gemini' and not self.args.gemini_bin.strip():
+            raise ValueError(EMPTY_GEMINI_BIN)
+        if vendor == 'gemini' and (slot := self._frozen_gemini_slot())[0] and saved.get('lifecycle_mode') == 'on' and (
+                slot[1] != self.args.gemini_bin):
+            raise ValueError(f'--gemini-bin {self.args.gemini_bin} differs from {slot[1]}, which the frozen {slot[0]} slot fixes')
+        programs, issue = self._program_snapshot()
+        if issue:
+            raise ValueError(issue)
+        program = programs[vendor + '_bin']
+        if not winplat.IS_WINDOWS and not os.access(program['path'], os.X_OK):
+            raise ValueError(f"the {vendor} CLI is not executable: {program['path']}")
+        try:
+            subprocess.run([*program_argv(program), '--version'], stdin=subprocess.DEVNULL, capture_output=True, env=cli_env(),
+                           timeout=10 * timeout_scale.env_factor())
+        except subprocess.SubprocessError:
+            pass   # it started; only a CLI that cannot start is refused here
+        except OSError as exc:
+            raise ValueError(f"the {vendor} CLI cannot be started: {program['path']} ({exc.strerror or exc})") from exc
+        self._switch_dispatch_manifest(saved)
+        if vendor == 'codex' and not self.global_codex_home.is_dir():
+            raise ValueError(f'CODEX_HOME {self.global_codex_home} is not an existing directory')
+        if issue := login_preflight_issue([vendor], {vendor: program}, self.global_codex_home):
+            raise ValueError(issue)
+
+    def _settle_gate_queue(self, queue_id: Optional[str]) -> None:
+        """Part of the save that records the gate's role change: the queue file with this id is done. A same-vendor change of the
+        gemini path is recorded here too, since the role-change rows carry it only for a vendor change."""
+        if queue_id:
+            self.state['gate_queue_settled'] = queue_id
+        if self.args.gate_vendor == 'gemini':
+            self.state['gemini_bin'] = self.args.gemini_bin
+
+    def _save_and_clear_gate_queue(self) -> None:
+        """Explicit --gate-* flags on a continuing resume win over a queued change: save the resumed state and clear it."""
+        with gate_queue.lock(self.run_dir):
+            try: queued = gate_queue.pending(self.run_dir, self.state)
+            except ValueError: queued = {}   # an unreadable queue is cleared too
+            self._settle_gate_queue((queued or {}).get('id'))
+            self.save()
+            gate_queue.settle(self.run_dir)
+        if queued is not None:
+            self._operator_note('NOTE: the --gate-* flags of this resume win; the queued gate change'
+                                + (f' ({gate_queue.label(queued)})' if queued else '') + ' was cleared')
 
     def _last_exec_review_sequence(self) -> int:
         return max((turn['sequence'] for turn in self.state.get('turns', []) if turn.get('role') == 'reviewer'
@@ -12678,7 +12781,10 @@ class Coordinator:
         if not (verdict and verdict['sequence'] > reviewed) and self._gate_lacks_test_proof(reviewed):
             self.hold(TEST_EVIDENCE_HOLD)   # S3 R2 F10: the gate would end on the same missing record; it is not dispatched
             return
-        result = self._gate_answer()
+        try:
+            result = self._gate_answer()
+        finally:
+            self.state.pop('gate_dispatching', None)
         if result is None:
             return
         answer = result['answer']
@@ -12823,6 +12929,7 @@ class Coordinator:
         return self._drive_loop()
 
     def _drive_loop(self) -> str:
+        self.state.pop('gate_dispatching', None)   # a claim left by a crash: no gate is being prepared now
         if self.state.get('uncertain_active'):
             return self.hold('uncertain CLI turn; inspect evidence, then use resume --retry-uncertain')
         if self.state['active']:
@@ -13150,7 +13257,10 @@ class Coordinator:
                 self.state.pop('rate_limit_wait')
         if (resume_config_changed or role_changes) and manifest_intact:
             self._refresh_resumed_config_digest()
-        self.save()
+        if self.args.action == 'resume' and explicit_gate_flags(self.args) and (self.run_dir / gate_queue.NAME).exists():
+            self._save_and_clear_gate_queue()
+        else:
+            self.save()
         if self.args.max_invocations > old_cap:
             self.progress('invocation-cap-raise', **cap_raise)
         if skip_polish:
@@ -13408,6 +13518,12 @@ def run_login_preflight(args: argparse.Namespace, programs: Optional[dict] = Non
         return None
 
 
+def explicit_gate_flags(args: argparse.Namespace) -> set:
+    """The --gate-* role flags given on the command line (a workspace profile's vendor is not one)."""
+    return ({'gate_vendor', 'gate_model', 'gate_effort'}.intersection(getattr(args, 'explicit_role_flags', ()))
+            - set(getattr(args, 'profile_role_flags', None) or ()))
+
+
 def saved_gate_prompt_path(value: str) -> str:
     return str(DEFAULT_GATE_PROMPT) if value.startswith('<bundled-default>:') else value
 
@@ -13422,6 +13538,9 @@ def _run_login_preflight(args: argparse.Namespace, programs: Optional[dict]) -> 
                 return None   # V319 R3: run or resume of a finished run dispatches nothing; reject (it reopens DONE) is checked
             switched = set(getattr(args, 'explicit_role_flags', ())) if args.action == 'resume' and not args.polish else set()
             roles = ('reviewer', 'gate') if config.get('review_report') else ('author', 'reviewer', 'gate')
+            if (not (args.action == 'resume' and explicit_gate_flags(args)) and not gate_queue.gate_dispatched(state)
+                    and gate_queue.summary(run_dir, state)):
+                roles = roles[:-1]   # a queued change replaces the saved gate; its own CLI is checked just before the gate
             vendors = [getattr(args, role + '_vendor') if role + '_vendor' in switched else config[role + '_vendor'] for role in roles]
             gate_prompt = saved_gate_prompt_path(config['gate_prompt']) if args.action == 'reject' else args.gate_prompt
             programs, issue = program_snapshot(Path(state['workspace']), run_dir,
@@ -13461,7 +13580,9 @@ def config_bool(value):
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument('action', choices=['run', 'resume', 'abort', 'snapshot',   # permission-probe: refused in main() (removed in v3.7.0)
-                                      'accept', 'reject', 'withdraw-findings', 'note', 'status', 'attach-verification', 'stop'])
+                                      'accept', 'reject', 'withdraw-findings', 'note', 'status', 'attach-verification', 'stop', 'queue-gate'],
+                   help='queue-gate: queue --gate-vendor and --gate-model (optional --gate-effort, --gemini-bin) for the gate that '
+                        'has not run yet; it also works while the run is working')
     p.add_argument('--detach', action='store_true',
                    help='run, resume or reject in a new session, outside the host\'s process tree, and return '
                         'at once with its pid and log; poll `status --brief`; `stop` ends it (docs/detach.md)')
@@ -13618,6 +13739,7 @@ MODEL_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/\[\]-]{0,127}')
 
 VENDORS = ('codex', 'claude', 'gemini')   # ADR-21 G1
 VENDOR_MODEL_PREFIXES = {'codex': 'gpt-', 'claude': 'claude-', 'gemini': 'gemini-'}   # ADR-10 M4, ADR-21 G3
+EMPTY_GEMINI_BIN = '--gemini-bin needs a path; leave the flag out to use the saved or default one'
 GEMINI_NOT_DISPATCHED = 'this gemini role path cannot be dispatched: the vendor table has no gemini entry (ADR-21 G1)'
 GEMINI_ROLE_PHASES = {('reviewer', 'PLAN'), ('reviewer', 'EXEC'), ('reviewer', 'DOCS'), ('reviewer', 'SECURITY'),
                       ('reviewer', 'POLISH-Q'), ('shadow', 'PLAN'), ('shadow', 'EXEC'), ('gate', 'EXEC'),   # WI-GEM B2a, B2b
@@ -13859,6 +13981,72 @@ def validate_role_models(args: argparse.Namespace) -> None:
                              'the CLI reports, so an alias would HOLD after its first turn); give the full id, for example claude-opus-5-5')
 
 
+def refuse_foreign_changed_models(now: dict, saved: dict) -> None:
+    """A changed role model must not belong to another vendor (WI-SWITCH: a switch checks even the saved model id)."""
+    allowed = now.get('allowed_models') or {}
+    for role in ('author', 'reviewer', 'gate'):
+        key = role + '_model'
+        vendor, model = now[role + '_vendor'], now[key]
+        changed = model != saved[key] or vendor != saved[role + '_vendor']
+        if (changed and vendor != 'gemini' and model not in allowed.get(vendor, []) and
+                any(model in allowed.get(other, []) or model.startswith(prefix)
+                    for other, prefix in VENDOR_MODEL_PREFIXES.items() if other != vendor)):
+            raise ValueError(f"{key} {model} does not belong to the {'saved ' if vendor == saved[role + '_vendor'] else ''}"
+                             f'{vendor} vendor')
+
+
+def shared_role_model_issue(now: dict, saved: dict) -> Optional[str]:
+    """The role that would newly get the author's vendor and model; a run that started that way keeps it."""
+    pair = lambda source, role: (source[role + '_vendor'], source[role + '_model'])
+    for role in ('reviewer', 'gate'):
+        if pair(now, role) == pair(now, 'author') and pair(saved, role) != pair(saved, 'author'):
+            vendor, model = pair(now, role)
+            return (f'the author and the {role} would both run {vendor} {model}; '
+                    'choose another vendor or model for one of them')
+    return None
+
+
+def queue_gate(args: argparse.Namespace) -> str:
+    """Queue a gate change for a run that another coordinator may be driving: no run lease, no signal, no state.json write."""
+    run_dir = Path(args.run_dir)
+    explicit = args.explicit_role_flags
+    if not (run_dir / 'state.json').is_file():
+        raise ValueError('queue-gate requires an existing coordinator run')
+    if 'gate_vendor' not in explicit or 'gate_model' not in explicit:
+        raise ValueError('queue-gate needs --gate-vendor and --gate-model')
+    if args.gemini_bin_explicit and args.gate_vendor != 'gemini':
+        raise ValueError('queue-gate takes --gemini-bin only with --gate-vendor gemini')
+    if args.gemini_bin_explicit and not args.gemini_bin.strip():
+        raise ValueError(EMPTY_GEMINI_BIN)
+    with gate_queue.lock(run_dir):
+        try: state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc: raise ValueError('cannot read state.json of this run') from exc
+        map_replan_entry_paths(args, run_dir, state)
+        if Path(args.workspace) != Path(state['workspace']) or Path(args.workitem) != Path(state['workitem']):
+            raise ValueError('queue-gate workspace/workitem differs from state')
+        if state.get('status') not in ('ACTIVE', 'HOLD') or state.get('scope_change_intent'):
+            raise ValueError(f"this run has ended ({'scope change' if state.get('scope_change_intent') else state.get('status')}); "
+                             'no gate will be dispatched')
+        saved = state['config']
+        if saved.get('adversarial_gate') != 'on':
+            raise ValueError('this run has no gate')
+        if gate_queue.gate_dispatched(state):
+            raise ValueError('the gate has already been dispatched or is being dispatched; if its turn fails, change it at the '
+                             'HOLD with resume --gate-vendor VENDOR --gate-model MODEL')
+        row = {key: getattr(args, key) for key in ('gate_vendor', 'gate_model', 'gate_effort') if key in explicit}
+        now = {**saved, **row}
+        validate_role_models(argparse.Namespace(**now))
+        refuse_foreign_changed_models(now, saved)
+        if issue := shared_role_model_issue(now, saved):
+            raise ValueError('gate change refused: ' + issue)
+        if args.gemini_bin_explicit:
+            row['gemini_bin'] = args.gemini_bin
+        replaced = (run_dir / gate_queue.NAME).exists()
+        queued = gate_queue.write(run_dir, atomic_json, **row)
+    return (f"QUEUED: gate {gate_queue.label(queued)}; the coordinator applies it just before the gate's first dispatch"
+            + (' (replaces the earlier queued change)' if replaced else ''))
+
+
 def gate_surface_issue(args: argparse.Namespace):
     return None   # G-a K5: a gate vendor other than the reviewer's is not refused here
 
@@ -14030,8 +14218,8 @@ def status_brief(run_dir: Path, count: int) -> int:
     written = state.get('ignored_config_written')
     if written:   # F3
         print('WARNING: ignored executable-config files written by the author: ' + ', '.join(written))
-    if summary := pending_note_summary(state):
-        print(summary)
+    for summary in (pending_note_summary(state), gate_queue.summary(run_dir, state)):
+        if summary: print(summary)
     return 0
 
 
@@ -14064,8 +14252,8 @@ def _execute_locked(args: argparse.Namespace) -> int:
         print(saved)
         try: state = json.loads(saved)
         except ValueError: state = {}
-        if summary := pending_note_summary(state):
-            print(summary, file=sys.stderr)
+        for summary in (pending_note_summary(state), gate_queue.summary(Path(args.run_dir), state)):
+            if summary: print(summary, file=sys.stderr)
         if isinstance(state, dict) and (decision := state.get('fast_plan')):
             print(f"Fast PLAN: {decision['outcome']} ({decision['reason']})", file=sys.stderr)
         return 0
@@ -14204,7 +14392,7 @@ def main(argv=None) -> int:
     try:
         raw_argv = fill_from_run(raw_argv, known.action, known.run_dir)   # WI-ROR: `stop --run-dir RUN` on its own
         saved_abort = known.action == 'abort' and known.run_dir and (Path(known.run_dir).expanduser() / 'state.json').is_file()
-        args = configure_parser(cli_parser, raw_argv, ignore_profile=saved_abort).parse_args(raw_argv)
+        args = configure_parser(cli_parser, raw_argv, ignore_profile=saved_abort or known.action == 'queue-gate').parse_args(raw_argv)
         refuse_removed_options(args)
         if args.fast_plan and args.action != 'run':
             raise ValueError('--fast-plan is only for run')
@@ -14227,6 +14415,9 @@ def main(argv=None) -> int:
     if args.detach and args.action not in DETACH_ACTIONS:
         print('REFUSED: --detach is only for ' + ', '.join(DETACH_ACTIONS))
         return 2
+    if args.action == 'queue-gate':   # takes no run lease: another coordinator may be inside a turn
+        try: print(queue_gate(args)); return 0
+        except (OSError, RuntimeError, ValueError) as exc: print('REFUSED: ' + str(exc)); return 2
     if not 1 <= args.timeout <= MAX_TIMEOUT_SECONDS:   # timeoutcap: before any lease, run dir or detached child
         print('REFUSED: ' + TIMEOUT_RANGE_ERROR)
         return 2

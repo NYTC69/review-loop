@@ -887,6 +887,38 @@ match. The coordinator records the move in `role_manifest_rebinds` and prints a 
 gate prompt must stay at its saved path with identical contents. The bundled gate prompt keeps
 the existing cross-release refreeze behavior.
 
+## Queuing a gate change while the run works
+
+`queue-gate` changes the gate before it has run, without a HOLD:
+
+```bash
+bin/paired-session queue-gate --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --gate-vendor claude --gate-model claude-opus-5-5
+```
+
+`--gate-vendor` and `--gate-model` are required on the command line; `--gate-effort` is optional, and gemini takes
+`--gemini-bin PATH` (without it the run's saved path, else `agy`). The command takes no run lease, so it works while
+another process drives the run and at a HOLD. It leaves the running turn and `state.json` alone and saves the change in
+`RUN_DIR/queued-gate.json`. A later `queue-gate` replaces an earlier one. It exits 2 and queues nothing when the gate has
+been dispatched (a failed gate turn counts) or is being dispatched, when the run has ended, when the model is outside
+`allowed_models` or belongs to another vendor, or when the gate would newly get the author's vendor and model.
+
+Just before the gate's first dispatch the coordinator repeats these checks against the current roles, checks that the CLI
+is bound and can start and that a codex or claude CLI does not report it is logged out, and then records the change like a gate switch on `resume`
+(`role_resume_changes`, the configuration and its digest). It prints a `queued-gate` progress line. If the change cannot
+be applied, the run goes to HOLD before any gate turn. The reason names the problem, the change stays queued, and the
+previous gate is not used. Fix the problem and run `resume`, queue another gate, or pass `--gate-vendor` and
+`--gate-model` to `resume`.
+
+The gemini CLI has no login check, so a missing sign-in shows only when the gate turn fails. The change is then already
+applied and no longer queued, the run goes to HOLD, and `queue-gate` is refused because the gate was dispatched. Sign in
+and run `resume` to repeat the gate turn, or change the gate with
+`resume --gate-vendor VENDOR --gate-model MODEL` (`--gemini-bin PATH` for gemini).
+
+`--gate-*` flags on a continuing `resume` at a HOLD win and clear the queued change, also when they name the saved gate. A
+resume that is refused or stops early keeps it. `status` and `status --brief` show a queued change. `note --replan` keeps
+it for the new plan's gate, and the original workspace and work item paths still work; a scope-change successor starts
+without it.
+
 ## Skipping quality polish on resume
 
 Under quota pressure, skip new POLISH-Q specialist passes before dropping the configured fresh shadow.
@@ -1162,7 +1194,10 @@ or directs you to the review receipt.
 An idle `HOLD` run accepts an in-scope clarification with `note --text '...'`
 or `note --file /path/to/note` when an author turn is available in PLAN or EXEC.
 An EXEC HOLD waiting for its reviewer also accepts a note for the next author
-turn. A newer note replaces a pending one. Once delivered, the hash-verified
+turn. A PLAN round-limit HOLD accepts a note when `resume --add-rounds N` would run the PLAN author next: that
+turn gets the note together with the open findings. If the run continues another way, for example after
+`withdraw-findings` and a plain `resume`, and the plan is approved, the first EXEC author turn gets it.
+A newer note replaces a pending one. Once delivered, the hash-verified
 note appears as an operator decision in subsequent reviewer prompts, with its
 ID shown only to the persistent reviewer.
 Subsequent EXEC, FINISH, DOCS and POLISH-Q writers also receive the decision and implement and document it as decided.
@@ -1182,7 +1217,7 @@ and, with lifecycle on, while the run waits for the gate, FINISH, DOCS or a POLI
 dispatched author-role turn (EXEC author, FINISH writer, DOCS writer or POLISH-Q writer). A recorded writer turn that
 resume reuses is not dispatched again and takes no note. `note` prints which turn will receive it. Notes are
 refused while a turn is active or uncertain, when the invocation budget is
-exhausted, at a PLAN-reviewer wait, at a SECURITY wait, at a gate wait with lifecycle off, and at DONE
+exhausted, at any other PLAN-reviewer wait, at a SECURITY wait, at a gate wait with lifecycle off, and at DONE
 (use `reject`). A note file must be outside the workspace and run directory.
 Use an ordinary note for an in-scope clarification. The coordinator warns when wording could trigger the review-history check if quoted in code. When the only remaining EXEC blocker at the limit is such wording, the author gets one correction and the reviewer checks the resulting tree. This correction consumes invocation budget and leaves the EXEC round count unchanged. If the wording still appears in the change, the run holds with the affected locations. Edit those lines and resume for review.
 
@@ -1290,9 +1325,10 @@ original correction and the spent answer attempt through a stopped wait or a rat
 See [detached commands](docs/detach.md).
 Plain `status` reads state under the run lease; while a coordinator owns it,
 it prints `HOLD: another coordinator currently owns this run` and exits 2.
+`queue-gate` takes no run lease either.
 Use lease-free `status --brief [N]` (default 20 events) during a run. It shows the
 pending quota retry time along with progress events for waits, retries and exhausted budgets.
-Both modes show a pending operator note's ID, recipient and creation time. At DONE
+Both modes show a queued gate change, and a pending operator note's ID, recipient and creation time. At DONE
 and ACCEPTED, the summary says the note remains undelivered. At DONE, it also
 explains how to send the note with an in-scope rejection. Plain `status` prints
 the summary to stderr and keeps the saved JSON on stdout. Brief

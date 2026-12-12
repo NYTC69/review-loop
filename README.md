@@ -334,6 +334,9 @@ The coordinator prints one progress line per event (the role, its verdict and th
   and gated as usual (at a round-limit HOLD add `--add-rounds N`; at DONE use `reject`);
 - to resume after a HOLD, once you have answered or fixed what it names; at a PLAN or EXEC round-limit HOLD,
   `resume --add-rounds N` (1-10) continues the same run with N more rounds of that phase;
+- to clarify a requirement for the plan author at a PLAN round-limit HOLD, queue it with `note --text` (or `--file`):
+  `resume --add-rounds N` delivers it with the open findings in the next PLAN author turn. If the plan is approved
+  another way, the first EXEC author turn gets it;
 - to change a role on a continuing run, pass an explicit `--author-model`, `--reviewer-model`, `--gate-model` or
   corresponding `--*-effort` flag to `resume`. Omitted flags keep the saved values even when a profile supplies
   defaults. At a HOLD (or a quota wait interrupted by `stop`), `--author-vendor`, `--reviewer-vendor` or
@@ -343,6 +346,11 @@ The coordinator prints one progress line per event (the role, its verdict and th
   keeps its session. A saved gate verdict still applies.
   An install move can continue with identical agent and gate prompt contents and the original custom prompt path.
   See [resume settings and relocation](paired_session/README.md#changing-role-settings-or-moving-an-install).
+- to change the gate's provider or model without interrupting a working run, run `queue-gate --gate-vendor VENDOR
+  --gate-model MODEL` (optional `--gate-effort`, and `--gemini-bin PATH` for gemini). The run applies it just before the
+  gate's first dispatch; if it cannot, the run goes to HOLD and never uses the previous gate instead. A later
+  `queue-gate` replaces it, and `--gate-*` flags on a `resume` clear it. See
+  [queued gate change](paired_session/README.md#queuing-a-gate-change-while-the-run-works).
 - to abort the run (`abort`).
 
 Before `run`, `resume` or `reject` dispatches a role, the coordinator asks the CLI of each vendor the run dispatches

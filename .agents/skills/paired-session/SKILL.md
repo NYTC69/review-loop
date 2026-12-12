@@ -216,6 +216,10 @@ in handsfree mode. Issue `--intent-only --finding ID --reason TEXT` first
 command with `--expect <digest>` instead of `--intent-only`. Relay the ruling,
 evidence, next-step hint and status; withdrawal dispatches no model turn.
 
+On the user's instruction, `note --text` at a PLAN round-limit HOLD queues a clarification for the PLAN author, which
+`resume --add-rounds N` delivers, and `queue-gate --gate-vendor VENDOR --gate-model MODEL` changes the gate that has not
+run yet, also while the run works. Both follow the shared entry contract.
+
 ## Lifecycle mode
 
 `--lifecycle-mode off` is the supported stop-after-gate route: PLAN -> EXEC -> GATE -> DONE (acceptance pending). The operator then handles FINISH, POLISH-Q, docs, security review and merging. Accept never commits on this route: it hands back the uncommitted tree. New runs default to `on` (the full lifecycle); CLI, operator/workspace profiles and Python entry points may select `off`, and saved off runs resume, accept, reject, note and abort normally.
