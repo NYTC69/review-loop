@@ -104,8 +104,10 @@ status, which may still be HOLD after later checks.
 
 With a declared usage context, every reviewer classifies findings as `supported` or `theoretical` in
 `context_reachability`. A supported blocker describes the action, conditions and consequence in
-`reachability`. A theoretical observation explains the edge condition and goes to the backlog with its
-original severity, category and security flag. Explicit criteria and supported compatibility commitments
+`reachability`. A theoretical observation goes to the backlog with its original severity, category and
+security flag. `reachability` is required when the severity is CRITICAL, MAJOR or SECURITY and the category is
+correctness, data-loss, security or money. A theoretical finding there explains its edge condition. Every other
+finding may leave it empty. When an answer breaks this rule, the one retry names the rejected row and field. Explicit criteria and supported compatibility commitments
 remain binding. Credible exposure or loss of the only saved copy can be supported even when rare.
 
 Delivery PLAN drafts include a [scenario matrix](../docs/protocol/scenario-matrix.md).

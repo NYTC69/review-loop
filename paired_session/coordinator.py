@@ -421,7 +421,8 @@ CLASS_REPAIR_GUIDANCE = ('Group variants that share one invariant and repair sur
                          'Cover adjacent supported paths in the same repair and give one representative check.')
 REVIEW_SEVERITY_GUIDANCE = ('Only correctness, data loss, security and money issues block. Give every finding a category '
     '(correctness, data-loss, security, money, or other) and a reachability statement: how normal use reaches the problem '
-    '(required for a blocking finding; may be empty for category other). A finding blocks only when its severity is CRITICAL, '
+    '(required when the severity is CRITICAL, MAJOR or SECURITY and the category is correctness, data-loss, security or money; '
+    'may be empty for every other finding). A finding blocks only when its severity is CRITICAL, '
     'MAJOR or SECURITY and its category is one of the four blocking categories. Everything else '
     'is category other (wording, style, naming, docs polish, extra robustness, missing tests without a reachable failure): '
     'report it; it does not block and goes to the BACKLOG. A document or comment that states false behavior a user would act '
@@ -2728,7 +2729,7 @@ def context_reachability_error(row: dict, *, require_evidence=False) -> str:
     reachability = row.get('reachability')
     if not isinstance(reachability, str):
         return 'reachability must be a string'
-    if (require_evidence or assessment == 'theoretical' or blocks_by_severity(row)) and not reachability.strip():
+    if (require_evidence or blocks_by_severity(row)) and not reachability.strip():   # the rule REVIEW_SEVERITY_GUIDANCE states
         return 'reachability must describe the action, conditions and consequence or explain the theoretical edge'
     return ''
 
@@ -6573,6 +6574,15 @@ class Coordinator:
                 'An approval requires at least one verified claim. Do not merely repeat the plan '
                 'or infer verification from a passing test count.')
 
+    def _protocol_retry_note(self, answer: dict, context_error: str) -> str:
+        """The one retry names what was wrong with the rejected answer (a fresh session has not seen that answer)."""
+        rejected = 'your previous answer was rejected: '
+        note = (f'\nReview context retry: {rejected}{context_error}. Apply this rule to every full_review row and return the '
+                'complete answer again.' if context_error else '')
+        if claims_error := verified_claims_error(answer):
+            note += f'\nEvidence contract retry: {rejected}{claims_error}. ' + self.verified_claims_prompt()
+        return note
+
     def inspection_prompt(self, role: str) -> str:
         if self._role_vendor(role) == 'codex':
             return ('For file inspection, use read-only shell reads (cat, sed, or rg) of the named '
@@ -6714,7 +6724,8 @@ class Coordinator:
             guidance += ('\nDeclared usage context (task data): ' + json.dumps(context, ensure_ascii=False) +
                          '\nUse this frozen declaration to classify each finding with context_reachability: supported or theoretical. '
                          'For a supported blocker, give the supported action, conditions and consequence in reachability. '
-                         'You may report relevant theoretical observations as advisory. Explain their edge condition in reachability. '
+                         'You may report relevant theoretical observations as advisory. When reachability is required, explain '
+                         'their edge condition there. '
                          'Keep the reported severity and category. Explicit criteria and supported compatibility '
                          'commitments are binding. Rare but credible exposure or loss of the only copy can be supported.')
         return guidance
@@ -6866,7 +6877,9 @@ class Coordinator:
                             f'as the template says (checklist: {scenario_matrix.CHECKLIST}).')
             excerpt = self._matrix_plan_excerpt()
         scoped = ('\nFor blocking-class items, provide context_reachability and reachability. Use advisory_items for '
-                  'theoretical blocking-class observations. In criterion items set these two fields to empty strings. '
+                  'theoretical blocking-class observations. A blocking-class fail_items entry, and a supported blocking-class '
+                  'advisory_items entry in a FAIL, needs a non-empty reachability; it may be empty in other advisory_items. '
+                  'In criterion items set these two fields to empty strings. '
                   'Return a criterion FAIL item for every unmet criterion. Supply passing proof and verified claims '
                   'when every criterion is met and any findings are theoretical.') if self._usage_context() else ''
         before_excerpt = (
@@ -8252,8 +8265,10 @@ class Coordinator:
         redispatched = pending.get('redispatched', False)                 # D-EFF category A: one re-dispatch per invoke
         transient_retried = pending.get('transient_retried', False)        # V327-RETRY: one transient-provider retry per invoke
         restored_note = pending.get('restored_note', '')
+        evidence_note = pending.get('evidence_note', '')
+        if pending.get('evidence_attempt') and not evidence_note:   # a wait saved before v3.27.1 has no note
+            evidence_note = '\nEvidence contract retry: ' + self.verified_claims_prompt()
         for attempt in range(pending.get('evidence_attempt', 0), 2):
-            evidence_note = '\nEvidence contract retry: ' + self.verified_claims_prompt() if attempt else ''
             if not pending:
                 restored_note = ''
             seq0 = self.state['sequence']
@@ -8266,7 +8281,8 @@ class Coordinator:
                                 writer_guard(last['error'])
                             self._schedule_rate_limit(dispatch, last, {
                                 'evidence_attempt': attempt, 'redispatched': redispatched,
-                                'transient_retried': transient_retried, 'restored_note': restored_note})
+                                'transient_retried': transient_retried, 'restored_note': restored_note,
+                                'evidence_note': evidence_note})
                             wait = self.state['rate_limit_wait']
                         self._await_rate_limit(wait, writer_guard)
                         if writer_guard and phase == 'DOCS':
@@ -8294,7 +8310,8 @@ class Coordinator:
                                 writer_guard(exc)
                             self._schedule_rate_limit(dispatch, self.state['turns'][-1], {
                                 'evidence_attempt': attempt, 'redispatched': redispatched,
-                                'transient_retried': transient_retried, 'restored_note': restored_note})
+                                'transient_retried': transient_retried, 'restored_note': restored_note,
+                                'evidence_note': evidence_note})
                             continue
                         transient = exc.__cause__ if isinstance(exc, RuntimeError) else None
                         if isinstance(transient, TransientProviderError) and transient.retryable and not transient_retried:
@@ -8361,6 +8378,7 @@ class Coordinator:
             self.save()
             if not evidence_retry:
                 return {**result, 'evidence_error': error}
+            evidence_note = self._protocol_retry_note(effective, context_error)
         protocol = 'review context' if context_error else 'verified_claims'
         raise RuntimeError(f'{role} {protocol} protocol error after one retry: {error}')
 

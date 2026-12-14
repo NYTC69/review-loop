@@ -389,7 +389,8 @@ class ConvergeTests(TestCase):
 
         failed, retry, *_ = self.role_turns('shadow', 'EXEC')
         self.assertIn('reachability must describe', failed['verified_claims_error'])
-        self.assertIn('Evidence contract retry', self.prompt(retry))
+        self.assertIn('Review context retry: your previous answer was rejected: full_review[0]: reachability must describe',
+                      self.prompt(retry))
         self.assertEqual(failed['snapshot_before'], retry['snapshot_before'])
         [row] = self.state()['finding_ledger']
         self.assertTrue(rc.blocks_by_severity(row), row.get('advisory_reason'))

@@ -1,5 +1,12 @@
 # Changelog
 
+### v3.27.1：非阻塞发现可以不写 reachability，重试提示写明实际错误
+
+- 修复：声明了 `usage-context` 的运行里，评审者按提示把非阻塞发现的 `reachability` 留空，回答仍被拒绝，运行停在 HOLD。现在提示和校验使用同一条规则：严重度为 CRITICAL、MAJOR 或 SECURITY，且类别为 correctness、data-loss、security 或 money 时必填，其他发现可以留空，不论 `context_reachability` 是 `supported` 还是 `theoretical`。达到阻塞门槛的发现留空时仍被拒绝。规则适用于 PLAN、EXEC、shadow、POLISH-Q、DOCS 和 SECURITY 评审。
+- 门审的校验不变，提示补充说明：`fail_items` 中的阻塞类条目，以及 FAIL 回答的 `advisory_items` 中标为 `supported` 的阻塞类条目必须填写 `reachability`，其他 `advisory_items` 可以留空。
+- 重试提示：评审回答因协议错误被拒绝后，唯一一次重试会写明实际错误，包括行号和字段，例如 `full_review[1]: reachability must describe …`。缺少已核实声明时仍附上原来的说明。两种错误同时出现时一并写明。重试遇到额度等待时，错误随等待状态保存，`resume` 后仍会写明。
+- 按意图更新的测试断言：`paired_session/test_wi_converge.py` 的 `test_first_shadow_retry_preserves_blocking_severity_and_reaches_author`，重试提示由包含 `Evidence contract retry` 改为包含 `Review context retry: your previous answer was rejected: full_review[0]: reachability must describe`。
+
 ### v3.27.0：测试证据 HOLD 可以由操作者免除测试验证，queue-gate 只接受自己的参数
 
 - 免除测试验证：交付运行因配置的测试只在角色沙箱里失败而停在测试证据 HOLD 时，`withdraw-findings` 现在可以撤回未关闭的 `test-failure` 行，仍需先 `--intent-only` 再 `--expect`。之后直接 `resume`：评审者再评审同一棵树，沙箱里的测试失败不再触发这个 HOLD，也不再产生新的 `test-failure` 行。其他发现在这个 HOLD 处仍不能撤回。
