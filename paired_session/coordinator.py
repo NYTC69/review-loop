@@ -226,10 +226,17 @@ ROUND_LIMIT_REASONS = ('PLAN round limit reached', 'EXEC round limit reached', '
 REVIEW_LIMIT_REASONS = ROUND_LIMIT_REASONS[:3] + (GATE_SPLIT_REASON, HARD_CAP_REASON)   # held at a review: an extension goes to the author
 TEST_EVIDENCE_GUIDANCE = ('. If the sandbox cannot run it, run the configured test command on the host, record it with '
                           'attach-verification, then resume')   # S3 R2 F8: the same recovery as TEST_EVIDENCE_HOLD
+TEST_WAIVER_NOTICE = ('Operator test waiver {id}, for this exact tree only: the operator decided to continue without passing evidence for '
+                      'the configured test command, so the configured test is unverified on this tree. A failure caused only by '
+                      'your sandbox is not a finding, not an unmet criterion and not a reason to HOLD; missing passing evidence '
+                      'for tests run by that command, scenario matrix rows included, is covered too. A failure that shows a '
+                      'defect in the change still counts. Never state that the configured test passed.')
 REPORT_TEST_EVIDENCE_GUIDANCE = 'In report mode, the role must run the configured test itself.'
 TEST_EVIDENCE_HOLD = ('EXEC APPROVE needs test evidence the role sandbox could not produce (round rule R5: no round is used): '
                       'run the configured test command on the host, record it with attach-verification, then resume (the '
                       'reviewer reviews the same tree again); if the failure is real, fix it in the workspace and resume')
+STALE_WAIVER_HOLD = ('stale EXEC approval: the workspace changed after an approval that relied on a test waiver, so the gate was not '
+                     'dispatched; resume reviews the current tree')
 
 
 ROUND_RULE_TEXT = {'PLAN': 'the PLAN round cap', 'R1': 'the EXEC review rounds before the gate are used up',
@@ -489,6 +496,14 @@ class WriterGitGuard(RuntimeError):
 class RateLimitedTurn(RuntimeError):
     """ratelimit: a turn the provider rejected for a rate limit, as raised by invoke(). Only this exact type makes a typed
     rate-limit hold; an error that wraps it (a W writer's git guard) is a different hold and needs its own repair."""
+
+
+class WaiverDrift(RuntimeError):
+    """The workspace is no longer the tree a waiver-backed EXEC approval covers; raised before the gate CLI starts."""
+
+    def __init__(self, live: str):
+        super().__init__(STALE_WAIVER_HOLD)
+        self.live = live
 
 
 class RateLimitDeadline(RuntimeError):
@@ -5534,7 +5549,8 @@ class Coordinator:
             '- 交付：lifecycle off 不提交，改动留在工作区；外部交付（push、PR、merge）未执行。',
             *(['- 注意：auto_commit 为 true，但 lifecycle off 从不提交，该设置被忽略。'] if self.state['config'].get('auto_commit') else []),
             *(['- 未提交的文件（请自行提交）：' + '、'.join(record['uncommitted'])] if record.get('uncommitted') else []),
-            f"- 用量：调用 {self.state.get('invocations_used')} 次", '', review_report.delivery_section(self.state)]))
+            f"- 用量：调用 {self.state.get('invocations_used')} 次", '',
+            review_report.delivery_section(self.state, waived_test_evidence(self.state))]))
         self.save()
         self.write_comparison()
         self._progress_terminal('ACCEPTED')
@@ -5616,7 +5632,8 @@ class Coordinator:
         self.state.update(acceptance=record, acceptance_state='ACCEPTED', status='ACCEPTED', accepted_at=record['timestamp'])
         self.state.pop('delivery_pending', None)
         atomic_text(self.run_dir / 'delivery-report.md', worktree_lifecycle.delivery_report(
-            self.state, self.run_dir.name, self.workitem.read_text(encoding='utf-8'), delivery, self._owner_decision_lines()) + '\n' + review_report.delivery_section(self.state))
+            self.state, self.run_dir.name, self.workitem.read_text(encoding='utf-8'), delivery, self._owner_decision_lines()) + '\n'
+            + review_report.delivery_section(self.state, waived_test_evidence(self.state)))
         self.save()
         self.write_comparison()
         self._progress_terminal('ACCEPTED')
@@ -5857,9 +5874,11 @@ class Coordinator:
                    (self.state['status'] == 'HOLD' and
                     ((self.at_round_limit_hold() and self.state['round_limit_hold'].get('phase') in ('PLAN', 'EXEC')) or
                      self.state.get('hold_reason', '').startswith('rejected-tree') or self._polish_withdraw_hold())))
-        if not allowed:
+        evidence_hold = self._test_evidence_hold()
+        if not allowed and not evidence_hold:
             raise ValueError('withdraw-findings requires DONE (acceptance pending), a PLAN/EXEC round-limit HOLD, a rejected-tree '
-                             'HOLD, or a POLISH-Q fix HOLD (blockers remain, tree unchanged, specialist budget exhausted)')
+                             'HOLD, a POLISH-Q fix HOLD (blockers remain, tree unchanged, specialist budget exhausted), or, for '
+                             'test-failure rows, the test-evidence HOLD of a delivery run')
         reason = self.args.reason or ''
         if not reason.strip(): raise ValueError('withdraw-findings requires a non-empty --reason')
         marker = (LEDGER_ID_RE.search(reason) or FRESH_HISTORY_RE.search(reason) or
@@ -5873,6 +5892,9 @@ class Coordinator:
             row = next((row for row in self.state['finding_ledger'] if row['id'] == finding_id), None)
             if row is None: raise ValueError(f'unknown finding id: {finding_id}')
             if row['status'] != 'open': raise ValueError(f'finding {finding_id} is already closed')
+            if evidence_hold and row['source'] != 'test-failure':
+                raise ValueError(f'finding {finding_id} cannot be withdrawn here: withdraw-findings takes only test-failure rows at '
+                                 'the test-evidence HOLD')
             severity, owner = row['severity'].upper(), row.get('owner_role', '')
             if (((row.get('security') or owner == 'security-reviewer') and blocks_by_severity(row)) or severity == 'SECURITY' or
                     (owner.startswith('specialist:') and not self._polish_withdraw_hold()) or row['source'] == 'secret-scan' or
@@ -5890,6 +5912,8 @@ class Coordinator:
                   'timestamp': datetime.now().astimezone().isoformat(),
                   'finding_ids': [row['id'] for row in rows], 'reason': self.args.reason, 'intent': intent,
                   'evidence': str(self.evidence / f'operator-ruling-{ruling_id}.json')}
+        if self._test_evidence_hold():
+            record['test_waiver'] = {'tree_sha256': intent['tree_sha256'], 'test_command': self.args.test_command}
         atomic_json(Path(record['evidence']), record)
         rulings.append(record)
         for row in rows:
@@ -5905,6 +5929,27 @@ class Coordinator:
         self.write_open_findings()
         self.write_comparison()
         return self.state['status']
+
+    def _test_evidence_hold(self) -> bool:
+        return (self.state['status'] == 'HOLD' and self.state.get('phase') == 'EXEC'
+                and not self.state['config'].get('review_report')
+                and self.state.get('hold_reason', '').startswith(TEST_EVIDENCE_HOLD))
+
+    def _test_waiver(self, tree: Optional[str]) -> Optional[dict]:
+        """The newest ruling that waives the configured-test evidence for this exact tree (withdraw-findings at the test-evidence
+        HOLD), or None; never in report mode."""
+        if not tree or not self.args.test_command or self.state.get('config', {}).get('review_report'):
+            return None
+        wanted = {'tree_sha256': tree, 'test_command': self.args.test_command}
+        return next((row for row in reversed(self.state.get('operator_rulings', [])) if row.get('test_waiver') == wanted), None)
+
+    def _live_test_waiver_notice(self) -> str:
+        """The waiver notice for a writer's input tree; '' without a waiver (prompt bytes unchanged) or once that tree has
+        passing evidence."""
+        if not any(row.get('test_waiver') for row in self.state.get('operator_rulings', [])):
+            return ''
+        waiver = self._test_proof(git_snapshot(self.workspace)[0]).get('operator_test_waiver')
+        return TEST_WAIVER_NOTICE.format(id=waiver) if waiver else ''
 
     def _polish_withdraw_hold(self) -> bool:
         return (self.state['status'] == 'HOLD' and worktree_lifecycle.is_worktree(self.state)
@@ -5926,7 +5971,9 @@ class Coordinator:
               'paths only) and the rest of the chain')
 
     def operator_ruling_lines(self) -> list[str]:
-        return [f"- {row['id']}: {', '.join(row['finding_ids'])}: {row['reason']}"
+        return [f"- {row['id']}: {', '.join(row['finding_ids'])}: {row['reason']}" + (
+                    f" (waives the configured test for tree {waiver['tree_sha256'][:12]} only; on any other tree the usual test "
+                    'rules apply)' if (waiver := row.get('test_waiver')) else '')
                 for row in self.state.get('operator_rulings', [])]
 
     @staticmethod
@@ -5961,6 +6008,10 @@ class Coordinator:
         """Show withdrawals and delivered notes in the format for each audience. WI-E3: a rejection an author turn received
         joins the notes oldest-first for the writers and fresh roles; the EXEC reviewer has every rejection in its own block."""
         rulings = self.state.get('operator_rulings', [])
+        if audience != 'reviewer' and any(row.get('test_waiver') for row in rulings):
+            # A waiver is no decision to keep a behavior: writers get TEST_WAIVER_NOTICE, and fresh roles its reason on its tree only.
+            tree = git_snapshot(self.workspace)[0] if audience == 'fresh' else None
+            rulings = [row for row in rulings if not (waiver := row.get('test_waiver')) or waiver['tree_sha256'] == tree]
         entries = [(row, self._read_operator_note(row))
                    for row in self.state.get('operator_notes', []) if row['status'] == 'delivered']
         rejections = ([row for row in self.state.get('rejections', []) if row.get('status') == 'delivered']
@@ -7321,10 +7372,10 @@ class Coordinator:
         rows = answer.get('observed_commands', [])
         opened = [row for row in self.open_findings() if row['source'] == 'test-failure']
 
-        def close(evidence: str) -> list[dict]:
+        def close(evidence: str, status: str = 'fixed') -> list[dict]:
             for row in opened:
-                row['status'] = 'fixed'
-                row['status_history'].append({'round': sequence, 'status': 'fixed', 'evidence': evidence})
+                row['status'] = status
+                row['status_history'].append({'round': sequence, 'status': status, 'evidence': evidence})
                 self._progress_finding(row)
             if opened:
                 self.write_ledger()
@@ -7335,6 +7386,8 @@ class Coordinator:
             return close(f"operator verification {record}: configured test command "
                          + ('failed only on declared known failures' if proof.get('inherited_failures') else 'exit 0')
                          + ' on this tree')
+        if waiver := proof.get('operator_test_waiver'):
+            return close(f'operator ruling {waiver}: the configured test is waived and unverified on this tree', 'withdrawn')
         if (source := proof.get('reused_test_evidence')) is not None:
             if all(source > row['origin_round'] for row in opened):
                 return close('configured test command: observed successful run' if source == sequence else
@@ -7525,17 +7578,19 @@ class Coordinator:
         """Use the same evidence decision in the prompt and in the configured-test checks."""
         rule = ('\n' + KNOWN_FAILURES_RULE.format(ids=', '.join(self.known_failures))
                 if self.known_failures and self.args.test_command else '')   # WI-KIF; a no-test run ignores the declaration
-        if proof := self._test_proof(tree):
+        proof = self._test_proof(tree)
+        notice = TEST_WAIVER_NOTICE.format(id=proof['operator_test_waiver']) if proof.get('operator_test_waiver') else ''
+        if proof and not notice:
             if inherited := proof.get('inherited_failures'):
                 return (f"The configured test passed on this tree apart from declared known failures "
                         f"({', '.join(inherited['failed'])}): {self.args.test_command}" + rule)
             return f'The configured test passed on this tree: {self.args.test_command}' + rule
         if reuse_only:
-            return ''
+            return notice
         if self.args.test_command is None:
             return ('No test command is configured for this review: do not run tests; mark any claim that needs a test run '
                     'as unverified, and list the read commands you ran in self_run_evidence.')
-        return f'Run this test command exactly as written in one Bash call: {self.args.test_command}' + rule
+        return f'Run this test command exactly as written in one Bash call: {self.args.test_command}' + rule + (notice and '\n' + notice)
 
     def _refuse_report_accept(self) -> None:
         if self.state['config'].get('review_report'):
@@ -8390,6 +8445,8 @@ class Coordinator:
         control_dirs, control_before = git_control_state(snapshot_workspace) if role == 'author' else ([], {})
         if bad := control_before.get('!unreadable') or next((v for v in control_before.values() if v.startswith('UNAVAILABLE')), None): raise RuntimeError('git control state unreadable: ' + bad)   # no further git call in a workspace whose config cannot be read
         before, manifest = git_snapshot(snapshot_workspace)
+        if role == 'gate':
+            self._refuse_waiver_drift(before)
         recorded, keep = None, self.internal / 'readonly' / f'{seq:03d}-{role}'   # D-EFF category A, both modes
         if role in ('reviewer', 'gate', 'shadow') and not allow_mutation_report:
             try: marks = readonly_guard.marks(snapshot_workspace)   # apart from the tree, so a failed capture still compares them
@@ -9073,7 +9130,8 @@ class Coordinator:
         """FIELD (poker-tools, v3.7.1): the operator's records for this exact tree, so a finisher whose sandbox cannot run the
         configured test (a database that cannot start there) does not HOLD on a check the operator already ran. '' without one."""
         block = opv.prompt_block(self, git_snapshot(self.workspace)[0], atomic_json)
-        return block and block + '\n' + FINISH_OPERATOR_TEST_RULE
+        notice = self._live_test_waiver_notice()
+        return (block and block + '\n' + FINISH_OPERATOR_TEST_RULE) + (notice and '\n' + notice)
 
     def _specialist_operator_evidence(self, tree: str) -> str:
         """v3.8.4 (poker-tools runs 4c1e6a6d, fe39d674): the operator's records for the reviewed tree, plus the FINISH-style
@@ -9087,7 +9145,7 @@ class Coordinator:
         run the configured test (a local database that cannot start there) does not HOLD again after the operator attached a
         passing run; the next review settles the test-failure row from the same record. '' without one (prompt bytes unchanged)."""
         block = opv.prompt_block(self, git_snapshot(self.workspace)[0], atomic_json).strip()
-        return block and block + '\n' + EXEC_AUTHOR_OPERATOR_TEST_RULE
+        return '\n'.join(filter(None, [block and block + '\n' + EXEC_AUTHOR_OPERATOR_TEST_RULE, self._live_test_waiver_notice()]))
 
     def worktree_finish_turn(self) -> None:
         """ADR-11 FINISH: a fresh author session in the live worktree; a tree change reopens EXEC review + gate."""
@@ -9806,10 +9864,26 @@ class Coordinator:
                                + '; fix the documentation in the workspace and resume: one docs review of the changed tree '
                                'runs beyond the cap, and a change outside the docs paths goes back to the EXEC reviewer; or abort')
 
+    def _refuse_waiver_drift(self, live: str) -> None:
+        """Every gate attempt, retries included: an EXEC approval or an automatic split that relied on a test waiver covers only
+        the tree it reviewed. Evidence or a waiver of the live tree does not carry it over, so the one gate turn is not spent."""
+        reviewed = self._last_exec_review_sequence()
+        receipt = next((turn for turn in self.state.get('turns', []) if turn.get('sequence') == reviewed), None) or {}
+        tree = receipt.get('snapshot_before')
+        if live != tree and (receipt.get('operator_test_waiver') or (
+                self.state.get('pending_exec_split') and self._test_proof(tree).get('operator_test_waiver'))):
+            raise WaiverDrift(live)
+
+    def _hold_waiver_drift(self, live: str) -> str:
+        self.state.pop('pending_exec_split', None)
+        self.state.update(next='reviewer', pending_reviewer_result_sequence=None)   # the approval was of another tree
+        return self.hold(STALE_WAIVER_HOLD if self._test_proof(live) else TEST_EVIDENCE_HOLD)
+
     def _gate_lacks_test_proof(self, reviewed: int) -> bool:
         """S3 R2 F10: before dispatch, recheck the evidence used by an EXEC approval that reused a test result."""
         receipt = next((turn for turn in self.state.get('turns', []) if turn.get('sequence') == reviewed), None)
-        return bool(self.args.test_command and (self.state.get('replan') or receipt and (receipt.get('operator_test_evidence') or receipt.get('reused_test_evidence')))
+        return bool(self.args.test_command and (self.state.get('replan') or receipt and any(
+                        receipt.get(key) for key in ('operator_test_evidence', 'reused_test_evidence', 'operator_test_waiver')))
                     and not self._test_proof(git_snapshot(self.workspace)[0]))
 
     def _operator_test_record(self, tree):
@@ -9845,7 +9919,8 @@ class Coordinator:
         return not isinstance(start, (int, float)) or start > attached
 
     def _test_proof(self, tree: str, current: Optional[dict] = None, *, result: Optional[dict] = None) -> dict:
-        """Passing proof for the exact tree and configured command. Only tool observations count."""
+        """Passing proof for the exact tree and configured command. Only tool observations count. Without any, an operator
+        waiver of this tree stands in for it; it is named as such and is never reported as a pass."""
         command = self.args.test_command
         if not tree or not command or self.state.get('config', {}).get('review_report'):
             return {}
@@ -9896,7 +9971,8 @@ class Coordinator:
             inherited = observation['exit_code'] != 0 and inherited_test_run(observation, command, self.known_failures)
             return {'reused_test_evidence': source, **({'inherited_failures': inherited} if inherited else {})}
         if not record or self._record_superseded(record, observation, observer):
-            return {}
+            waiver = self._test_waiver(tree)
+            return {'operator_test_waiver': waiver['id']} if waiver else {}
         inherited = self._record_inherited(record)
         return {'operator_test_evidence': record['id'], **({'inherited_failures': inherited} if inherited else {})}
 
@@ -9922,7 +9998,7 @@ class Coordinator:
             provenance = {**provenance, 'test_evidence_validated': True}
         if all(turn.get(key) == value for key, value in provenance.items()):
             return
-        for key in ('operator_test_evidence', 'reused_test_evidence', 'inherited_failures'):
+        for key in ('operator_test_evidence', 'reused_test_evidence', 'operator_test_waiver', 'inherited_failures'):
             turn.pop(key, None)
         turn.update(provenance)
         atomic_json(self.evidence / f"{turn['sequence']:03d}-{turn['phase'].lower()}-{turn['role']}.receipt.json", turn)
@@ -11671,7 +11747,9 @@ class Coordinator:
 
     def _exec_split_test_failed(self, tree: str, *answers: dict) -> bool:
         """A role's latest sandbox run of the configured test failed, and no current passing operator record for this
-        exact tree settles it (WI-V3183, token-meter 3b44c551)."""
+        exact tree settles it (WI-V3183, token-meter 3b44c551). An operator waiver of this tree settles it too."""
+        if self._test_waiver(tree):
+            return False
         record = self._operator_test_record(tree)
         for answer in answers:
             row = self._latest_completed_test_failure(answer.get('observed_commands', []))
@@ -12630,6 +12708,9 @@ class Coordinator:
         HOLD; the queued change then stays and the previous gate is never used in its place."""
         keys = ('gate_vendor', 'gate_model', 'gate_effort', 'gemini_bin', 'explicit_role_flags')
         before = {key: getattr(self.args, key, None) for key in keys}
+        saved_keys = ('config', 'role_resume_changes', 'role_dispatch_manifest', 'role_dispatch_manifest_sha256', 'gemini_bin',
+                      'gate_queue_settled', 'gate_dispatching', 'rate_limit_wait')   # everything the apply step changes
+        unapplied = {key: copy.deepcopy(self.state[key]) for key in saved_keys if key in self.state}
         name, queued = '', None
         try:
             with gate_queue.lock(self.run_dir):
@@ -12656,6 +12737,9 @@ class Coordinator:
         except (OSError, RuntimeError, ValueError) as exc:
             for key, value in before.items():
                 setattr(self.args, key, value)
+            for key in saved_keys:   # a failed save must not leave the change in the state that hold() saves
+                self.state.pop(key, None)
+            self.state.update(unapplied)
             self.hold(f'queued gate change{name} was not applied and no gate turn was dispatched: {exc}; fix it and run resume to '
                       'apply it, or choose the gate with resume --gate-vendor VENDOR --gate-model MODEL (--gemini-bin PATH for gemini)')
             return False
@@ -12778,11 +12862,16 @@ class Coordinator:
             return self.hold('stale EXEC review at automatic split')
         if pending and not verdict and not self._test_proof(pending['tree']):
             return self.hold(TEST_EVIDENCE_HOLD)
+        if not (verdict and verdict['sequence'] > reviewed):
+            try: self._refuse_waiver_drift(git_snapshot(self.workspace)[0])   # before a queued gate change is applied
+            except WaiverDrift as drift: return self._hold_waiver_drift(drift.live)
         if not (verdict and verdict['sequence'] > reviewed) and self._gate_lacks_test_proof(reviewed):
             self.hold(TEST_EVIDENCE_HOLD)   # S3 R2 F10: the gate would end on the same missing record; it is not dispatched
             return
         try:
             result = self._gate_answer()
+        except WaiverDrift as drift:   # the workspace changed later, for example during a quota wait
+            return self._hold_waiver_drift(drift.live)
         finally:
             self.state.pop('gate_dispatching', None)
         if result is None:
@@ -13704,7 +13793,7 @@ def parser() -> argparse.ArgumentParser:
     av.add_argument('--log', help='its log file, outside the workspace and run dir (copied into the run evidence)')
     av.add_argument('--log-sha256', help='sha256 of that log; a mismatch is refused')
     av.add_argument('--note', help='non-empty operator note')
-    p.add_argument('--finding', action='append', help='withdraw-findings: open finding ID; repeat to withdraw several at DONE (acceptance pending), PLAN/EXEC round-limit HOLD or rejected-tree HOLD; requires --reason and intent/--expect')
+    p.add_argument('--finding', action='append', help='withdraw-findings: open finding ID; repeat to withdraw several at DONE (acceptance pending), PLAN/EXEC round-limit HOLD or rejected-tree HOLD, or a test-failure row at the test-evidence HOLD; requires --reason and intent/--expect')
     p.add_argument('--expect', help='operator intent digest required by accept/reject/withdraw-findings')
     p.add_argument('--intent-only', action='store_true', help='print an operator intent for confirmation')
     p.add_argument('--replan', action='store_true', help='replace the plan of this parked run and require fresh review')
@@ -14006,14 +14095,18 @@ def shared_role_model_issue(now: dict, saved: dict) -> Optional[str]:
     return None
 
 
+QUEUE_GATE_DESTS = ('workspace', 'workitem', 'run_dir', 'gate_vendor', 'gate_model', 'gate_effort', 'gemini_bin')   # every flag it uses
+
+
 def queue_gate(args: argparse.Namespace) -> str:
     """Queue a gate change for a run that another coordinator may be driving: no run lease, no signal, no state.json write."""
     run_dir = Path(args.run_dir)
     explicit = args.explicit_role_flags
-    for dest in ('intent_only', 'expect', 'reason', 'text', 'file', 'finding', 'replan', 'scope_change', 'add_rounds', 'to_author',
-                 'retry_uncertain'):   # flags of other actions; ignoring one (a preview above all) would still queue the change
-        if getattr(args, dest) not in (None, False):
-            raise ValueError(f"queue-gate does not take --{dest.replace('_', '-')}; nothing was queued")
+    options = {name: option.dest for option in parser()._actions for name in option.option_strings}
+    for token in args.raw_argv:   # ignoring a flag (a preview above all) would still queue the change
+        flag = token.split('=', 1)[0]
+        if flag in options and options[flag] not in QUEUE_GATE_DESTS:
+            raise ValueError(f'queue-gate does not take {flag}; nothing was queued')
     if not (run_dir / 'state.json').is_file():
         raise ValueError('queue-gate requires an existing coordinator run')
     if 'gate_vendor' not in explicit or 'gate_model' not in explicit:
@@ -14201,6 +14294,48 @@ def pending_note_summary(state: dict) -> Optional[str]:
     return summary
 
 
+def waived_test_evidence(state: dict) -> dict:
+    """{ruling id: the passing evidence its waived tree has by now, '' when it is still unverified}. The ruling stays as recorded;
+    the answer comes from the same _test_proof the run uses, on the saved state alone (no lease, no workspace read)."""
+    rulings = [row for row in state.get('operator_rulings') or [] if row.get('test_waiver')]
+    if not rulings:
+        return {}
+    reader = Coordinator.__new__(Coordinator)
+    reader.state, evidence = state, {}
+    for row in rulings:
+        reader.args = argparse.Namespace(test_command=row['test_waiver']['test_command'])
+        proof = reader._test_proof(row['test_waiver']['tree_sha256'])
+        evidence[row['id']] = (f"turn {proof['reused_test_evidence']}" if 'reused_test_evidence' in proof else
+                               f"operator verification {proof['operator_test_evidence']}" if 'operator_test_evidence' in proof else '')
+    return evidence
+
+
+def waiver_awaits_resume(state: dict) -> bool:
+    """The run still stands at the test-evidence HOLD its newest ruling waived: no turn ran since."""
+    row = (state.get('operator_rulings') or [{}])[-1]
+    return bool(row.get('test_waiver') and state.get('status') == 'HOLD'
+                and str(state.get('hold_reason', '')).startswith(TEST_EVIDENCE_HOLD)
+                and any(entry.get('ruling_id') == row['id'] and entry.get('round') == state.get('sequence')
+                        for finding in state.get('finding_ledger', []) for entry in finding.get('status_history', [])))
+
+
+def waiver_summary_lines(state: dict) -> list[str]:
+    """One line per operator waiver of the configured test, with the evidence its tree has now, and the way on while the run
+    still waits at the waived HOLD (whose saved reason keeps asking for a host run)."""
+    if not isinstance(state, dict):
+        return []
+    evidence = waived_test_evidence(state)
+    lines = [f"Test waiver {row['id']}: " + (
+                 f"tree {waiver['tree_sha256'][:12]} was waived by operator decision and now has passing evidence ({evidence[row['id']]})"
+                 if evidence[row['id']] else
+                 f"the configured test is unverified on tree {waiver['tree_sha256'][:12]} by operator decision")
+             + f": {waiver['test_command']}"
+             for row in state.get('operator_rulings') or [] if (waiver := row.get('test_waiver'))]
+    if waiver_awaits_resume(state):
+        lines.append('NEXT: plain resume reviews the same tree again; no host test run is needed while the workspace is unchanged')
+    return lines
+
+
 def status_brief(run_dir: Path, count: int) -> int:
     """PL: the last `count` progress events as readable lines; read-only, so it works while a run holds the lease."""
     try:
@@ -14222,7 +14357,7 @@ def status_brief(run_dir: Path, count: int) -> int:
     written = state.get('ignored_config_written')
     if written:   # F3
         print('WARNING: ignored executable-config files written by the author: ' + ', '.join(written))
-    for summary in (pending_note_summary(state), gate_queue.summary(run_dir, state)):
+    for summary in (pending_note_summary(state), gate_queue.summary(run_dir, state), *waiver_summary_lines(state)):
         if summary: print(summary)
     return 0
 
@@ -14256,7 +14391,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
         print(saved)
         try: state = json.loads(saved)
         except ValueError: state = {}
-        for summary in (pending_note_summary(state), gate_queue.summary(Path(args.run_dir), state)):
+        for summary in (pending_note_summary(state), gate_queue.summary(Path(args.run_dir), state), *waiver_summary_lines(state)):
             if summary: print(summary, file=sys.stderr)
         if isinstance(state, dict) and (decision := state.get('fast_plan')):
             print(f"Fast PLAN: {decision['outcome']} ({decision['reason']})", file=sys.stderr)
@@ -14295,6 +14430,10 @@ def _execute_locked(args: argparse.Namespace) -> int:
         status = co.withdraw_findings()
         ruling = co.state['operator_rulings'][-1]
         print(f"WITHDRAWN {ruling['id']}: {', '.join(ruling['finding_ids'])} (evidence: {ruling['evidence']})")
+        if ruling.get('test_waiver'):
+            print('\n'.join(waiver_summary_lines(co.state)))
+            print(f"{status}: the test-evidence HOLD is waived for this tree by {ruling['id']}; waiting for resume")
+            return 0   # the saved reason still asks for a host run, which the waiver replaces
         if co.at_round_limit_hold():   # V317-G2: plain resume keeps a HOLD whose round is already used (a stage write)
             print('NEXT: resume re-reviews the same tree' if co.round_limit_hold_within_limit() else
                   'NEXT: the round is already used, so plain resume keeps this HOLD; '

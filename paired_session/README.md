@@ -74,10 +74,11 @@ otherwise in the working tree. Insertions use the file's existing line ending, r
 regardless of case, and leave a blank line before the next heading. A `BACKLOG.md` that is a symbolic link, not a regular file or ignored by git is
 never written: the rows stay in `backlog.md` and accept prints a NOTE.
 An EXEC advisory-only REVISE whose only gap is the test evidence HOLDs for `attach-verification` (no round).
+That HOLD has no `test-failure` row, so there is nothing to withdraw.
 A configured-test run (or an attached record) that fails only on declared known failures counts as passing evidence; see
 Known inherited failures below.
-Before the gate, the coordinator rechecks any test proof the EXEC approval reused.
-EXEC requires proof that the configured test passed on the reviewed tree and non-empty `self_run_evidence`
+Before the gate, the coordinator rechecks any test proof the EXEC approval reused, or the operator waiver it relied on.
+EXEC requires proof that the configured test passed on the reviewed tree (or an operator waiver for that tree) and non-empty `self_run_evidence`
 from the persistent reviewer's own independent checks. The reused result need not appear among those commands.
 A submitted EXEC APPROVE with an empty list gets one correction in the same persistent session, after
 disposition validation and before applying the answer. The discarded answer supplies no reusable test proof.
@@ -896,12 +897,15 @@ bin/paired-session queue-gate --workspace "$WS" --workitem "$ITEM" --run-dir "$R
 ```
 
 `--gate-vendor` and `--gate-model` are required on the command line; `--gate-effort` is optional, and gemini takes
-`--gemini-bin PATH` (without it the run's saved path, else `agy`). The command takes no run lease, so it works while
+`--gemini-bin PATH`. When `queue-gate` omits it, the coordinator that applies the change uses its own explicit
+`--gemini-bin`, then the run's saved path, then its configured or default `agy`. A lifecycle-on run whose author or
+reviewer is frozen on gemini accepts only that role's path. The command takes no run lease, so it works while
 another process drives the run and at a HOLD. It leaves the running turn and `state.json` alone and saves the change in
 `RUN_DIR/queued-gate.json`. A later `queue-gate` replaces an earlier one. It exits 2 and queues nothing when the gate has
 been dispatched (a failed gate turn counts) or is being dispatched, when the run has ended, when the model is outside
 `allowed_models` or belongs to another vendor, or when the gate would newly get the author's vendor and model. It has no
-preview: `--intent-only` and the flags of other actions (such as `--expect`, `--text` or `--add-rounds`) are refused too.
+preview and takes only the flags it uses: `--workspace`, `--workitem`, `--run-dir`, `--gate-vendor`, `--gate-model`,
+`--gate-effort` and `--gemini-bin`. Every other flag is refused, run settings such as `--timeout` or `--config` included.
 
 Just before the gate's first dispatch the coordinator repeats these checks against the current roles, checks that the CLI
 is bound and can start and that a codex or claude CLI does not report it is logged out, and then records the change like a gate switch on `resume`
@@ -1084,7 +1088,8 @@ Allowed states are DONE (acceptance pending), a PLAN/EXEC round-limit HOLD, a
 rejected-tree HOLD, and (v3.8.4) a POLISH-Q fix HOLD (since v3.17.0 specialist rows block only in a review-only run):
 "POLISH-Q blockers remain after
 the fix", "POLISH-Q fix left the tree unchanged" or "POLISH-Q specialist budget
-exhausted". Unknown or closed ids, an empty reason, CRITICAL/MAJOR/SECURITY
+exhausted". The test-evidence HOLD of a delivery run also accepts it, for `test-failure` rows only
+(see [waiving the configured test](#waiving-the-configured-test-on-one-tree)). Unknown or closed ids, an empty reason, CRITICAL/MAJOR/SECURITY
 security-tagged or security-reviewer rows, specialist-owned rows (except at a POLISH-Q
 fix HOLD), gate CRITICAL/HIGH rows and `secret-scan` rows are refused. At a POLISH-Q
 fix HOLD, withdrawing the last blocking rows sets the run to replay the EXEC review,
@@ -1114,10 +1119,34 @@ starts no author turn and counts as no rejection. DONE remains acceptance
 pending: accept or send back as before. At a round-limit HOLD caused by the
 reviewer verdict, plain `resume` already re-dispatches the reviewer on the same
 tree, even when other rows remain open or the reviewer had findings of its own.
-Apart from the POLISH-Q fix HOLD above, withdrawal adds no continuation route; the existing exits apply. A rejected tree
+Apart from the POLISH-Q fix HOLD above and the test-evidence HOLD, withdrawal adds no continuation route; the existing exits apply. A rejected tree
 remains rejected. Rulings survive resume and writer replay rollback, and every later author-side turn (the EXEC author,
 FINISH, the POLISH-Q writers and the DOCS writer) is told about them and asked not to reintroduce the change the
 withdrawn findings asked for. This command does not reopen lifecycle stages at DONE.
+
+### Waiving the configured test on one tree
+
+When the EXEC reviewer approves but the configured test fails in its sandbox, a delivery run stops at the test-evidence
+HOLD with an open `test-failure` row. `attach-verification` with a passing host run remains the way to provide real
+evidence. When you know the failure comes from the environment and cannot or do not want to attach a host run, withdraw
+that row with `withdraw-findings` (`--intent-only`, then `--expect <digest>`) and run plain `resume`. The reviewer reviews
+the same tree once more and still lists the commands it ran.
+
+The ruling waives the configured-test evidence for the exact tree it was made on (`test_waiver` in `operator_rulings`). On
+that tree a failing sandbox run opens no `test-failure` row and causes no test-evidence HOLD in EXEC, the shadow, the gate
+or an automatic split. An observed pass or a passing host record on that tree is used first. Any change of the tree ends
+the waiver: an author fix, a gate repair, or a FINISH or DOCS write. If the workspace changes between such an approval and
+the gate, or during a gate quota wait, the run HOLDs without dispatching the gate, whatever evidence the new tree has, and `resume` reviews the new tree
+first. With lifecycle on, the DOCS stage usually writes, so
+its review then needs normal test evidence (`attach-verification`).
+
+The test stays unverified, and the run says so: the command output and both status modes print
+`Test waiver O001: the configured test is unverified on tree ...`, the role prompts (the gate's included) carry the same
+statement, receipts cite the ruling in `operator_test_waiver`, and `delivery-report.md` has a section for it. If that tree later gets
+passing evidence (an observed pass or a host record), both status modes and the report name that evidence instead, and the
+role prompts drop the statement; the ruling itself stays. Until the next `resume`, the saved `hold_reason` still names the
+host run, while the command output and the status summary say that plain `resume` is enough. Withdrawing a
+`test-failure` row in any other allowed state waives nothing. Report mode has no waiver.
 
 Before accepting or rejecting, request an operator intent for the exact action.
 It prints the digest and bound run/item, worktree, DONE-approved snapshot, HEAD,

@@ -1,5 +1,15 @@
 # Changelog
 
+### v3.27.0：测试证据 HOLD 可以由操作者免除测试验证，queue-gate 只接受自己的参数
+
+- 免除测试验证：交付运行因配置的测试只在角色沙箱里失败而停在测试证据 HOLD 时，`withdraw-findings` 现在可以撤回未关闭的 `test-failure` 行，仍需先 `--intent-only` 再 `--expect`。之后直接 `resume`：评审者再评审同一棵树，沙箱里的测试失败不再触发这个 HOLD，也不再产生新的 `test-failure` 行。其他发现在这个 HOLD 处仍不能撤回。
+- 适用范围：该决定只对撤回时的那棵树有效。作者修复、门审修复或后续阶段写入使树改变后，恢复通常的测试证据规则。依据该决定批准后、门审派发前（包括门审等待额度后重试之前）如果工作区变了，运行会 HOLD 且不派发门审，即使新的树已有通过证据或另一项免除决定；`resume` 先评审当前的树。报告模式没有这项功能。有真实的通过记录时优先使用真实记录。
+- 可见性：命令输出、`status`、`status --brief`、各角色提示词（包括门审）和 `delivery-report.md` 都写明裁决编号，并说明配置的测试在该树上未经验证。该树之后如果有了通过证据，`status` 和报告会改为写明证据来源，裁决记录保留。撤回后的输出只提示直接 `resume`，不再要求在主机上运行测试。
+- `queue-gate` 只接受 `--workspace`、`--workitem`、`--run-dir`、`--gate-vendor`、`--gate-model`、`--gate-effort` 和 `--gemini-bin`，其他参数一律拒绝，退出码 2，不排队。v3.26.0 会忽略 `--timeout`、`--resume-timeout` 等参数并照常排队。
+- 测试辅助代码：`paired_session/test_opqueue.py` 的 `argv()` 原来把测试框架的运行设置传给所有命令。现在仅对 `queue-gate` 去掉两个供应商 CLI 的路径参数、`--timeout`、`--author-effort`、`--reviewer-effort`、`--test-command`、`--lifecycle-mode` 和 `--shadow`。测试用例、断言和预期消息没有改动。
+- 应用排队的门审时如果状态保存失败，HOLD 保存的是更改前的配置、角色更改记录和派发清单，排队文件保留，下一次 `resume` 只应用一次。
+- 文档：README 写明 `queue-gate` 省略 `--gemini-bin` 时的取值顺序：运行中协调器显式给出的路径、运行保存的路径、配置或默认的 `agy`。
+
 ### v3.26.0：PLAN 轮次上限 HOLD 可以给作者留备注，运行中可以排队更换门审
 
 - 操作者备注：运行停在 PLAN 轮次上限时，`note --text/--file` 现在可用。`resume --add-rounds N` 会把备注和未关闭的发现一起交给下一个 PLAN 作者回合，只交付一次。如果改用其他方式继续并且计划获批，备注由第一个 EXEC 作者回合收到。命令输出和 `status` 会写明接收者和交付命令。其他等待 PLAN 评审者的 HOLD 仍然拒绝备注。

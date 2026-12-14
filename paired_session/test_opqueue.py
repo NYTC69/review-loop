@@ -68,6 +68,12 @@ class OpQueueTests(unittest.TestCase):
         argv = self.h.command(*extra)[2:]
         at = argv.index('--gate-effort')
         del argv[at:at + 2]
+        if action == 'queue-gate':   # it refuses every flag it does not use
+            for flag in (*(f'--{vendor}-bin' for vendor in (SAVED_VENDOR, QUEUED_VENDOR)), '--timeout', '--author-effort',
+                         '--reviewer-effort', '--test-command', '--lifecycle-mode', '--shadow'):
+                while flag in argv:
+                    at = argv.index(flag)
+                    del argv[at:at + 2]
         return [action, *argv[1:]]
 
     def main(self, action, *extra, env=None, drive=None):

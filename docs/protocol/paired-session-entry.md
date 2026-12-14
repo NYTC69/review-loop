@@ -442,12 +442,18 @@ acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
   the ruling/evidence, next-step hint and status. This dispatches no model turn
   and records no rejection. It is never the host's own decision or an action
   under handsfree. Use the operator reference for eligibility and reason rules.
+- At the test-evidence HOLD of a delivery run, `attach-verification` with a passing host run is the way to provide
+  evidence. If the user explicitly decides to continue without it, use the same two `withdraw-findings` steps on the open
+  `test-failure` row, then plain `resume`. This waives the configured test for that exact tree only. Relay the
+  `Test waiver` line and tell the user that the test is unverified on that tree. When reporting DONE, run `status --brief`
+  and relay its current `Test waiver` line: it says either that the test is still unverified on that tree, or that the
+  tree now has passing evidence and which. Do not repeat the earlier statement from memory.
 - At a round-limit HOLD, use `resume --add-rounds N` on the user's instruction; acceptance requires DONE.
 - When the user wants to clarify a requirement for the plan author at a PLAN round-limit HOLD, queue it with
   `note --text "<clarification>"` before that `resume --add-rounds N`; the next PLAN author turn gets it.
 - When the user wants another gate provider or model before the gate has run, run `queue-gate --gate-vendor VENDOR
   --gate-model MODEL` (`--gate-effort` optional, `--gemini-bin PATH` for gemini) with the run's workspace, work item and
-  run directory. It is safe while the run works; do not stop the run for it. Relay a refusal verbatim. If the run later
+  run directory, and no other flag (any other is refused). It is safe while the run works; do not stop the run for it. Relay a refusal verbatim. If the run later
   HOLDs because the queued change was not applied, relay the reason and continue only as the user decides.
 - When the user wants the author to make a specific fix at an EXEC HOLD, queue it with
   `note --text "<what the author should do>"`, then run `resume --to-author` (with `--add-rounds N` at a round-limit

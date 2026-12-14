@@ -13,6 +13,7 @@ redacted, table pipes escaped, bounded.
 """
 import re
 from collections import Counter
+from typing import Optional
 
 try:
     from paired_session import known_failures
@@ -194,9 +195,10 @@ def risk_first(rows: list) -> list:
     return sorted(rows, key=lambda row: order.index(row.get('category')) if row.get('category') in SPLIT_RISKS else len(order))
 
 
-def delivery_section(state: dict) -> str:
+def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str:
     """L120: the legacy Step 4 summary fields for both accept routes' delivery-report.md: every ledger finding per severity
-    with its final status, the PLAN/EXEC rounds, the verdicts and the token totals per vendor (usage.md has the detail)."""
+    with its final status, the PLAN/EXEC rounds, the verdicts and the token totals per vendor (usage.md has the detail).
+    `waived_evidence`: per test-waiver ruling id, the passing evidence its tree has by now."""
     lines = ['## 发现（按严重度，最终状态）']
     for severity, title in (*SECTIONS, ('OTHER', 'Other')):
         found = [row for row in state.get('finding_ledger', []) if _section(row) == severity]
@@ -223,6 +225,15 @@ def delivery_section(state: dict) -> str:
         lines += ['', '## 操作者撤回（operator rulings）', *[
             f"- {row['id']} (operator): {', '.join(row['finding_ids'])}: {row['reason']}"
             for row in state['operator_rulings']]]
+    if waived := [row for row in state.get('operator_rulings', []) if row.get('test_waiver')]:
+        lines += ['', '## 配置测试的免除验证（操作者决定）']
+        for row in waived:
+            waiver, proof = row['test_waiver'], (waived_evidence or {}).get(row['id'])
+            final = waiver['tree_sha256'] == state.get('approved_snapshot')
+            lines.append(f"- {row['id']}：操作者决定在树 {waiver['tree_sha256'][:12]} 上不要求配置的测试命令 "
+                         f"`{waiver['test_command']}` 的通过证据；"
+                         + (f'该树之后已有通过证据（{proof}）' if proof else '该树上的配置测试未经验证')
+                         + ('；该树就是最终批准的树。' if final else '；最终批准的树与该树不同，该决定不适用于最终批准的树。'))
     verdicts = [f'- {who}：{verdict}' for who, verdict in _verdicts(state) if verdict] or ['- 无']
     added = '，'.join(f"{row['phase']} +{row['n']}" for row in state.get('round_extensions', []))   # L100
     lines += ['', '## 轮次', f"- PLAN {state.get('plan_rounds', 0)} 轮，EXEC {state.get('exec_rounds', 0)} 轮"

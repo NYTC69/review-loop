@@ -318,7 +318,7 @@ A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and say
   `.review-loop/config.md` keeps it uncommitted. The main pipeline commits only when the operator profile sets
   `auto_commit` and lifecycle is on. Lifecycle off always returns the uncommitted tree. Nothing is ever pushed.
 - **reject** — with your note, the run reopens EXEC and the author works on it.
-- **withdraw-findings** — overrule eligible open findings only on the user's explicit decision naming the findings and reason, never in handsfree mode; use `--finding`, `--reason`, then intent/`--expect` (see [operator commands](paired_session/README.md#acceptance-rejection-and-round-limits)).
+- **withdraw-findings** — overrule eligible open findings only on the user's explicit decision naming the findings and reason, never in handsfree mode; use `--finding`, `--reason`, then intent/`--expect` (see [operator commands](paired_session/README.md#acceptance-rejection-and-round-limits)). At the test-evidence HOLD it takes only the `test-failure` row: `resume` then reviews the same tree again, and the run reports the configured test as [unverified on that tree](paired_session/README.md#waiving-the-configured-test-on-one-tree) until that tree has passing evidence.
 - Under `handsfree` the agent never accepts, rejects or withdraws findings.
 
 ## Run control
@@ -347,7 +347,8 @@ The coordinator prints one progress line per event (the role, its verdict and th
   An install move can continue with identical agent and gate prompt contents and the original custom prompt path.
   See [resume settings and relocation](paired_session/README.md#changing-role-settings-or-moving-an-install).
 - to change the gate's provider or model without interrupting a working run, run `queue-gate --gate-vendor VENDOR
-  --gate-model MODEL` (optional `--gate-effort`, and `--gemini-bin PATH` for gemini). The run applies it just before the
+  --gate-model MODEL` (optional `--gate-effort`, and `--gemini-bin PATH` for gemini; besides the workspace, work item and
+  run directory, every other flag is refused). The run applies it just before the
   gate's first dispatch; if it cannot, the run goes to HOLD and never uses the previous gate instead. A later
   `queue-gate` replaces it, and `--gate-*` flags on a `resume` clear it. See
   [queued gate change](paired_session/README.md#queuing-a-gate-change-while-the-run-works).
@@ -611,12 +612,14 @@ CLI turns use no EXEC round. Review findings block at CRITICAL, MAJOR or SECURIT
 severity in correctness, data-loss, security or money. Findings carry a reachability statement. An empty
 statement leaves an otherwise blocking finding blocking. With only non-blocking rows left and valid
 evidence, a REVISE becomes `APPROVE_WITH_ADVISORY`. EXEC requires a passing configured test on the current tree
+(or an operator [waiver for that exact tree](paired_session/README.md#waiving-the-configured-test-on-one-tree))
 and the persistent reviewer's own evidence from checks they ran. Read-only roles can reuse the latest completed
 tool-observed pass for the exact command and tree. A newer eligible failure supersedes that pass. An intact,
 passing host record attached with `attach-verification` also supplies proof and still settles a sandbox-only
 failure. A run that fails only on tests declared with `known-failure:` lines counts as passing; any other failing test still blocks.
 The roles review independently, and missing host verification is never a finding. When test evidence
-is the only obstacle, the run HOLDs without using a round. The coordinator rechecks reused proof before the gate.
+is the only obstacle, the run HOLDs without using a round: attach a passing host run, or waive an open `test-failure`
+row with `withdraw-findings`, then run plain `resume`. The coordinator rechecks reused proof before the gate.
 Open advisory rows go to the run's `backlog.md` and, at `accept`, to the workspace `BACKLOG.md` (not when it is a symbolic link,
 not a regular file or ignored by git; then they stay in `backlog.md`). Since v3.17.0 accept writes only the rows still open
 at that point, under `## P2` (the rows that need your decision under `## P1`), creating a missing section before `## Done`. See

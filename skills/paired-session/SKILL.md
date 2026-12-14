@@ -186,6 +186,9 @@ in handsfree mode. Issue `--intent-only --finding ID --reason TEXT` first
 (repeat `--finding` for each named id), show the digest, then submit the same
 command with `--expect <digest>` instead of `--intent-only`. Relay the ruling,
 evidence, next-step hint and status; withdrawal dispatches no model turn.
+At the test-evidence HOLD of a delivery run, the same steps withdraw the open `test-failure` row and waive the configured
+test for that exact tree; plain `resume` continues. Tell the user that the test is unverified on that tree;
+at DONE, relay the current `Test waiver` line of `status --brief`, which names later passing evidence if there is any.
 
 On the user's instruction, `note --text` at a PLAN round-limit HOLD queues a clarification for the PLAN author, which
 `resume --add-rounds N` delivers, and `queue-gate --gate-vendor VENDOR --gate-model MODEL` changes the gate that has not
