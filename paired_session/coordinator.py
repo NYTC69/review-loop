@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import calendar
+from collections import Counter
 import copy
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -4697,6 +4698,19 @@ class Coordinator:
                      (not finding.get('security') or row.get('security')) and
                      (str(finding['severity']).upper() != 'SECURITY' or row['severity'] == 'SECURITY') and
                      self._specialist_location(row.get('file')) == location), None)
+
+    def _stage_review_answer(self, answer: dict, owner: str) -> dict:
+        """Drop invented IDs on stages without a disposition retry. Leave duplicates for validation."""
+        rows = answer.get('prior_findings') or []
+        if not rows:
+            return answer
+        known = {row['id'] for row in self.state['finding_ledger']}
+        counts = Counter(row['id'] for row in rows if isinstance(row.get('id'), str))
+        dropped = {key for key, count in counts.items() if count == 1 and key not in known}
+        if not dropped:
+            return answer
+        self.progress('dropped unknown dispositions', owner=owner, ids=sorted(dropped))
+        return {**answer, 'prior_findings': [row for row in rows if row.get('id') not in dropped]}
 
     def apply_dispositions(self, dispositions: list[dict], origin_round: int,
                            expected_ids: Optional[list[str]] = None,
@@ -9661,7 +9675,7 @@ class Coordinator:
         turn = next(t for t in self.state['turns'] if t['sequence'] == result['sequence'])
         if turn.get('snapshot_before') != tree:
             raise RuntimeError('docs reviewer reviewed a tree other than the one under review')
-        answer = result['answer']
+        answer = self._stage_review_answer(result['answer'], 'docs-reviewer')
         findings = worktree_lifecycle.normalized_findings('docs-reviewer', answer['full_review'], 'docs reviewer')
         if answer['status'] == 'HOLD' or (answer['status'] != 'APPROVE' and not findings and not any(
                 row.get('disposition') == 'still_open' for row in answer.get('prior_findings') or [])):
@@ -9688,7 +9702,7 @@ class Coordinator:
                                               'turn ended)' if unfinished else '')) + '; resume reviews again')
         self.record_findings('docs-reviewer', 'DOCS', result['sequence'], findings)   # the EXEC reviewer or the next docs review disposes them
         self.add_run_backlog('docs-reviewer', 'DOCS', result['sequence'], backlog)
-        self.render(result, 'docs-reviewer', 'DOCS')
+        self.render({**result, 'answer': answer}, 'docs-reviewer', 'DOCS')
         still = [row for row in self.open_findings() if row['id'] in {item['id'] for item in owned} and blocks_by_severity(row)]
         return {'sequence': result['sequence'], 'status': 'REVISE' if blocking or still else 'APPROVE', 'observed_test': self._observed_test(answer),
                 'finding_ids': [row['id'] for row in self.state['finding_ledger']
@@ -10607,6 +10621,7 @@ class Coordinator:
         try:
             if turn.get('snapshot_before') != tree:
                 raise RuntimeError('security reviewer reviewed a tree other than the one under review')
+            answer = self._stage_review_answer(answer, owner)
             findings = worktree_lifecycle.normalized_findings(owner, self._assess_review(answer)['full_review'], 'security reviewer')
             if answer['status'] == 'HOLD' or (answer['status'] != 'APPROVE' and not findings and not any(
                     row.get('disposition') == 'still_open' for row in answer.get('prior_findings') or [])):
@@ -11465,7 +11480,7 @@ class Coordinator:
             self.save()
             if attempt == 2:
                 raise RuntimeError(f'specialist {name} made no tool calls after one retry')
-        answer = result['answer']
+        answer = self._stage_review_answer(result['answer'], owner)
         if answer['status'] == 'HOLD' or (answer['status'] != 'APPROVE' and not answer['full_review'] and not any(
                 row.get('disposition') == 'still_open' for row in answer.get('prior_findings') or [])):
             raise RuntimeError(unusable_review(f'specialist {name}', answer))
@@ -11488,7 +11503,7 @@ class Coordinator:
                     marked = True
             if marked:
                 self.write_ledger()
-        self.render(result, 'specialist-' + name, 'POLISH-Q')
+        self.render({**result, 'answer': answer}, 'specialist-' + name, 'POLISH-Q')
         return {'name': name, 'sequence': result['sequence'], 'body_sha256': body_sha256, 'reviewed_snapshot': tree,
                 'observed_test': self._observed_test(answer), 'status': answer['status'],
                 **self._test_provenance(proof, result['sequence'])}   # W2a-1 L-3: recorded, not enforced
