@@ -15,10 +15,7 @@ POKER_TOOLS = ('# WI-PLAYERS-CANCEL\n\nBacklog P1 (added 2026-10-06), found by C
 
 class OperatorWorkItemTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def coordinator(self, text, *extra):
         self.h.workitem.write_text(text)

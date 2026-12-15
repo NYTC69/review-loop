@@ -24,8 +24,8 @@ REWORDED = ("describe('Players account-scoped page state', () => {\n"
 class AuthorDeltaHistoryTests(unittest.TestCase):
     def setUp(self):
         self.t = f23.RepoTextScanTests('test_history_in_a_new_file_holds')
-        self.t.setUp()
         self.addCleanup(self.t.doCleanups)
+        self.t.setUp()
         use_lifecycle_on(self, self.t.h)
         legacy_cadence = (
             'test_ids_in_the_authors_test_title_and_comment_become_an_author_finding_and_the_run_continues',

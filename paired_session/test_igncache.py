@@ -26,10 +26,7 @@ FIXTURE = ('import os\nimport unittest\n\n\nclass CacheFixtureTest(unittest.Test
 
 class IgnoredCacheTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         self.ws = self.h.workspace
         with (self.ws / '.git' / 'info' / 'exclude').open('a') as handle:
             handle.write('.pytest_cache/\n')

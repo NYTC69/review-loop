@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
 from paired_session import claude_author_probe as cap
 from paired_session import codex_capability_guard as guard
@@ -24,7 +25,7 @@ def trust(path):
 
 class PluginBundleScopeTests(unittest.TestCase):
     def inspect(self, config_text):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory)
             home, workspace = root / 'home', root / 'workspace'
             workspace.mkdir()
@@ -46,7 +47,7 @@ class PluginBundleScopeTests(unittest.TestCase):
                 self.assertEqual(self.inspect(text)['status'], 'PASS')
 
     def test_the_launch_flag_makes_cached_bundles_inert_and_they_stay_recorded(self):   # rel210-fixCG
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory)
             home, workspace = root / 'home', root / 'workspace'
             workspace.mkdir()
@@ -112,7 +113,7 @@ class CodexDispatchTests(unittest.TestCase):
 
 class TrustAttributionTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 
@@ -193,7 +194,7 @@ class TrustAttributionTests(unittest.TestCase):
 class ClaudeCcWritesTests(unittest.TestCase):
 
     def test_cli_created_dirs_need_this_uid_and_real_directories(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             ws = Path(directory)
             (ws / '.claude/.cc-writes').mkdir(parents=True)
             kind = lambda p: (os.lstat(p).st_mode & 0o170000,)

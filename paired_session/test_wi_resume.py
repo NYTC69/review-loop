@@ -19,10 +19,7 @@ DRIFT = 'frozen role dispatch changed'
 
 class ResumeTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         use_lifecycle_on(self, self.h)
         (self.h.workspace / '.gitignore').write_text(COVERING_GITIGNORE)
         rc.subprocess.run(['git', 'commit', '-qam', 'ignore sensitive files'],

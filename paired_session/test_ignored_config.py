@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import ignored_config
 from paired_session import test_real_coordinator as trc
 from paired_session.test_worktree_lifecycle import COVERING_GITIGNORE, DONE
@@ -31,16 +32,14 @@ def check_ignore(root):
 
 class InventoryTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
+        self.tmp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
+        self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         git(self.root, 'init', '-q')
         (self.root / '.gitignore').write_text('.vscode/\n.claude/\nbuild/\n.envrc\n.mcp.json\n')
         (self.root / '.envrc').write_text('export A=1\n')   # ignored before the turn and left alone
         git(self.root, 'add', '.gitignore')
         git(self.root, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qm', 'base')
-
-    def tearDown(self):
-        self.tmp.cleanup()
 
     def inventory(self):
         return ignored_config.inventory(self.root, check_ignore(self.root))

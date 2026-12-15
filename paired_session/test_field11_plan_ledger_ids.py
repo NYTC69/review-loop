@@ -21,10 +21,7 @@ PLAN_CLEAN = '# Plan\n## Steps\n1. Validate input.\n2. Handle the empty list.\n#
 
 class PlanLedgerIdTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def coordinator(self, *extra, plan=PLAN_CLEAN, plan_rounds=1):
         args = rc.parser().parse_args(['run', '--workspace', str(self.h.workspace), '--workitem', str(self.h.workitem),

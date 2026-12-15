@@ -12,10 +12,7 @@ from paired_session import test_real_coordinator as trc
 
 class FakeClaudeWrapperTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         self.wrapper = self.h.fake_claude_cli()
         self.args = [str(self.wrapper), '-p', '--output-format', 'stream-json', '--verbose']
 

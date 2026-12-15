@@ -24,6 +24,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from scripts import content_rules
 from scripts import delivery_scope as ds
 from scripts import security_preflight as sp
@@ -93,7 +94,7 @@ class ScannerTests(unittest.TestCase):
     def test_the_post_body_scan_applies_every_rule_of_the_table(self):   # scan_file: text the run publishes (ADDED_TEXT)
         lines = [f'KEY = "{value}"' for value in VALUES.values()] + [PRIVATE_KEY, f'db_password = "{GENERIC}"',
                                                                     'api_key = os.getenv("OPENAI_API_KEY_FOR_PROD_2")']
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as scratch:
             path = os.path.join(scratch, 'body.md')
             with open(path, 'w') as handle:
                 handle.write('\n'.join(lines) + '\n')
@@ -119,7 +120,7 @@ class ScannerTests(unittest.TestCase):
             content_rules.scan_text(text, 'everything')
 
     def test_the_whole_delivery_preflight_ignores_added_text_rules_in_files_the_run_did_not_touch(self):
-        with tempfile.TemporaryDirectory() as scratch:   # a repository that already holds samples, as real ones do
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as scratch:   # a repository that already holds samples, as real ones do
             repo = Path(scratch) / 'repo'
             repo.mkdir()
             git = lambda *args: subprocess.run(['git', *args], cwd=repo, check=True, capture_output=True)
@@ -144,7 +145,7 @@ class ScannerTests(unittest.TestCase):
             self.assertNotIn(VALUES['github-token'], json.dumps(report))
 
     def test_the_coordinator_starts_beside_a_foreign_scripts_package(self):   # gate round: an ordinary Python environment
-        with tempfile.TemporaryDirectory() as scratch:   # a user's project root on PYTHONPATH with its own regular package
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as scratch:   # a user's project root on PYTHONPATH with its own regular package
             (Path(scratch) / 'scripts').mkdir()
             (Path(scratch) / 'scripts' / '__init__.py').write_text('')
             entry = Path(leak_scan.__file__).resolve().parents[1] / 'bin' / 'paired-session'
@@ -317,8 +318,8 @@ class V313Tests(unittest.TestCase):
 class SecretScanRunTests(unittest.TestCase):
     def setUp(self):
         self.t = f23.RepoTextScanTests('test_history_in_a_new_file_holds')
-        self.t.setUp()
         self.addCleanup(self.t.doCleanups)
+        self.t.setUp()
         self.calls = []
 
     def start(self, on=False, workitem_extra='', files=None):

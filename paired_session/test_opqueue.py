@@ -45,8 +45,8 @@ class OpQueueTests(unittest.TestCase):
 
     def setUp(self):
         self.h = twl.WorktreeLifecycleActivationTests()
-        self.h.setUp()
         self.addCleanup(self.h.doCleanups)
+        self.h.setUp()
         self.addCleanup(self.h.tearDown)
         env = patch.dict(os.environ, {'FAKE_CODEX_LONG': 'yield'})   # a reviewer of the saved vendor reports the configured test
         env.start()

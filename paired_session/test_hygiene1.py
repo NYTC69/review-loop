@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import codex_capability_guard as guard
 from paired_session import test_real_coordinator as trc
 
@@ -58,7 +59,7 @@ class HygieneTests(unittest.TestCase):
 
 class ProjectRootMarkersTests(unittest.TestCase):
     def test_project_root_markers_is_a_regular_key_not_a_capability_issue(self):   # HYGIENE-1 gate: refusing it was a false HOLD
-        root = Path(tempfile.mkdtemp()).resolve()
+        root = Path(tempfile.mkdtemp(dir=sth.test_temp_root())).resolve()
         self.addCleanup(shutil.rmtree, root, True)
         home, workspace = root / 'codex-home', root / 'ws'
         home.mkdir()

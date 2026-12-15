@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import test_real_coordinator as trc
 
 rc = trc.rc
@@ -21,7 +22,7 @@ def trust(path):
 
 class DefaultHomeAttributionTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.home, self.iso, self.ws = root / 'home', root / 'iso-codex', root / 'ws'

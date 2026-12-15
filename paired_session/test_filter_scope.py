@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import unittest.mock
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import candidate_tree as tree
 from paired_session import coordinator as rc
 from paired_session import readonly_guard
@@ -17,7 +18,7 @@ class FilterScopeTests(unittest.TestCase):
         env = unittest.mock.patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
         env.start()   # a host or CI runner global config (e.g. git-lfs filters) must not leak into the baseline
         self.addCleanup(env.stop)
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(os.path.realpath(temp.name))
         self.ws = self.root / 'ws'

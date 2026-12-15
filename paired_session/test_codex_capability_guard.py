@@ -5,12 +5,13 @@ import tempfile
 import subprocess
 import unittest
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import codex_capability_guard as guard
 
 
 class CodexCapabilityGuardTests(unittest.TestCase):
     def test_user_config_toml_key_forms_fail_and_clean_config_passes(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory)
             home = root / 'codex-home'
             home.mkdir()
@@ -46,7 +47,7 @@ class CodexCapabilityGuardTests(unittest.TestCase):
             self.assertEqual(guard.inspect(home, workspace)['status'], 'FAIL')
 
     def test_project_root_config_is_checked_for_nested_workspace(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory) / 'repo'
             root.mkdir()
             subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
@@ -62,7 +63,7 @@ class CodexCapabilityGuardTests(unittest.TestCase):
             self.assertTrue(any('MCP servers configured' in issue for issue in result['issues']))
 
     def test_project_config_ignores_notify_profile_but_detects_mcp(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory)
             home = root / 'codex-home'; home.mkdir()
             workspace = root / 'workspace'; workspace.mkdir()
@@ -76,7 +77,7 @@ class CodexCapabilityGuardTests(unittest.TestCase):
             self.assertTrue(any('MCP servers configured' in issue for issue in result['issues']))
 
     def test_trusted_git_project_notify_and_default_profile_fail_closed(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory)
             home = root / 'codex-home'; home.mkdir()
             workspace = root / 'workspace'; workspace.mkdir()
@@ -89,7 +90,7 @@ class CodexCapabilityGuardTests(unittest.TestCase):
                 self.assertEqual(result['status'], 'FAIL', result)
 
     def test_plugin_bundled_mcp_fails_closed_without_exposing_content(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory)
             home = root / 'codex-home'; home.mkdir()
             workspace = root / 'workspace'; workspace.mkdir()
@@ -104,7 +105,7 @@ class CodexCapabilityGuardTests(unittest.TestCase):
             self.assertIn(str(mcp.resolve()), result['sources'])
 
     def test_macos_mdm_payload_and_unreadable_domain_fail_closed(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             root = Path(directory)
             home = root / 'codex-home'; home.mkdir()
             workspace = root / 'workspace'; workspace.mkdir()

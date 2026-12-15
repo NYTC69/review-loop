@@ -16,10 +16,7 @@ rc = trc.rc
 
 class ScopeChangeWorkitemScanTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         use_lifecycle_on(self, self.h)
         self.h.workitem.write_text('# Toy\nCreate sum_ints; reject booleans.\n'
                                    'Constraint: no `claude`/`codex` reader invocations.\n')

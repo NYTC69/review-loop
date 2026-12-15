@@ -8,10 +8,7 @@ from paired_session import test_real_coordinator as trc
 
 class OpenFindingPromptTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def finding(self, co, **extra):
         co.record_findings(extra.pop('source', 'persistent-reviewer'), 'EXEC', 3, [

@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from paired_session import scratch_test_helpers
 from paired_session import test_real_coordinator as trc
 from paired_session import test_worktree_lifecycle as twl
 
@@ -236,9 +237,7 @@ class LoginStateTests(unittest.TestCase):
     """AC2: only a positive logged-out answer counts; everything else is 'unknown' and silent."""
 
     def setUp(self):
-        root = Path(__file__).parent / 'test-tmp'
-        root.mkdir(exist_ok=True)
-        self.temp = rc.tempfile.TemporaryDirectory(dir=root)
+        self.temp = rc.tempfile.TemporaryDirectory(dir=scratch_test_helpers.test_temp_root())
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
 

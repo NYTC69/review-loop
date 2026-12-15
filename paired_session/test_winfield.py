@@ -19,6 +19,7 @@ import unittest
 from unittest import mock
 import uuid
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import codex_capability_guard as guard
 from paired_session import coordinator as rc
 from paired_session import winplat
@@ -103,7 +104,7 @@ class RmtreeRetryTests(unittest.TestCase):
 
     def test_a_real_tree_with_read_only_entries_is_removed(self):
         for label, helper, _ in self.helpers:
-            with self.subTest(helper=label), tempfile.TemporaryDirectory() as directory:
+            with self.subTest(helper=label), tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
                 tree = Path(directory) / 'tree'
                 (tree / 'objects' / 'pack').mkdir(parents=True)
                 for path in (tree / 'objects' / 'pack' / 'pack-1.idx', tree / 'objects' / 'pack' / 'pack-1.pack'):
@@ -116,7 +117,7 @@ class RmtreeRetryTests(unittest.TestCase):
 @unittest.skipIf(IS_WINDOWS, 'POSIX call sites')
 class PosixCallSiteTests(unittest.TestCase):
     def test_materialize_remove_calls_shutil_rmtree_on_posix(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             clone = Path(directory) / 'pr' / str(uuid.uuid4())
             (clone / '.git').mkdir(parents=True)
             (clone / '.git' / mp.MARKER).write_text(clone.name + '\n')
@@ -133,7 +134,7 @@ class NativeWindowsRemoveTests(unittest.TestCase):
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
     def test_materialize_remove_deletes_a_clone_with_read_only_pack_files(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             source = Path(directory) / 'source'
             source.mkdir()
             self.git('init', '-q', cwd=source)
@@ -151,7 +152,7 @@ class NativeWindowsRemoveTests(unittest.TestCase):
             self.assertFalse(os.path.lexists(clone))
 
     def test_winplat_rmtree_deletes_a_plain_read_only_file_and_directory(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             tree = Path(directory) / 'tree'
             (tree / 'sub').mkdir(parents=True)
             (tree / 'sub' / 'locked.txt').write_text('x')
@@ -193,7 +194,7 @@ class CodexWindowsSandboxTests(unittest.TestCase):
             self.assertNotIn('windows.sandbox="elevated"', self.command(role, False))
 
     def test_the_guard_passes_a_user_config_with_the_elevated_windows_sandbox(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
             home, workspace = Path(directory) / 'codex-home', Path(directory) / 'workspace'
             home.mkdir()
             workspace.mkdir()
@@ -204,7 +205,7 @@ class CodexWindowsSandboxTests(unittest.TestCase):
 
 class GuardHintTests(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
+        directory = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(directory.cleanup)
         self.home, self.workspace = Path(directory.name) / 'codex-home', Path(directory.name) / 'workspace'
         self.home.mkdir()
@@ -260,8 +261,8 @@ class CoordinatorTextTests(unittest.TestCase):
     def setUp(self):
         from paired_session import test_real_coordinator as trc
         self.case = trc.RealCoordinatorTests('test_resume_after_reviewer_hold_dispatches_a_fresh_turn')
-        self.case.setUp()
         self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
         self.addCleanup(self.case.tearDown)
 
     def test_a_reviewer_hold_reason_and_terminal_line_carry_its_explanation(self):
@@ -300,8 +301,8 @@ class StageHoldTextTests(unittest.TestCase):
     def setUp(self):
         from paired_session import test_worktree_lifecycle as twl
         self.case = twl.WorktreeLifecycleActivationTests('test_the_security_budget_caps_reviewer_dispatches')
-        self.case.setUp()
         self.addCleanup(self.case.doCleanups)
+        self.case.setUp()
         self.addCleanup(self.case.tearDown)
 
     def test_unusable_review_text(self):

@@ -16,8 +16,8 @@ READERS = '"reader": "codex", "provider": "claude"'
 class DataHistoryTests(unittest.TestCase):
     def setUp(self):
         self.t = f23.RepoTextScanTests('test_history_in_a_new_file_holds')
-        self.t.setUp()
         self.addCleanup(self.t.doCleanups)
+        self.t.setUp()
         use_lifecycle_on(self, self.t.h)
         self.co = self.t.coordinator()
         self.co.state['exec_rounds'] = 1

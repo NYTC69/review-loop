@@ -9,12 +9,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc
 
 
 class FrozenProductNameTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
+        temporary = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name)
         self.co = object.__new__(rc.Coordinator)

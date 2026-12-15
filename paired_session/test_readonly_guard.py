@@ -14,6 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import readonly_guard as rg
 from paired_session import timeout_scale as tsc
 from paired_session import test_real_coordinator as trc
@@ -23,7 +24,7 @@ rc = trc.rc
 
 class ReadOnlyGuardUnitTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.ws = self.root / 'ws'
@@ -274,10 +275,7 @@ class ReadOnlyGuardUnitTests(unittest.TestCase):
 
 class ReadOnlyTurnTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def state(self):
         return json.loads((self.h.run_dir / 'state.json').read_text())

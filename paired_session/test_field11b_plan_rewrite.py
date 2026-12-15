@@ -15,10 +15,7 @@ from paired_session.test_field11_plan_ledger_ids import PLAN_CLEAN, PLAN_WITH_ID
 
 class PlanRewriteTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def last_round(self, plan=PLAN_WITH_IDS):
         args = rc.parser().parse_args(['run', '--workspace', str(self.h.workspace), '--workitem', str(self.h.workitem),

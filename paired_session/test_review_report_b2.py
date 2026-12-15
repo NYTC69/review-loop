@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import review_post, review_report
 from paired_session import test_real_coordinator as trc
 
@@ -95,7 +96,7 @@ class NoTestReportRunTests(unittest.TestCase):
 
 class PostStepTests(unittest.TestCase):
     def setUp(self):
-        self.run_dir = Path(tempfile.mkdtemp())
+        self.run_dir = Path(tempfile.mkdtemp(dir=sth.test_temp_root()))
         self.addCleanup(shutil.rmtree, self.run_dir, True)
         self.state = {'config': {'review_report': True, 'test_command': None}, 'report': {'complete': True},
                       'review_pr': {'Target repository': 'octo/repo', 'PR URL': 'https://github.com/octo/repo/pull/7',

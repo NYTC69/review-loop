@@ -1,5 +1,12 @@
 # Changelog
 
+### v3.27.2：协调器测试优先使用 TMPDIR
+
+- 修复：只允许写入 `TMPDIR` 的沙箱里，协调器测试过去会在准备阶段尝试写入 `/tmp` 或仓库内的 `paired_session/test-tmp`，导致权限错误。现在测试优先使用系统临时目录，POSIX 上再尝试 `/tmp`。候选目录必须位于 Git 工作树之外，且能创建和删除探测目录。没有可用目录时，报错会列出各候选路径和拒绝原因。
+- 测试启动的协调器共享该用例的私有工作区租约目录，测试结束后连同临时文件一起清理。实际运行的租约路径及查找顺序保持不变，使用不同 `TMPDIR` 的进程仍会争用同一把工作区锁。
+- 测试环境：`test_field28.NewScratchRootTests` 的运行目录从 `paired_session/test-tmp/wi-hyg-run` 移到临时仓库。`test_field28.RunStartWarningTests` 和 `test_run_root_in_repo` 的旧版恢复用例原来依赖当前检出目录的 Git 标记，现在在临时目录里显式创建 `.git`。`test_real_coordinator` 的一次性作者工作区原来只创建空目录，现在用 `git init` 初始化。原有断言不变。
+- 清理：嵌套测试在初始化前登记清理回调，即使 `git init` 失败也会恢复环境并删除临时目录。
+
 ### v3.27.1：非阻塞发现可以不写 reachability，重试提示写明实际错误
 
 - 修复：声明了 `usage-context` 的运行里，评审者按提示把非阻塞发现的 `reachability` 留空，回答仍被拒绝，运行停在 HOLD。现在提示和校验使用同一条规则：严重度为 CRITICAL、MAJOR 或 SECURITY，且类别为 correctness、data-loss、security 或 money 时必填，其他发现可以留空，不论 `context_reachability` 是 `supported` 还是 `theoretical`。达到阻塞门槛的发现留空时仍被拒绝。规则适用于 PLAN、EXEC、shadow、POLISH-Q、DOCS 和 SECURITY 评审。

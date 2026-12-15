@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
+from paired_session import scratch_test_helpers as sth
 from scripts import security_preflight as sp
 
 ds = sp.ds   # the module object security_preflight itself uses, so a patched IS_WINDOWS reaches its call site
@@ -40,7 +41,7 @@ def git_blob(content: bytes) -> str:
 
 class TreeTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='w8 scripts ')
+        temp = tempfile.TemporaryDirectory(prefix='w8 scripts ', dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.repo = self.root / 'repo'
@@ -174,7 +175,7 @@ class CliTests(unittest.TestCase):
     """Both scripts run as _security_script runs them, on the host platform: capture, an edit, manifest, preflight."""
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='w8 cli ')
+        temp = tempfile.TemporaryDirectory(prefix='w8 cli ', dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.repo = self.root / 'repo'
@@ -232,7 +233,7 @@ class CrlfCheckout(unittest.TestCase):
     .gitignore that is Git-clean but misses the required coverage."""
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='w8r3 crlf ')
+        temp = tempfile.TemporaryDirectory(prefix='w8r3 crlf ', dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.repo = self.root / 'repo'

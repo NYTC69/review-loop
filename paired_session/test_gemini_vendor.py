@@ -29,10 +29,7 @@ def executable(path, version):
 
 class GeminiVendorTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def argv(self, action, *extra):
         h = self.h

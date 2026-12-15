@@ -12,7 +12,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-from paired_session import coordinator as rc, winplat
+from paired_session import coordinator as rc, scratch_test_helpers, winplat
 
 REPO = Path(__file__).resolve().parents[1]
 HELPER = '''import json, os, sys
@@ -35,7 +35,8 @@ except rc.RunLeaseError as exc:
 
 class LeaseProcessTests(unittest.TestCase):
     def test_two_processes_contend_release_and_reacquire(self):
-        with tempfile.TemporaryDirectory(prefix='lease tests ') as temp:
+        scratch = scratch_test_helpers.isolate_scratch(self)
+        with tempfile.TemporaryDirectory(dir=scratch, prefix='lease tests ') as temp:
             root = Path(temp).resolve()
             workspace = root / 'workspace'; workspace.mkdir()
             helper = root / 'lease helper.py'; helper.write_text(HELPER, encoding='utf-8')
@@ -80,7 +81,8 @@ class LeaseProcessTests(unittest.TestCase):
 @unittest.skipUnless(winplat.IS_WINDOWS, 'native Windows byte-range locks')
 class WindowsDiscoveryTests(unittest.TestCase):
     def test_discovery_reads_both_held_lease_records(self):
-        with tempfile.TemporaryDirectory() as temp:
+        scratch = scratch_test_helpers.isolate_scratch(self)
+        with tempfile.TemporaryDirectory(dir=scratch) as temp:
             root = Path(temp).resolve()
             workspace = root / 'other-workspace'; workspace.mkdir()
             own = root / 'own-workspace'; own.mkdir()
@@ -117,7 +119,7 @@ class WindowsSeamTests(unittest.TestCase):
                     self.assertIsInstance(got.exception, BlockingIOError)
 
     def test_holder_json_uses_unlocked_range_and_diagnostics_are_optional(self):
-        with tempfile.TemporaryFile() as stream:
+        with tempfile.TemporaryFile(dir=scratch_test_helpers.test_temp_root()) as stream:
             winplat.write_holder(stream.fileno(), '{"pid": 123}')
             self.assertEqual(winplat.read_holder(stream.fileno(), 4096), '{"pid": 123}')
             winplat.write_holder(stream.fileno(), '{}')
@@ -127,7 +129,7 @@ class WindowsSeamTests(unittest.TestCase):
             self.assertEqual(winplat.read_holder(42, 4096), '')
 
     def test_detach_is_refused_on_windows(self):   # v3.7.0: the probe lock this test also covered is gone
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=scratch_test_helpers.test_temp_root()) as temp:
             root = Path(temp)
             args = argparse.Namespace(action='run', author_vendor='claude', timeout=10, run_dir=str(root / 'fresh'))
             with patch.object(winplat, 'IS_WINDOWS', True):

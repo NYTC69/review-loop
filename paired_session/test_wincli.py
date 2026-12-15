@@ -12,13 +12,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc, program_binding as pb, winplat
 
 
 class WindowsResolutionTests(unittest.TestCase):
     # Exercise the Windows seam on POSIX too; native CreateProcess coverage is below.
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='cli layout ')
+        temp = tempfile.TemporaryDirectory(prefix='cli layout ', dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.bin = self.root / 'npm'
@@ -255,7 +256,7 @@ class WindowsResolutionTests(unittest.TestCase):
 @unittest.skipIf(winplat.IS_WINDOWS, 'POSIX contract')
 class PosixContracts(unittest.TestCase):
     def test_resolution_records_and_argv_remain_exact(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             root = Path(temp).resolve()
             workspace = root / 'workspace'
             workspace.mkdir()
@@ -279,7 +280,7 @@ class PosixContracts(unittest.TestCase):
 @unittest.skipUnless(winplat.IS_WINDOWS, 'native Windows CreateProcess and Job Objects')
 class WindowsLaunchTests(unittest.TestCase):
     def test_python_standin_preserves_long_inline_json_stdin_and_resume(self):
-        with tempfile.TemporaryDirectory(prefix='cli launch ') as temp:
+        with tempfile.TemporaryDirectory(prefix='cli launch ', dir=sth.test_temp_root()) as temp:
             root = Path(temp).resolve()
             shim = root / 'npm/codex.cmd'
             shim.parent.mkdir()

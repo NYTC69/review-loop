@@ -9,6 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import winplat
 
 REPO = Path(__file__).resolve().parents[1]
@@ -58,7 +59,7 @@ class WindowsPipeTests(unittest.TestCase):
         return result.stdout.decode('utf-8'), result.stderr.decode('utf-8')
 
     def test_full_status_entry_with_chinese_task_and_run_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as tmp:
             root = Path(tmp)
             workspace = root / 'workspace'
             workspace.mkdir()
@@ -88,7 +89,7 @@ class WindowsPipeTests(unittest.TestCase):
         line = next(line for line in (REPO / 'skills/paired-session/SKILL.md').read_text(encoding='utf-8').splitlines()
                     if line.startswith('`python -X utf8 -c '))
         snippet = line.split('-c "', 1)[1].rsplit('"`', 1)[0]
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as tmp:
             profile = Path(os.path.realpath(tmp)) / '张三'   # the snippet realpaths gettempdir (8.3 names expand)
             profile.mkdir()
             env = clean_env()

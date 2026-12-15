@@ -31,8 +31,8 @@ GEMINI_GATE = ('--gate-vendor', 'gemini', '--gate-model', 'gemini-3.8-flash-medi
 class VendorSwitchTests(unittest.TestCase):
     def setUp(self):
         self.h = twl.WorktreeLifecycleActivationTests('test_a_no_op_worktree_run_goes_through_every_stage_and_reaches_done_only_after_security')
-        self.h.setUp()
         self.addCleanup(self.h.doCleanups)
+        self.h.setUp()
         self.addCleanup(self.h.tearDown)
         self.docs = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}
 

@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
 from paired_session import test_real_coordinator as trc
 
@@ -120,7 +121,7 @@ class ApproveWithOpenBlockingFindingsTests(unittest.TestCase):
 
 class TomlTopLevelTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
 

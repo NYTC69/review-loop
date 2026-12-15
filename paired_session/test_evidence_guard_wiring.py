@@ -22,10 +22,7 @@ def would_hold(state, text):
 
 class EvidenceGuardWiringTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         self.evidence, self.rounds = self.h.run_dir / 'evidence', self.h.run_dir / 'rounds'
 
     def access(self, command, role='reviewer', **kw):

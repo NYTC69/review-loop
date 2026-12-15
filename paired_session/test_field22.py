@@ -21,10 +21,7 @@ ENTRY = lambda path: '\n[projects.' + json.dumps(str(path)) + ']\ntrust_level = 
 
 class Field22Tests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         self.config = self.h.test_home / '.codex' / 'config.toml'
         self.original = self.config.read_bytes()
         self.addCleanup(self.config.write_bytes, self.original)

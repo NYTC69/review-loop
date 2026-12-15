@@ -8,12 +8,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc
 
 
 class PolishRoundCompatibilityTests(unittest.TestCase):
     def test_operator_profile_and_cli_on_start_a_run(self):
-        with tempfile.TemporaryDirectory() as temporary:
+        scratch = sth.isolate_scratch(self)
+        with tempfile.TemporaryDirectory(dir=scratch) as temporary:
             root = Path(temporary)
             workspace = root / 'workspace'
             workspace.mkdir()

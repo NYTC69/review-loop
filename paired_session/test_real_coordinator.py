@@ -82,8 +82,8 @@ def allowed_tool_values(command):
 def coordinator_fixture(case):
     harness = RealCoordinatorTests()
     case.addCleanup(harness.doCleanups)
-    case.addCleanup(harness.tearDown)
     harness.setUp()
+    case.addCleanup(harness.tearDown)
     return harness
 
 
@@ -92,10 +92,9 @@ class RealCoordinatorTests(unittest.TestCase):
         git_env = patch.dict(os.environ, {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_SYSTEM': os.devnull})
         git_env.start()
         self.addCleanup(git_env.stop)
-        scratch_test_helpers.isolate_scratch(self)   # WI-HYG: per-run scratch roots go to a private per-test parent
-        temp_root = Path(__file__).parent / 'test-tmp'
-        temp_root.mkdir(exist_ok=True)
-        self.temp = tempfile.TemporaryDirectory(dir=temp_root)
+        scratch = scratch_test_helpers.isolate_scratch(self)
+        self.temp = tempfile.TemporaryDirectory(dir=scratch.parent)
+        self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.workspace = self.root / 'workspace'
         self.workspace.mkdir()
@@ -2933,7 +2932,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
     def test_claude_author_workspace_override_uses_disposable_cwd_without_write_expansion(self):
         co = self.coordinator('--author-vendor', 'claude', '--reviewer-vendor', 'codex')
         disposable = self.root / 'disposable-author-workspace'
-        disposable.mkdir()
+        subprocess.run(['git', 'init', '-q', str(disposable)], check=True)
         schema = self.root / 'override-schema.json'
         rc.atomic_json(schema, rc.review_schema(verified=False))
         captured = {}

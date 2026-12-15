@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import leak_scan
 from paired_session import test_worktree_lifecycle as twl
 from scripts import content_rules
@@ -231,7 +232,7 @@ class ContentAndLimitTests(unittest.TestCase):
             self.assertEqual(content_rules.scan_text(REAL, scope), [('aws-access-key-id', 1)])
         self.assertIsNone(leak_scan.scan_line('id = "' + EXAMPLE + '"'))
         self.assertEqual(leak_scan.scan_line('id = "' + REAL + '"'), 'aws-access-key-id')
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as scratch:
             path = Path(scratch) / 'body.md'
             path.write_text(EXAMPLE + '\n' + REAL)
             self.assertEqual(sp.scan_file(str(path)), [{'rule': 'aws-access-key-id', 'line': 2}])
@@ -248,7 +249,7 @@ class ContentAndLimitTests(unittest.TestCase):
             self.assertIn('total limit exceeded after ' + str(sp.MAX_TOTAL_BYTES - left) + ' bytes scanned', reason)
 
     def test_worktree_file_and_total_scan_limits_identify_path_size_and_both_limits(self):
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as scratch:
             path = Path(scratch) / 'large.bin'
             for size, left in ((sp.MAX_FILE_BYTES + 1, sp.MAX_TOTAL_BYTES), (6, 5)):
                 with path.open('wb') as handle:
@@ -258,7 +259,7 @@ class ContentAndLimitTests(unittest.TestCase):
                 self.assert_limit_reason(caught.exception, path.name, size, left)
 
     def test_total_limit_reports_prior_bytes_for_a_file_below_both_limits(self):
-        with tempfile.TemporaryDirectory() as scratch, \
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as scratch, \
                 mock.patch.object(sp, 'MAX_FILE_BYTES', 1000), mock.patch.object(sp, 'MAX_TOTAL_BYTES', 700):
             path = Path(scratch) / 'c_big.bin'
             path.write_bytes(b'x' * 300)
@@ -280,7 +281,7 @@ class ContentAndLimitTests(unittest.TestCase):
                     sp._scan_git_blob('.', 'staged.bin', {'oid': 'fake'}, left)
             self.assert_limit_reason(caught.exception, 'staged.bin', size, left, min(sp.MAX_FILE_BYTES, left))
             self.assertNotIn('size ', str(caught.exception))
-        with tempfile.TemporaryDirectory() as scratch:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as scratch:
             path = Path(scratch) / 'body.md'
             with path.open('wb') as handle:
                 handle.truncate(sp.MAX_FILE_BYTES + 1)

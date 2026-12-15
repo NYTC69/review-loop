@@ -16,6 +16,7 @@ import types
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc, winjob, winplat
 
 REPO = Path(__file__).resolve().parents[1]
@@ -37,7 +38,7 @@ time.sleep(60)
 
 class TempDirTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='winjob tests ')
+        temp = tempfile.TemporaryDirectory(prefix='winjob tests ', dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.unrelated = self.root / 'unrelated cwd'; self.unrelated.mkdir()
@@ -115,8 +116,8 @@ class PosixBranchTests(TempDirTest):
     def test_the_dispatch_receipts_carry_no_job_key(self):
         from paired_session import test_real_coordinator as trc
         case = trc.RealCoordinatorTests('test_workspace_lease_path_is_stable_and_outside_workspace')
-        case.setUp()
         self.addCleanup(case.doCleanups)
+        case.setUp()
         self.addCleanup(case.tearDown)
         done = case.run_coordinator('--polish-round', 'off')
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

@@ -5,12 +5,14 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import author_write_guard as guard
 
 
 class AuthorWriteGuardTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
+        self.addCleanup(self.temp.cleanup)
         self.workspace = Path(self.temp.name) / 'workspace'
         self.workspace.mkdir()
         subprocess.run(['git', 'init', '-q'], cwd=self.workspace, check=True)
@@ -20,9 +22,6 @@ class AuthorWriteGuardTests(unittest.TestCase):
         (self.workspace / 'tracked.txt').write_text('tracked\n')
         subprocess.run(['git', 'add', '.gitignore', 'tracked.txt'], cwd=self.workspace, check=True)
         subprocess.run(['git', 'commit', '-qm', 'base'], cwd=self.workspace, check=True)
-
-    def tearDown(self):
-        self.temp.cleanup()
 
     def test_snapshot_lists_ignored_metadata_without_file_contents(self):
         hidden = self.workspace / 'unreviewed-hook.cache'

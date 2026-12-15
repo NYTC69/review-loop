@@ -13,6 +13,7 @@ from datetime import datetime
 from unittest.mock import patch
 
 from paired_session import coordinator as rc
+from paired_session import scratch_test_helpers
 from paired_session import test_real_coordinator as trc
 from paired_session import timeout_scale as tsc
 
@@ -47,10 +48,8 @@ def libproc_alive(pid):
 
 class DetachTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
+        scratch_test_helpers.isolate_tempdir(self)
         self.addCleanup(self.forget)
 
     def forget(self):

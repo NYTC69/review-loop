@@ -1937,6 +1937,9 @@ def run_lease(run_dir: Path):
 
 
 def _workspace_lease_temp_roots() -> tuple[Path, ...]:
+    if parent := os.environ.get('PAIRED_SESSION_INTERNAL_TEST_SCRATCH_PARENT'):
+        return (Path(parent).resolve(),)
+    # Real coordinators must agree on the same lease path even when their TMPDIR values differ.
     roots = (winplat.temp_root(),) if winplat.IS_WINDOWS else (Path('/tmp'), Path('/var/tmp'), Path(tempfile.gettempdir()))
     return tuple(dict.fromkeys(root.expanduser().resolve() for root in roots))
 

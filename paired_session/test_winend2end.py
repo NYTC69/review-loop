@@ -218,7 +218,8 @@ class AdapterHelperTests(unittest.TestCase):
         self.assertEqual(winplat.windows_wrapped_command(winplat.windows_split(events[0]['command'])), TEST_COMMAND)
 
     def test_environment_drops_bash_and_import_overrides_keeps_windows_prerequisites(self):
-        with tempfile.TemporaryDirectory() as temp:
+        from paired_session import scratch_test_helpers
+        with tempfile.TemporaryDirectory(dir=scratch_test_helpers.test_temp_root()) as temp:
             root = Path(temp)
             (root / 'bash.exe').touch()
             result = without_bash_context({'PATH': str(root), 'PYTHONPATH': 'bad', 'MSYSTEM': 'MINGW64',
@@ -230,8 +231,12 @@ class AdapterHelperTests(unittest.TestCase):
 @unittest.skipUnless(IS_WINDOWS, 'native Windows end-to-end CLI, Git Bash and Job Objects')
 class WindowsEndToEndTests(unittest.TestCase):
     def setUp(self):
+        from paired_session import scratch_test_helpers
+
         self.deadline = time.monotonic() + 840
-        self.temp = tempfile.TemporaryDirectory(prefix='W7 windows e2e ')
+        scratch = scratch_test_helpers.isolate_scratch(self)
+        scratch_test_helpers.isolate_tempdir(self)
+        self.temp = tempfile.TemporaryDirectory(prefix='W7 windows e2e ', dir=scratch)
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve()
         self.outside = self.root / 'outside'
@@ -250,6 +255,7 @@ class WindowsEndToEndTests(unittest.TestCase):
         (home / '.claude/settings.json').write_text('{}\n', encoding='utf-8')
         (home / '.claude/plugins/installed_plugins.json').write_text('{"plugins": []}\n', encoding='utf-8')
         self.env = without_bash_context(os.environ)
+        self.env[scratch_test_helpers.ENV] = str(scratch)
         self.env.pop('PYTHONIOENCODING', None)
         self.env.pop('PYTHONUTF8', None)
         self.env.update(HOME=str(home), USERPROFILE=str(home), CODEX_HOME=str(home / '.codex'),

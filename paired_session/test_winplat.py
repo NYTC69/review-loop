@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import winplat
 
 REPO = Path(__file__).resolve().parents[1]
@@ -20,7 +21,7 @@ POSIX = not winplat.IS_WINDOWS
 
 class TempDirTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
 

@@ -21,7 +21,7 @@ HELPERS = ('setUp', 'tearDown', '_assert_no_real_provider_cli', '_guarded_test_p
 
 class GitWorkTreeRootTests(unittest.TestCase):
     def test_the_nearest_git_directory_or_file_is_found(self):
-        root = Path(tempfile.mkdtemp()).resolve()
+        root = Path(tempfile.mkdtemp(dir=sth.test_temp_root())).resolve()
         self.addCleanup(shutil.rmtree, root, True)
         (root / 'repo' / '.git').mkdir(parents=True)
         (root / 'worktree').mkdir()
@@ -34,23 +34,28 @@ class GitWorkTreeRootTests(unittest.TestCase):
 
 
 class NewScratchRootTests(unittest.TestCase):   # WI-HYG: the real selection, without the test-only parent
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
+        self.addCleanup(temp.cleanup)
+        self.repo = Path(temp.name) / 'repo'
+        (self.repo / '.git').mkdir(parents=True)
+        platform_root = patch.object(rc.winplat, 'temp_root', return_value=Path(temp.name))
+        platform_root.start()
+        self.addCleanup(platform_root.stop)
+
     def test_the_real_scratch_root_is_private_stable_and_outside_any_repository(self):
-        run = Path(__file__).parent / 'test-tmp' / 'wi-hyg-run'   # a run directory inside this checkout
+        run = self.repo / 'wi-hyg-run'
         with patch.dict(os.environ):
             os.environ.pop(sth.ENV, None)
             root = rc.new_scratch_root(run)
-            self.addCleanup(shutil.rmtree, root, True)
             self.assertEqual(rc.new_scratch_root(run), root)
         self.assertEqual(root.parent.name, 'review-loop-' + rc.winplat.user_token())
         self.assertIsNone(rc.git_work_tree_root(root))
         self.assertTrue(rc.winplat.check_private_dir(root))
 
     def test_a_test_parent_inside_a_repository_is_skipped(self):
-        inside = Path(__file__).parent / 'test-tmp'
-        inside.mkdir(exist_ok=True)
-        with patch.dict(os.environ, {sth.ENV: str(inside)}):
-            root = rc.new_scratch_root(inside / 'wi-hyg-run')
-            self.addCleanup(shutil.rmtree, root, True)
+        with patch.dict(os.environ, {sth.ENV: str(self.repo)}):
+            root = rc.new_scratch_root(self.repo / 'wi-hyg-run')
         self.assertIsNone(rc.git_work_tree_root(root))
 
 
@@ -58,7 +63,8 @@ class RunStartWarningTests(unittest.TestCase):
     locals().update({name: getattr(trc.RealCoordinatorTests, name) for name in HELPERS})
 
     def test_a_run_directory_inside_a_repository_warns_once_on_stderr(self):
-        repo = rc.git_work_tree_root(self.run_dir.parent)   # the harness root sits inside this checkout
+        (self.run_dir.parent / '.git').mkdir()
+        repo = rc.git_work_tree_root(self.run_dir.parent)
         self.assertIsNotNone(repo)
         # Freeze the v3.3.0 layout before dispatch: no scratch_root in state.
         with patch.object(rc, 'new_scratch_root', side_effect=lambda run: run):
@@ -82,7 +88,7 @@ class RunStartWarningTests(unittest.TestCase):
         self.assertNotIn(WARNING, result.stderr + result.stdout)
 
     def test_a_run_directory_outside_any_repository_does_not_warn(self):
-        outside = Path(tempfile.mkdtemp()).resolve()
+        outside = Path(tempfile.mkdtemp(dir=sth.test_temp_root())).resolve()
         self.addCleanup(shutil.rmtree, outside, True)
         self.assertIsNone(rc.git_work_tree_root(outside))
         self.run_dir = outside / 'run'

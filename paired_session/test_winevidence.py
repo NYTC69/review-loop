@@ -15,6 +15,7 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import unquote, urlparse
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc, winplat
 
 DATA = Path(__file__).resolve().parent / 'testdata' / 'windows'
@@ -38,7 +39,7 @@ def codex_rows(*ids) -> list:
 
 def collect(vendor: str, rows: list) -> tuple:
     """The coordinator's own collector over a stdout file holding `rows`: (answer, observed commands, tool calls)."""
-    with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as tmp:
         path = Path(tmp) / 'stdout.jsonl'
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows), encoding='utf-8')
         answer, _, _, _, commands, calls = rc.Coordinator.__new__(rc.Coordinator)._collect(vendor, path)
@@ -78,7 +79,7 @@ class RolloutHome:
     START = datetime.fromisoformat('2026-10-27T08:15:00+00:00').timestamp()
 
     def __init__(self, rows: list):
-        self.root = Path(tempfile.mkdtemp())
+        self.root = Path(tempfile.mkdtemp(dir=sth.test_temp_root()))
         sessions = self.root / 'sessions' / '2026' / '10' / '27'
         sessions.mkdir(parents=True)
         (sessions / f'rollout-2026-10-27T08-15-00-{SESSION}.jsonl').write_text(

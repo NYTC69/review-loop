@@ -14,10 +14,7 @@ rc = trc.rc   # the module the harness's Coordinator comes from (patches must la
 
 class RecoveryToctouTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def config(self, relative):
         path = self.h.test_home / relative

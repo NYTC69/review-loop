@@ -21,7 +21,7 @@ class ReviewMirrorCwdTests(unittest.TestCase):
         co.capture_review_baseline()                                 # the first review's mirror (reviews_completed > 0)
         self.assertTrue((co.mirror_base / 'last-review').exists())
         (self.workspace / 'tracked.txt').write_text('base\nchanged after the review\n')
-        outside = tempfile.mkdtemp()                                 # the system temp dir: not inside any git repository
+        outside = tempfile.mkdtemp(dir=self.root)
         self.addCleanup(shutil.rmtree, outside, True)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(outside)                                            # as when launched from ~/paired-runs/<dir> (not a repo)

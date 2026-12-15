@@ -10,13 +10,14 @@ import time
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc
 from paired_session import winplat
 
 
 class RoleCompletionWaitTests(unittest.TestCase):
     def run_cli(self, vendor, terminal=True, linger=True, split=False, event=None, prompt=b'prompt', read_delay=0, read_prompt=True):
-        with tempfile.TemporaryDirectory() as temporary:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temporary:
             root = Path(temporary)
             stdout, stderr = root / 'stdout.jsonl', root / 'stderr.log'
             answer = {'verdict': 'HOLD', 'self_run_evidence': 'shell calls never returned'}

@@ -25,10 +25,7 @@ REVIEWER_ROLES = ('reviewer', 'shadow', 'gate')   # v3.7.0: the probe roles are 
 
 class Harness(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def argv(self, action='run', *extra):
         return [action, '--workspace', str(self.h.workspace), '--workitem', str(self.h.workitem), '--run-dir', str(self.h.run_dir),

@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import test_real_coordinator as trc
 
 rc = trc.rc
@@ -23,10 +24,7 @@ UNAUTHORIZED = 'workspace routing discovery unauthorized (401)'
 
 class TransientRetryTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         for module in {id(m): m for m in (rc, sys.modules.get('paired_session.coordinator')) if m}.values():
             pin = patch.object(module, 'TRANSIENT_RETRY_SECONDS', 0)
             pin.start()
@@ -201,7 +199,7 @@ class TransientClassifierTests(unittest.TestCase):
     def test_work_is_read_from_the_whole_stream_and_a_broken_line_counts(self):
         failed = json.dumps({'type': 'turn.failed', 'error': {'message': CAPACITY}}) + '\n'
         message = json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': 'thinking'}}) + '\n'
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as root:
             stdout = Path(root) / 'stdout.jsonl'
             for text, worked in ((message + failed + '\n', False), ('{"type": "item.completed", "item": {"ty\n' + failed, True),
                                  ('not json\n' + failed, True)):

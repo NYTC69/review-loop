@@ -18,10 +18,7 @@ KEY = 'review-loop@review-loop-marketplace'
 
 class Field21Tests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         self.plugins = self.h.test_home / '.claude' / 'plugins'
         for version in ('2.10.0', '2.10.1', '2.10.2'):
             self.install_dir(version).mkdir(parents=True)

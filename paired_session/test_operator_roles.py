@@ -22,10 +22,7 @@ class OperatorCliTests(unittest.TestCase):
 
     def setUp(self):
         # Reuse the real-coordinator fixture (fake CLIs, HOME, guards) without collecting its tests.
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def co(self, *extra):
         # Same flags as self.h.command() so a CLI call can restore this coordinator's saved run.
@@ -155,10 +152,7 @@ class RoleModelTests(unittest.TestCase):
     """P0-1 / ADR-9: role vendors and models are operator-configured."""
 
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def args(self, *extra, action='run'):
         h = self.h
@@ -510,10 +504,7 @@ class ClaudeAuthorTests(unittest.TestCase):
     """P0-3a: path-scoped Claude author file rules; since v3.7.0 a real Claude author needs no probe or opt-in."""
 
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def co(self, *extra):
         # Same flags as self.h.command() so a CLI call can restore this coordinator's saved run.

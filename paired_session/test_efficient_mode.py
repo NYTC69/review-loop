@@ -18,10 +18,7 @@ NOTE = 'NOTE: strict mode was removed in v3.7.0; the run uses the default mode'
 
 class EfficientModeTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def command(self, *extra):
         return self.h.command(*extra)

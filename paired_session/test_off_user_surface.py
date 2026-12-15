@@ -6,6 +6,7 @@ import os
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers
 from paired_session import test_worktree_lifecycle as twl
 
 rc = twl.rc
@@ -156,6 +157,7 @@ class OffUserSurfaceTests(unittest.TestCase):
             self.assertNotIn(flag, help_text)
 
     def test_saved_off_inspection_and_stop_preserve_state_with_off_profiles(self):
+        scratch_test_helpers.isolate_tempdir(self)
         with patch.dict(os.environ, {INTERNAL_OPTIONS: '0', 'PAIRED_SESSION_INTERNAL_TEST_LIFECYCLE_OFF': '0'}):
             co = rc.Coordinator(rc.parser().parse_args(self.public_argv()))
         before = co.state_path.read_bytes()

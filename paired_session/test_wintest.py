@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import candidate_tree as ct, coordinator as rc, winplat
 
 REPO = Path(__file__).resolve().parents[1]
@@ -36,7 +37,7 @@ def executor(root, command):
 
 class DiscoveryTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.addCleanup(winplat.git_bash.cache_clear)
@@ -89,7 +90,7 @@ class DiscoveryTests(unittest.TestCase):
 
 class WindowsSeamTests(unittest.TestCase):
     def test_missing_bash_has_the_existing_could_not_run_result(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             co = executor(Path(temp), 'echo test')
             with patch.object(winplat, 'IS_WINDOWS', True), patch.object(winplat, 'git_bash', return_value=None), \
                     patch.object(winplat, 'spawn_group') as spawn:
@@ -102,7 +103,7 @@ class WindowsSeamTests(unittest.TestCase):
             spawn.assert_not_called()
 
     def test_preflight_keeps_posix_shell_words_without_execute_access(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             root = Path(temp)
             (root / 'run_tests.sh').write_bytes(b'echo OK\n')
             (root / 'tool.exe').touch()
@@ -117,7 +118,7 @@ class WindowsSeamTests(unittest.TestCase):
                 self.assertIn('Windows', rc.dontask_command_hint(['echo a && echo b']))
 
     def test_git_modes_override_synthesized_bits_and_head_is_fallback(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             co = executor(Path(temp), 'true')
             root = co.workspace
             script = root / 'run.sh'
@@ -143,7 +144,7 @@ class WindowsSeamTests(unittest.TestCase):
                 self.assertEqual(ct.windows_git_modes(root)['run.sh'], '100755')
 
     def test_candidate_windows_mode_and_regular_file_reader(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             co = executor(Path(temp), 'true')
             root = co.workspace
             (root / 'run.sh').write_bytes(b'old\n')
@@ -163,7 +164,7 @@ class WindowsSeamTests(unittest.TestCase):
             self.assertEqual(files['new.exe'], ('100644', b'new\n'))
 
     def test_tracked_symlink_text_checkout_keeps_link_identity(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             co = executor(Path(temp), 'true')
             root = co.workspace
             (root / 'link').write_bytes(b'target')
@@ -175,7 +176,7 @@ class WindowsSeamTests(unittest.TestCase):
                 self.assertEqual(ct._git(['status', '--porcelain'], cwd=root), 'A  link')
 
     def test_required_candidate_symlink_has_clear_privilege_error(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             root = Path(temp)
             (root / 'link').write_bytes(b'target')
             with patch.object(winplat, 'IS_WINDOWS', True), patch.object(Path, 'symlink_to', side_effect=OSError('privilege')):
@@ -188,7 +189,7 @@ class NativeWindowsTests(unittest.TestCase):
     def test_local_executor_uses_git_bash_job_and_captures_success_and_failure(self):
         self.assertIsNotNone(winplat.git_bash(), 'windows-latest requires Git for Windows')
         for code in (0, 7):
-            with self.subTest(code=code), tempfile.TemporaryDirectory() as temp:
+            with self.subTest(code=code), tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
                 co = executor(Path(temp), 'printf "W5 output\\n"; exit ' + str(code))
                 with patch.object(winplat, 'spawn_group', wraps=winplat.spawn_group) as spawn:
                     result = co._test_run('native')
@@ -199,7 +200,7 @@ class NativeWindowsTests(unittest.TestCase):
                 self.assertIn(b'W5 output', Path(result['log']).read_bytes())
 
     def test_python_launcher_from_unrelated_cwd(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             env = {k: v for k, v in os.environ.items() if k != 'PYTHONPATH'}
             result = subprocess.run([sys.executable, str(REPO / 'bin/paired-session'), '--help'],
                                     cwd=temp, env=env, capture_output=True)
@@ -210,7 +211,7 @@ class NativeWindowsTests(unittest.TestCase):
 @unittest.skipIf(winplat.IS_WINDOWS, 'POSIX contract')
 class PosixPinTests(unittest.TestCase):
     def test_shell_vector_and_mode_snapshot_remain_posix(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             co = executor(Path(temp), 'printf "posix\\n"')
             with patch.object(winplat, 'spawn_group', wraps=winplat.spawn_group) as spawn, \
                     patch.object(winplat, 'git_bash', side_effect=AssertionError('Windows only')):
@@ -262,7 +263,7 @@ def delivery_fixture(root):
 
 
 def check_windows_delivery(case, autocrlf):
-    with tempfile.TemporaryDirectory() as temp:
+    with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
         co = delivery_fixture(Path(temp))
         root = co.workspace
         git(root, 'config', 'core.autocrlf', autocrlf)
@@ -317,7 +318,7 @@ class WindowsDeliverySeamTests(unittest.TestCase):
                 check_windows_delivery(self, value)
 
     def test_windows_refuses_non_eol_transformations(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             co = delivery_fixture(Path(temp))
             for attribute in ('filter=lfs', 'working-tree-encoding=UTF-16', 'ident'):
                 with self.subTest(attribute=attribute), patch.object(winplat, 'IS_WINDOWS', True):
@@ -335,7 +336,7 @@ class NativeWindowsDeliveryTests(unittest.TestCase):
 @unittest.skipIf(winplat.IS_WINDOWS, 'POSIX contract')
 class PosixDeliveryPinTests(unittest.TestCase):
     def test_exact_refusal_messages_and_raw_hashing(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as temp:
             co = delivery_fixture(Path(temp))
             for value in ('true', 'input'):
                 git(co.workspace, 'config', 'core.autocrlf', value)

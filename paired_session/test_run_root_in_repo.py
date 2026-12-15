@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from paired_session import readonly_guard as rg
+from paired_session import scratch_test_helpers
 from paired_session import test_real_coordinator as trc
 
 rc = trc.rc
@@ -272,6 +273,8 @@ class RunRootTests(unittest.TestCase):
                 self.assertEqual(co.scratch_base.exists(), legacy)
 
     def test_legacy_state_keeps_frozen_paths_on_resume_status_abort_stop(self):
+        scratch_test_helpers.isolate_tempdir(self)
+        (self.run_dir.parent / '.git').mkdir()   # The legacy run lives inside a work tree.
         # Build exactly the old path-dependent manifest, then remove the new optional field.
         with patch.object(rc, 'new_scratch_root', side_effect=lambda run: run):
             co = rc.Coordinator(rc.parser().parse_args(self.command('--reviewer-vendor', 'claude', '--gate-vendor', 'codex', '--polish-round', 'off')[2:]))

@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc, readonly_guard as rg, winplat
 
 ROOT = Path('/nonexistent-wiwin-fixture')
@@ -128,7 +129,7 @@ class RefusalTests(unittest.TestCase):
     """Each refusal goes through the real main() before any lease, run dir, state write or child process."""
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='win roles ')
+        temp = tempfile.TemporaryDirectory(prefix='win roles ', dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.workspace = self.root / 'workspace'
@@ -200,7 +201,7 @@ class ReadOnlyGuardWindowsTests(unittest.TestCase):
     """NTFS has no POSIX permission bits: on Windows nothing is recorded, compared or chmod-ed; content still is."""
 
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.ws = Path(temp.name) / 'ws'
         self.ws.mkdir()

@@ -22,10 +22,7 @@ CHAIN = ('REFUSED: this run is already a scope-change successor, so it cannot st
 
 class ScopeChangeNoteRefusalTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         use_lifecycle_on(self, self.h)
         argv = ['run', '--workspace', str(self.h.workspace), '--workitem', str(self.h.workitem),
                 '--run-dir', str(self.h.run_dir), '--codex-bin', str(self.h.fake_codex_cli()),

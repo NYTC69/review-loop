@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import evidence_guard as eg
 
 A, P, U = eg.ALLOW, eg.PROTECTED, eg.UNKNOWN
@@ -75,7 +76,7 @@ ROWS = [row for r in ('author', 'reviewer', 'shadow', 'gate') for row in (
 
 class EvidenceGuardTests(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory()
+        temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         root = Path(temp.name).resolve()
         self.roots = {'ROOT': root, 'W': root / 'workspace', 'R': root / 'run', 'HOME': root / 'home'}

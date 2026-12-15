@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import coordinator as rc, winplat
 from paired_session.test_winroles import CREDENTIAL_READ_DENIES, ROOT, fixture_coordinator
 
@@ -45,7 +46,7 @@ def unlink_link(path: Path) -> None:
 
 class ScratchTest(unittest.TestCase):
     def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix='win scratch ')
+        temp = tempfile.TemporaryDirectory(prefix='win scratch ', dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
         self.run_dir = self.root / 'runs' / 'run 1'

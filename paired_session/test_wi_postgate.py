@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from paired_session import scratch_test_helpers as sth
 from paired_session import test_wi_docsfix as docsfix
 from paired_session import test_worktree_lifecycle as twl
 
@@ -98,7 +99,7 @@ class PostGateClassTests(unittest.TestCase):
                 self.assertEqual(rc.backlog_insert(before, priority, ['- row\n']), after)
 
     def test_backlog_delivery_compares_crlf_blob_and_replayed_text_without_normalizing(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as tmp:
             root = Path(tmp)
             path = root / 'BACKLOG.md'
             text = rc.backlog_insert('## p2\r\n- old\r\n', 'P2', ['- row\n'])
@@ -135,7 +136,7 @@ class PostGateClassTests(unittest.TestCase):
                     write.assert_not_called()
 
     def test_a_merged_p1_duplicate_promotes_the_kept_row_to_p1(self):   # v3.18.2 (BACKLOG v3.17.1 note)
-        with tempfile.TemporaryDirectory() as root:
+        with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as root:
             root = Path(root)
             written = []
             co = types.SimpleNamespace(

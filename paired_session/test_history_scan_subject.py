@@ -23,10 +23,7 @@ ADAPTER_TEXT = ('"""Claude session-log adapter."""\n' + '\n' * 90 +
 
 class HistoryScanSubjectTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         use_lifecycle_on(self, self.h)
 
     def run_adapter(self, *flags, declaration=''):

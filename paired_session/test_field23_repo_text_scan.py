@@ -26,10 +26,7 @@ QUOTED_LINE = "// The gate finding: the homepage's Note Taker card while Notes h
 
 class RepoTextScanTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         self.ws = self.h.workspace
 
     def commit(self, files: dict):
@@ -272,10 +269,7 @@ class RepoTextScanTests(unittest.TestCase):
 
 class NoteWhileAwaitingReviewerTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def held(self, phase, waiting, exec_rounds=1):
         co = self.h.coordinator('--shadow', 'off')

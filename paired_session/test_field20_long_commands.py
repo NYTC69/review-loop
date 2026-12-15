@@ -29,10 +29,7 @@ class LongCommandRuleTests(unittest.TestCase):
 
 class LongReviewerTestCommandTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
 
     def test_an_exec_approval_whose_test_was_not_observed_to_completion_holds_with_that_reason(self):
         result = self.h.run_coordinator('--reviewer-vendor', 'codex', '--shadow', 'off', '--adversarial-gate', 'off',

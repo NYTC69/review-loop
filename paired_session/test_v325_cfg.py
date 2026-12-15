@@ -29,10 +29,7 @@ def sha(text):
 
 class ConcurrentSettingsChangeTests(unittest.TestCase):
     def setUp(self):
-        self.h = trc.RealCoordinatorTests()
-        self.h.setUp()
-        self.addCleanup(self.h.doCleanups)
-        self.addCleanup(self.h.tearDown)
+        self.h = trc.coordinator_fixture(self)
         self.settings = self.h.test_home / '.claude' / 'settings.json'
         self.old_settings = self.settings.read_text()
 
