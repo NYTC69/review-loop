@@ -6,7 +6,7 @@
 
 ## P2 — normal
 
-- Coordinator test harness puts scratch under the literal /tmp (`scratch_test_helpers.isolate_scratch` via `winplat.temp_root()`; `test_real_coordinator.py` roots under `paired_session/test-tmp`), so every reviewer sandbox run of this repo's configured tests fails in setUp and each WI needs a host attach-verification. Honour TMPDIR so the reviewer can run the tests itself. (Fable gate advisory, WI-TEWITHDRAW, 2026-12-15)
+- Legacy-release test fixtures still need a writable literal /tmp: `test_gate_once.LegacyGateResumeTests` and `test_v319hold.HoldExitTests` run an older coordinator commit (e.g. `RELEASED = '31b6593'`) that takes the workspace lease and probe locks under /tmp, so in a sandbox that only allows TMPDIR they fail (17 of 2158 in a Claude-shaped sandbox-exec full run, 2026-12-15) and 3 empty `tmp*` dirs stay in TMPDIR. Skip them with a reason when /tmp is not writable, and find the leftover dirs. (WI-TMPDIR follow-up, 2026-12-15)
 
 ## P3 — nice to have / someday
 
@@ -29,9 +29,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-E — Keep prior reviewer verdicts out of operator notes delivered to fresh roles.~~ (closed 2026-12-03, e4eb4d0)
-  - Preserve the operator’s substantive decision and ordinary tool names. Cover new and previously saved notes. Rejection routing shipped in v3.20.0.
 - ~~WI-FIELD — field reports: stale finding text after add-rounds, attach-verification command mismatch, abort needing every original flag, Gemini gate schema 400.~~ (closed 2026-12-12, v3.25.1)
 - ~~WI-OPQUEUE — PLAN-author note at a PLAN round-limit HOLD; queued gate change without a HOLD (queue-gate).~~ (closed 2026-12-13, v3.26.0)
 - ~~WI-TEWITHDRAW — operator waiver of a sandbox test failure at the test-evidence HOLD; queue-gate refuses unused flags, restores state on a failed apply, documents --gemini-bin precedence.~~ (closed 2026-12-15, v3.27.0)
 - ~~WI-REACH — reviewer guidance and validator agree on an empty `reachability`; the protocol retry names the actual error (news-triton-data field report).~~ (closed 2026-12-15, v3.27.1)
+- ~~WI-TMPDIR — coordinator tests honour TMPDIR (outside git, probed, /tmp fallback), test leases follow the test parent, the fresh scan masks run paths below a /tmp/claude-<uid>/ prefix; reviewer sandboxes can run the tests.~~ (closed 2026-12-15, v3.27.2)
