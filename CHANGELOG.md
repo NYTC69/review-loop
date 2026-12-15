@@ -6,6 +6,7 @@
 - 测试启动的协调器共享该用例的私有工作区租约目录，测试结束后连同临时文件一起清理。实际运行的租约路径及查找顺序保持不变，使用不同 `TMPDIR` 的进程仍会争用同一把工作区锁。
 - 测试环境：`test_field28.NewScratchRootTests` 的运行目录从 `paired_session/test-tmp/wi-hyg-run` 移到临时仓库。`test_field28.RunStartWarningTests` 和 `test_run_root_in_repo` 的旧版恢复用例原来依赖当前检出目录的 Git 标记，现在在临时目录里显式创建 `.git`。`test_real_coordinator` 的一次性作者工作区原来只创建空目录，现在用 `git init` 初始化。原有断言不变。
 - 清理：嵌套测试在初始化前登记清理回调，即使 `git init` 失败也会恢复环境并删除临时目录。
+- 独立性扫描：检查 `context/plan.md` 时，会先把 `/tmp/claude-<uid>/` 前缀改写为 `/sandbox-scratch/`。运行目录本身位于这种前缀下时，改写后的路径过去不在屏蔽列表里，运行自己路径中的工具名会被当成评审历史。现在屏蔽列表也包含改写后的写法，其他扫描不变。这种情况只出现在 Claude Code 沙箱里运行的测试中，例如 `test_fresh_scan_masks_exact_coordinator_paths_only`。新增回归测试 `test_fresh_scan_masks_run_paths_below_a_sandbox_scratch_root`。
 
 ### v3.27.1：非阻塞发现可以不写 reachability，重试提示写明实际错误
 

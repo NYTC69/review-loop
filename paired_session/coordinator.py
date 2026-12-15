@@ -6922,6 +6922,8 @@ class Coordinator:
                     spellings.add(spelling.replace('/private/tmp/', '/tmp/', 1))
                 elif spelling.startswith('/tmp/'):
                     spellings.add(spelling.replace('/tmp/', '/private/tmp/', 1))
+        # v3.27.2: the plan scan rewrites a /tmp/claude-<uid>/ prefix before masking; keep run paths below it masked.
+        spellings.update(self.SANDBOX_SCRATCH_RE.sub('/sandbox-scratch/', path) for path in tuple(spellings))
         # git diff --no-index prefixes absolute paths with a/ and b/ in headers.
         spellings.update(prefix + path for path in tuple(spellings) for prefix in ('a', 'b'))
         return sorted(spellings, key=len, reverse=True)

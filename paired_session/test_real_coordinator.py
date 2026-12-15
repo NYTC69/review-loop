@@ -3949,6 +3949,26 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertIn('context/workitem.md', audit['inputs'])
         self.assertEqual(audit['inputs']['prompt']['content'], co._review_prompt('shadow', 'snapshot'))
 
+    def test_fresh_scan_masks_run_paths_below_a_sandbox_scratch_root(self):
+        # v3.27.2: a Claude Code sandbox's TMPDIR is /tmp/claude-<uid>/, so the test tree (and its run paths) can sit below
+        # the prefix SANDBOX_SCRATCH_RE rewrites; the exact run paths must still be masked. Simulated on any host by
+        # treating this test's own root as that prefix.
+        import re
+        workspace = self.root / 'claude-501' / '.codex' / 'workspace'
+        workspace.parent.mkdir(parents=True)
+        subprocess.run(['git', 'clone', '-q', str(self.workspace), str(workspace)], check=True)
+        args = rc.parser().parse_args(['run', '--workspace', str(workspace), '--workitem', str(self.workitem),
+                                       '--run-dir', str(self.root / 'claude-501' / '.codex' / 'run')])
+        co = rc.Coordinator(args)
+        prefixes = sorted({str(self.root), os.path.realpath(self.root)}, key=len, reverse=True)
+        sandbox_root = re.compile(r'(?<![\w/.-])(?:' + '|'.join(map(re.escape, prefixes)) + ')/')
+        with patch.object(rc.Coordinator, 'SANDBOX_SCRATCH_RE', sandbox_root):
+            for path in (co.workspace, co.run_dir, co.evidence, co.context):
+                (co.context / 'plan.md').write_text(f'Path: {path}/child')
+                co.assert_fresh_prompt('shadow', 'Clean prompt')
+            (co.context / 'plan.md').write_text('Claude said this is fine.')
+            with self.assertRaisesRegex(RuntimeError, r'(?i)history in context/plan\.md: claude'):
+                co.assert_fresh_prompt('shadow', 'Clean prompt')
     def test_fresh_scan_masks_exact_coordinator_paths_only(self):
         workspace = self.root / 'claude-501' / '.codex' / 'workspace'
         workspace.parent.mkdir(parents=True)
