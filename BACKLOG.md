@@ -29,8 +29,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-FIELD — field reports: stale finding text after add-rounds, attach-verification command mismatch, abort needing every original flag, Gemini gate schema 400.~~ (closed 2026-12-12, v3.25.1)
 - ~~WI-OPQUEUE — PLAN-author note at a PLAN round-limit HOLD; queued gate change without a HOLD (queue-gate).~~ (closed 2026-12-13, v3.26.0)
 - ~~WI-TEWITHDRAW — operator waiver of a sandbox test failure at the test-evidence HOLD; queue-gate refuses unused flags, restores state on a failed apply, documents --gemini-bin precedence.~~ (closed 2026-12-15, v3.27.0)
 - ~~WI-REACH — reviewer guidance and validator agree on an empty `reachability`; the protocol retry names the actual error (news-triton-data field report).~~ (closed 2026-12-15, v3.27.1)
 - ~~WI-TMPDIR — coordinator tests honour TMPDIR (outside git, probed, /tmp fallback), test leases follow the test parent, the fresh scan masks run paths below a /tmp/claude-<uid>/ prefix; reviewer sandboxes can run the tests.~~ (closed 2026-12-15, v3.27.2)
+- ~~WI-DISPID — POLISH-Q specialists, DOCS and SECURITY reviewers drop a disposition row whose id is unknown to the ledger instead of stopping the run (news-triton-data and poker-tools field reports).~~ (closed 2026-12-16, v3.27.3)
