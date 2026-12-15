@@ -1,12 +1,10 @@
-**Last updated**: 2026-12-15
+**Last updated**: 2026-12-16
 
 ## P0 — blocker / must-do-now
 
 ## P1 — high priority
 
 ## P2 — normal
-
-- Legacy-release test fixtures still need a writable literal /tmp: `test_gate_once.LegacyGateResumeTests` and `test_v319hold.HoldExitTests` run an older coordinator commit (e.g. `RELEASED = '31b6593'`) that takes the workspace lease and probe locks under /tmp, so in a sandbox that only allows TMPDIR they fail (17 of 2158 in a Claude-shaped sandbox-exec full run, 2026-12-15) and 3 empty `tmp*` dirs stay in TMPDIR. Skip them with a reason when /tmp is not writable, and find the leftover dirs. (WI-TMPDIR follow-up, 2026-12-15)
 
 ## P3 — nice to have / someday
 
@@ -29,8 +27,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-OPQUEUE — PLAN-author note at a PLAN round-limit HOLD; queued gate change without a HOLD (queue-gate).~~ (closed 2026-12-13, v3.26.0)
 - ~~WI-TEWITHDRAW — operator waiver of a sandbox test failure at the test-evidence HOLD; queue-gate refuses unused flags, restores state on a failed apply, documents --gemini-bin precedence.~~ (closed 2026-12-15, v3.27.0)
 - ~~WI-REACH — reviewer guidance and validator agree on an empty `reachability`; the protocol retry names the actual error (news-triton-data field report).~~ (closed 2026-12-15, v3.27.1)
 - ~~WI-TMPDIR — coordinator tests honour TMPDIR (outside git, probed, /tmp fallback), test leases follow the test parent, the fresh scan masks run paths below a /tmp/claude-<uid>/ prefix; reviewer sandboxes can run the tests.~~ (closed 2026-12-15, v3.27.2)
 - ~~WI-DISPID — POLISH-Q specialists, DOCS and SECURITY reviewers drop a disposition row whose id is unknown to the ledger instead of stopping the run (news-triton-data and poker-tools field reports).~~ (closed 2026-12-16, v3.27.3)
+- ~~WI-LEGACYTMP — legacy-release resume tests probe /tmp and skip with a reason when a sandbox denies it; the dispatch temp-root test removes its fake CLI's inherited-TMPDIR dirs; no production change.~~ (closed 2026-12-16, v3.27.4)
