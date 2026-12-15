@@ -12,6 +12,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
+from paired_session import scratch_test_helpers
 from paired_session import test_operator_roles as tor
 from paired_session import test_real_coordinator as trc
 from paired_session import timeout_scale as tsc
@@ -50,6 +51,7 @@ class ScratchRootTests(unittest.TestCase):
             co._drop_scratch(co.workspace)
 
     def test_each_dispatch_gets_its_own_usable_temp_root_which_is_gone_after_the_turn(self):
+        scratch_test_helpers.isolate_tempdir(self)  # Own the fake CLI's mkdtemp paths even on turns that inherit TMPDIR.
         log = self.root / 'tmp.jsonl'                                                       # FIELD-6 shape: Claude reviewer, Codex gate
         done = self.run_coordinator('--polish-round', 'off', '--reviewer-vendor', 'claude', '--gate-vendor', 'codex', env={'FAKE_TMP_LOG': str(log)})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)

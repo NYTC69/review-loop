@@ -9,6 +9,7 @@
 The rewrite-only PLAN review with only advisory rows left open is in test_v317_plan."""
 import json
 import subprocess
+import tempfile
 import unittest
 
 from paired_session import test_worktree_lifecycle as twl
@@ -26,6 +27,15 @@ exec(compile(open({source!r}).read(), __file__, 'exec'))
 """
 UNCLASSIFIABLE_EXIT = ('; rename or remove the unclassifiable path and resume (the narrow security loop: EXEC review of '
                        'the change, FINISH, SECURITY, within the EXEC round limit), or abort')   # WI-POSTGATE E
+
+
+def legacy_tmp_writable():
+    """Older coordinators take locks under literal /tmp regardless of the test scratch parent."""
+    try:
+        with tempfile.TemporaryDirectory(dir='/tmp'):
+            return True
+    except OSError:
+        return False
 
 
 class HoldExitTests(unittest.TestCase):
@@ -52,6 +62,8 @@ class HoldExitTests(unittest.TestCase):
     def released_launcher(self):
         if self.released_source is None:
             self.skipTest(RELEASED + ' coordinator source unavailable (e.g. shallow checkout)')
+        if not legacy_tmp_writable():
+            self.skipTest('older coordinator release needs a writable /tmp')
         source, launcher = self.root / 'released-coordinator.txt', self.root / 'released-launcher.py'
         source.write_text(self.released_source)
         module = twl.trc.MODULE_PATH.resolve()

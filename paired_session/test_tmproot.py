@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import call, MagicMock, patch
 
 from paired_session import coordinator as rc, scratch_test_helpers as sth, winplat
+from paired_session import test_gate_once, test_v319hold
 
 
 def load_tests(loader, tests, pattern):
@@ -31,6 +32,71 @@ class TempRootTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+
+    def test_legacy_tmp_probe_creation_failure(self):
+        with patch.object(tempfile, 'TemporaryDirectory', side_effect=PermissionError('denied')) as probe:
+            self.assertFalse(test_v319hold.legacy_tmp_writable())
+            probe.assert_called_once_with(dir='/tmp')
+
+    def test_legacy_tmp_probe_cleanup_failure(self):
+        directory = MagicMock()
+        directory.__exit__.side_effect = OSError('cannot remove probe')
+        with patch.object(tempfile, 'TemporaryDirectory', return_value=directory):
+            self.assertFalse(test_v319hold.legacy_tmp_writable())
+
+    def test_legacy_tmp_probe_cleans_up(self):
+        directory = tempfile.TemporaryDirectory(dir=self.root)
+        with patch.object(tempfile, 'TemporaryDirectory', return_value=directory) as probe:
+            self.assertTrue(test_v319hold.legacy_tmp_writable())
+            probe.assert_called_once_with(dir='/tmp')
+            self.assertFalse(Path(directory.name).exists())
+
+    def test_legacy_tmp_probe_is_not_cached(self):
+        with patch.object(tempfile, 'TemporaryDirectory', side_effect=[MagicMock(), PermissionError('denied')]):
+            self.assertTrue(test_v319hold.legacy_tmp_writable())
+            self.assertFalse(test_v319hold.legacy_tmp_writable())
+
+    def legacy_cases(self, source):
+        for cls in (test_v319hold.HoldExitTests, test_gate_once.LegacyGateResumeTests):
+            case = cls()
+            case.released_source = source
+            case.root = self.root / cls.__name__
+            case.root.mkdir()
+            yield case
+
+    def test_legacy_source_skip_precedes_tmp_probe(self):
+        for case in self.legacy_cases(None):
+            with self.subTest(case=case.id()), patch.object(test_v319hold, 'legacy_tmp_writable') as probe:
+                with self.assertRaisesRegex(unittest.SkipTest, 'coordinator source unavailable'):
+                    case.released_launcher()
+                probe.assert_not_called()
+                self.assertEqual(list(case.root.iterdir()), [])
+
+    def test_legacy_launchers_skip_without_writable_tmp(self):
+        for case in self.legacy_cases('pass'):
+            with self.subTest(case=case.id()), patch.object(tempfile, 'TemporaryDirectory', side_effect=PermissionError('denied')):
+                with self.assertRaisesRegex(unittest.SkipTest, 'older coordinator release needs a writable /tmp'):
+                    case.released_launcher()
+                self.assertEqual(list(case.root.iterdir()), [])
+
+    def test_legacy_launchers_run_with_writable_tmp(self):
+        for case in self.legacy_cases('pass'):
+            with self.subTest(case=case.id()), patch.object(test_v319hold, 'legacy_tmp_writable', return_value=True):
+                launcher = case.released_launcher()
+                source = case.root / 'released-coordinator.txt'
+                self.assertEqual(source.read_text(), case.released_source)
+                self.assertIn(repr(str(source)), launcher.read_text())
+
+    @unittest.skipIf(winplat.IS_WINDOWS, 'POSIX fake CLI executables')
+    def test_dispatch_fixture_cleans_inherited_tempdirs(self):
+        from paired_session import test_readonly_scratch
+
+        case = test_readonly_scratch.ScratchRootTests('test_each_dispatch_gets_its_own_usable_temp_root_which_is_gone_after_the_turn')
+        with patch.dict(os.environ, TMPDIR=str(self.root)), patch.object(tempfile, 'tempdir', str(self.root)):
+            result = case.run()
+        self.assertTrue(result.wasSuccessful(), result.errors + result.failures)
+        self.assertFalse(result.skipped)
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_external_tmpdir_is_preferred(self):
         preferred = self.root / 'a long temporary directory' / 'nested'
