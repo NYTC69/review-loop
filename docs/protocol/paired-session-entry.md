@@ -442,9 +442,11 @@ acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
   the ruling/evidence, next-step hint and status. This dispatches no model turn
   and records no rejection. It is never the host's own decision or an action
   under handsfree. Use the operator reference for eligibility and reason rules.
-- At the test-evidence HOLD of a delivery run, `attach-verification` with a passing host run is the way to provide
-  evidence. If the user explicitly decides to continue without it, use the same two `withdraw-findings` steps on the open
-  `test-failure` row, then plain `resume`. This waives the configured test for that exact tree only. Relay the
+- At the test-evidence HOLD of a delivery run, or an EXEC or DOCS HOLD for a configured test that was not observed to
+  pass, `attach-verification` with a passing host run is the way to provide evidence. If the user explicitly decides to
+  continue without it, use the same two `withdraw-findings` steps, then plain `resume`: with `--finding` for an open
+  `test-failure` row, and with `--reason` alone when no such row is open. This waives the configured test for that exact
+  tree only. Relay the
   `Test waiver` line and tell the user that the test is unverified on that tree. When reporting DONE, run `status --brief`
   and relay its current `Test waiver` line: it says either that the test is still unverified on that tree, or that the
   tree now has passing evidence and which. Do not repeat the earlier statement from memory.

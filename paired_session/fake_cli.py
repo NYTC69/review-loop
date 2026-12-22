@@ -1070,6 +1070,10 @@ def main():
                           {'command': configured_test, 'exit_code': 0, 'output': 'passed retry'}]
         extra_observed_commands = [{'command': configured_test, 'force_failure': True},
                                    *(extra_observed_commands or [])]
+    if (failing := os.environ.get('FAKE_ROLE_TEST_FAILURE')) and failing == (
+            'gate' if prompt.startswith('You are an adversarial reviewer') else 'shadow' if 'Role: shadow,' in prompt else ''):
+        answer['self_run_evidence'] = [{'command': 'git status --short'}]   # this role's only run of the configured test fails
+        extra_observed_commands = [{'command': 'python3 -m unittest', 'force_failure': True}]
     if 'For blocking-class items, provide context_reachability' in prompt and isinstance(answer, dict):
         answer.setdefault('advisory_items', [])
         for item in answer.get('fail_items', ()):

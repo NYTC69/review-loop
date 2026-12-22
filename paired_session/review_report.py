@@ -223,7 +223,7 @@ def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str
         lines += ['', KNOWN_FAILURES_HEADING, *known]
     if state.get('operator_rulings'):
         lines += ['', '## 操作者撤回（operator rulings）', *[
-            f"- {row['id']} (operator): {', '.join(row['finding_ids'])}: {row['reason']}"
+            f"- {row['id']} (operator): {', '.join(row['finding_ids']) or '（无台账条目，仅免除配置测试）'}: {row['reason']}"
             for row in state['operator_rulings']]]
     if waived := [row for row in state.get('operator_rulings', []) if row.get('test_waiver')]:
         lines += ['', '## 配置测试的免除验证（操作者决定）']

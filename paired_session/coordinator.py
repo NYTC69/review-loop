@@ -225,8 +225,10 @@ ROUND_LIMIT_REASONS = ('PLAN round limit reached', 'EXEC round limit reached', '
                        'EXEC round limit reached after a SECURITY-stage change',   # saved by v3.8.x: stage writes no longer count
                        GATE_SPLIT_REASON, HARD_CAP_REASON)
 REVIEW_LIMIT_REASONS = ROUND_LIMIT_REASONS[:3] + (GATE_SPLIT_REASON, HARD_CAP_REASON)   # held at a review: an extension goes to the author
+TEST_WAIVER_OPTION = ('; or, to continue without this evidence on this tree only, waive it with withdraw-findings --reason TEXT '
+                      '(add --finding ID when a test-failure row is open)')
 TEST_EVIDENCE_GUIDANCE = ('. If the sandbox cannot run it, run the configured test command on the host, record it with '
-                          'attach-verification, then resume')   # S3 R2 F8: the same recovery as TEST_EVIDENCE_HOLD
+                          'attach-verification, then resume' + TEST_WAIVER_OPTION)   # S3 R2 F8: the same recovery as TEST_EVIDENCE_HOLD
 TEST_WAIVER_NOTICE = ('Operator test waiver {id}, for this exact tree only: the operator decided to continue without passing evidence for '
                       'the configured test command, so the configured test is unverified on this tree. A failure caused only by '
                       'your sandbox is not a finding, not an unmet criterion and not a reason to HOLD; missing passing evidence '
@@ -235,7 +237,13 @@ TEST_WAIVER_NOTICE = ('Operator test waiver {id}, for this exact tree only: the 
 REPORT_TEST_EVIDENCE_GUIDANCE = 'In report mode, the role must run the configured test itself.'
 TEST_EVIDENCE_HOLD = ('EXEC APPROVE needs test evidence the role sandbox could not produce (round rule R5: no round is used): '
                       'run the configured test command on the host, record it with attach-verification, then resume (the '
-                      'reviewer reviews the same tree again); if the failure is real, fix it in the workspace and resume')
+                      'reviewer reviews the same tree again); if the failure is real, fix it in the workspace and resume'
+                      + TEST_WAIVER_OPTION)
+NO_LEDGER_ROW = 'configured-test waiver, no ledger row'
+DOCS_TEST_SHORTFALL = 'DOCS reviewer did not observe a successful run of the configured test command'
+# The HOLD reasons that lack passing test evidence, by stable prefix (a run saved by an earlier release matches too).
+TEST_EVIDENCE_STOPS = (TEST_EVIDENCE_HOLD.split(': run the configured', 1)[0], DOCS_TEST_SHORTFALL, *(
+    f'{role} EXEC approval lacks an observed successful configured test command' for role in ('reviewer', 'shadow', 'gate')))
 STALE_WAIVER_HOLD = ('stale EXEC approval: the workspace changed after an approval that relied on a test waiver, so the gate was not '
                      'dispatched; resume reviews the current tree')
 
@@ -5053,6 +5061,9 @@ class Coordinator:
                 if mismatch:
                     reason += (f". Attached verification {mismatch['id']} command `{mismatch['command']}` does not match "
                                f"the configured test command:\n{self.args.test_command}")
+        if (reason.startswith(DOCS_TEST_SHORTFALL) and self.args.test_command and not report_mode
+                and TEST_WAIVER_OPTION not in reason):
+            reason += TEST_EVIDENCE_GUIDANCE
         if reason == 'rejected-tree':
             author = next((r for r in reversed(self.state['turns']) if r.get('role') == 'author'), {})
             self.state['rejected_tree_hold'] = {'tree_sha256': git_snapshot(self.workspace)[0],
@@ -5851,7 +5862,7 @@ class Coordinator:
             if (self.evidence / 'delivery-commit.json').exists():
                 raise ValueError('a journaled commit delivery must finish with its original accept intent')
             data['auto_commit'] = False
-        if action == 'withdraw-findings': data['finding_ids'] = sorted(set(self.args.finding))
+        if action == 'withdraw-findings': data['finding_ids'] = sorted(set(self.args.finding or []))
         if worktree_lifecycle.is_worktree(self.state):   # W3b: the intent names the stage receipts it accepts
             data['receipts_sha256'] = hashlib.sha256(json.dumps(self.state['lifecycle']['receipts'], sort_keys=True).encode()).hexdigest()
             data['head_ref'] = self._head_ref()   # rel210-fixA: the branch an auto_commit moves (None: detached HEAD)
@@ -5904,7 +5915,14 @@ class Coordinator:
         if marker:
             raise ValueError(f'withdraw-findings reason contains a finding id or review-history marker: {marker.group(0)!r}; phrase it as the approved behavior, without ids or review history (for example: Expanded export scope is approved and stays.)')
         ids = sorted(set(self.args.finding or []))
-        if not ids: raise ValueError('withdraw-findings requires --finding ID (repeat for multiple rows)')
+        if not ids:   # only a stop for missing test evidence can be waived without naming a row
+            if not evidence_hold:
+                raise ValueError('withdraw-findings requires --finding ID (repeat for multiple rows)')
+            if opened := [row['id'] for row in self.open_findings() if row['source'] == 'test-failure']:
+                raise ValueError('withdraw-findings requires --finding ID here: pass each open test-failure row: '
+                                 + ', '.join(opened))
+            if waived := self._test_waiver(git_snapshot(self.workspace)[0]):
+                raise ValueError(f"this tree is already waived by {waived['id']}; run plain resume")
         rows = []
         for finding_id in ids:
             row = next((row for row in self.state['finding_ledger'] if row['id'] == finding_id), None)
@@ -5932,6 +5950,8 @@ class Coordinator:
                   'evidence': str(self.evidence / f'operator-ruling-{ruling_id}.json')}
         if self._test_evidence_hold():
             record['test_waiver'] = {'tree_sha256': intent['tree_sha256'], 'test_command': self.args.test_command}
+            # cleared by the next resume, which may hold again without a turn
+            self.state['waiver_awaiting_resume'] = [ruling_id, self.state['sequence']]
         atomic_json(Path(record['evidence']), record)
         rulings.append(record)
         for row in rows:
@@ -5950,8 +5970,8 @@ class Coordinator:
 
     def _test_evidence_hold(self) -> bool:
         return (self.state['status'] == 'HOLD' and self.state.get('phase') == 'EXEC'
-                and not self.state['config'].get('review_report')
-                and self.state.get('hold_reason', '').startswith(TEST_EVIDENCE_HOLD))
+                and not self.state['config'].get('review_report') and bool(self.args.test_command)
+                and self.state.get('hold_reason', '').startswith(TEST_EVIDENCE_STOPS))
 
     def _test_waiver(self, tree: Optional[str]) -> Optional[dict]:
         """The newest ruling that waives the configured-test evidence for this exact tree (withdraw-findings at the test-evidence
@@ -5989,7 +6009,7 @@ class Coordinator:
               'paths only) and the rest of the chain')
 
     def operator_ruling_lines(self) -> list[str]:
-        return [f"- {row['id']}: {', '.join(row['finding_ids'])}: {row['reason']}" + (
+        return [f"- {row['id']}: {', '.join(row['finding_ids']) or NO_LEDGER_ROW}: {row['reason']}" + (
                     f" (waives the configured test for tree {waiver['tree_sha256'][:12]} only; on any other tree the usual test "
                     'rules apply)' if (waiver := row.get('test_waiver')) else '')
                 for row in self.state.get('operator_rulings', [])]
@@ -6073,7 +6093,8 @@ class Coordinator:
                     'implementation of the approved behavior, as usual.\n' +
                     withdrawals + (precedence if len(clean) > 1 else '') + decisions if rulings or clean else '')
         withdrawals = ('\n## Operator withdrawals\n' + '\n'.join(self.operator_ruling_lines()) +
-                       '\nNo disposition is due for these withdrawn ids. Do not raise the same objection again as a new finding.\n'
+                       ('\nNo disposition is due for these withdrawn ids. Do not raise the same objection again as a new finding.'
+                        if any(row['finding_ids'] for row in rulings) else '') + '\n'
                        if rulings else '')
         decisions = ('\n## Operator decisions\nApply these decisions within the approved scope. '
                      'Do not request an operator ruling again on a decided point.\n' +
@@ -9697,7 +9718,7 @@ class Coordinator:
         self._save_test_evidence(turn, proof, validated=True)
         if not proof:
             cause, unfinished = configured_test_shortfall(answer.get('observed_commands', []), self.args.test_command)
-            raise RuntimeError('DOCS reviewer did not observe a successful run of the configured test command'
+            raise RuntimeError(DOCS_TEST_SHORTFALL
                                + (cause or (' (the configured test was not observed to completion: no exit status when the '
                                               'turn ended)' if unfinished else '')) + '; resume reviews again')
         self.record_findings('docs-reviewer', 'DOCS', result['sequence'], findings)   # the EXEC reviewer or the next docs review disposes them
@@ -13354,6 +13375,7 @@ class Coordinator:
         if to_author: self._route_to_author()
         self.state['status'] = 'ACTIVE'
         self.state['hold_reason'] = ''
+        self.state.pop('waiver_awaiting_resume', None)
         self.state.pop('hold_kind', None); self.state.pop('rate_limit', None)
         self.state['active'] = None
         self.state['uncertain_active'] = None
@@ -13831,7 +13853,7 @@ def parser() -> argparse.ArgumentParser:
     av.add_argument('--log', help='its log file, outside the workspace and run dir (copied into the run evidence)')
     av.add_argument('--log-sha256', help='sha256 of that log; a mismatch is refused')
     av.add_argument('--note', help='non-empty operator note')
-    p.add_argument('--finding', action='append', help='withdraw-findings: open finding ID; repeat to withdraw several at DONE (acceptance pending), PLAN/EXEC round-limit HOLD or rejected-tree HOLD, or a test-failure row at the test-evidence HOLD; requires --reason and intent/--expect')
+    p.add_argument('--finding', action='append', help='withdraw-findings: open finding ID; repeat to withdraw several at DONE (acceptance pending), PLAN/EXEC round-limit HOLD or rejected-tree HOLD, or a test-failure row at a test-evidence stop; omit it at a test-evidence stop with no such row open to waive the configured test for this tree; requires --reason and intent/--expect')
     p.add_argument('--expect', help='operator intent digest required by accept/reject/withdraw-findings')
     p.add_argument('--intent-only', action='store_true', help='print an operator intent for confirmation')
     p.add_argument('--replan', action='store_true', help='replace the plan of this parked run and require fresh review')
@@ -14349,12 +14371,14 @@ def waived_test_evidence(state: dict) -> dict:
 
 
 def waiver_awaits_resume(state: dict) -> bool:
-    """The run still stands at the test-evidence HOLD its newest ruling waived: no turn ran since."""
+    """The run still stands at the test-evidence HOLD its newest ruling waived: no resume or turn since."""
     row = (state.get('operator_rulings') or [{}])[-1]
-    return bool(row.get('test_waiver') and state.get('status') == 'HOLD'
-                and str(state.get('hold_reason', '')).startswith(TEST_EVIDENCE_HOLD)
-                and any(entry.get('ruling_id') == row['id'] and entry.get('round') == state.get('sequence')
-                        for finding in state.get('finding_ledger', []) for entry in finding.get('status_history', [])))
+    if not (row.get('test_waiver') and state.get('status') == 'HOLD'
+            and str(state.get('hold_reason', '')).startswith(TEST_EVIDENCE_STOPS)):
+        return False
+    return state.get('waiver_awaiting_resume') == [row['id'], state.get('sequence')] or any(   # rulings of earlier releases: the row's history
+        entry.get('ruling_id') == row['id'] and entry.get('round') == state.get('sequence')
+        for finding in state.get('finding_ledger', []) for entry in finding.get('status_history', []))
 
 
 def waiver_summary_lines(state: dict) -> list[str]:
@@ -14467,7 +14491,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
     if args.action == 'withdraw-findings':
         status = co.withdraw_findings()
         ruling = co.state['operator_rulings'][-1]
-        print(f"WITHDRAWN {ruling['id']}: {', '.join(ruling['finding_ids'])} (evidence: {ruling['evidence']})")
+        print(f"WITHDRAWN {ruling['id']}: {', '.join(ruling['finding_ids']) or NO_LEDGER_ROW} (evidence: {ruling['evidence']})")
         if ruling.get('test_waiver'):
             print('\n'.join(waiver_summary_lines(co.state)))
             print(f"{status}: the test-evidence HOLD is waived for this tree by {ruling['id']}; waiting for resume")

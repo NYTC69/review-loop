@@ -1128,11 +1128,21 @@ withdrawn findings asked for. This command does not reopen lifecycle stages at D
 
 ### Waiving the configured test on one tree
 
-When the EXEC reviewer approves but the configured test fails in its sandbox, a delivery run stops at the test-evidence
-HOLD with an open `test-failure` row. `attach-verification` with a passing host run remains the way to provide real
-evidence. When you know the failure comes from the environment and cannot or do not want to attach a host run, withdraw
-that row with `withdraw-findings` (`--intent-only`, then `--expect <digest>`) and run plain `resume`. The reviewer reviews
-the same tree once more and still lists the commands it ran.
+A delivery run needs a passing run of the configured test on the current tree. `attach-verification` with a passing host
+run remains the way to provide real evidence. When you know the missing evidence comes from the environment and cannot or
+do not want to attach a host run, waive it with `withdraw-findings` (`--intent-only`, then `--expect <digest>`) and run
+plain `resume`. It applies at these stops, and each HOLD reason names both ways on:
+
+| Stop | What to pass |
+| --- | --- |
+| Test-evidence HOLD or an EXEC/DOCS stop below with an open `test-failure` row | `--finding ID` for that row |
+| EXEC approval without an observed passing run (`reviewer`, `shadow` or `gate EXEC approval lacks an observed successful configured test command`) | `--reason` only |
+| Test-evidence HOLD with no open `test-failure` row (for example, only the shadow's run failed) | `--reason` only |
+| DOCS review without an observed passing run (`DOCS reviewer did not observe a successful run ...`) | `--reason` only |
+
+Without `--finding` the ruling lists no finding and changes no ledger row. It is refused while a `test-failure` row is
+open (the message names the rows), when the tree is already waived, and in every other state. After `resume`, the review
+that stopped runs again on the same tree and still lists the commands it ran.
 
 The ruling waives the configured-test evidence for the exact tree it was made on (`test_waiver` in `operator_rulings`). On
 that tree a failing sandbox run opens no `test-failure` row and causes no test-evidence HOLD in EXEC, the shadow, the gate
@@ -1140,14 +1150,15 @@ or an automatic split. An observed pass or a passing host record on that tree is
 the waiver: an author fix, a gate repair, or a FINISH or DOCS write. If the workspace changes between such an approval and
 the gate, or during a gate quota wait, the run HOLDs without dispatching the gate, whatever evidence the new tree has, and `resume` reviews the new tree
 first. With lifecycle on, the DOCS stage usually writes, so
-its review then needs normal test evidence (`attach-verification`).
+its review then needs passing evidence again; if it stops for lack of it, `attach-verification` or a new waiver for the
+tree the DOCS stage wrote continues the run.
 
 The test stays unverified, and the run says so: the command output and both status modes print
 `Test waiver O001: the configured test is unverified on tree ...`, the role prompts (the gate's included) carry the same
 statement, receipts cite the ruling in `operator_test_waiver`, and `delivery-report.md` has a section for it. If that tree later gets
 passing evidence (an observed pass or a host record), both status modes and the report name that evidence instead, and the
-role prompts drop the statement; the ruling itself stays. Until the next `resume`, the saved `hold_reason` still names the
-host run, while the command output and the status summary say that plain `resume` is enough. Withdrawing a
+role prompts drop the statement; the ruling itself stays. Until the next `resume`, the saved `hold_reason` is unchanged and
+still asks for a host run or a waiver, while the command output and the status summary say that plain `resume` is enough. Withdrawing a
 `test-failure` row in any other allowed state waives nothing. Report mode has no waiver.
 
 Before accepting or rejecting, request an operator intent for the exact action.

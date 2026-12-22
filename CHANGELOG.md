@@ -1,5 +1,12 @@
 # Changelog
 
+### v3.27.5：没有 test-failure 条目的测试证据停顿也可以由操作者免除验证
+
+- 修复：EXEC 评审、shadow 或门审给出通过结论，却没有观察到配置的测试命令通过时，以及 DOCS 评审因同样原因暂停时，台账里没有可撤回的条目，过去只能用 `attach-verification`。没有 `test-failure` 条目的测试证据 HOLD 也一样。现在这些停顿可以执行 `withdraw-findings --reason TEXT`（不带 `--finding`，仍分 `--intent-only` 和 `--expect` 两步）。记录的裁定发现编号为空，`test_waiver` 和原来一样只对当前这棵树和配置的测试命令有效，不派发模型，不改台账。随后执行 `resume`，停下的评审在同一棵树上重新进行。
+- 有未关闭的 `test-failure` 条目时，不带 `--finding` 会被拒绝，并列出应传入的编号；在上述停顿上用 `--finding` 指定该条目即可免除验证。同一棵树已经免除过时拒绝重复记录。其他状态和 report 模式不变。
+- 这些 HOLD 的原因文字末尾增加了免除验证的做法。命令输出、`status`、`status --brief` 和 `delivery-report.md` 对新裁定同样显示 `Test waiver` 行；空的编号列表显示为说明文字。旧版本停在这些 HOLD 上的运行也可以直接使用。
+- 现有测试断言没有改动。模拟命令新增 `FAKE_ROLE_TEST_FAILURE`，让 shadow 或门审单独运行失败。
+
 ### v3.27.4：沙箱内按需跳过依赖可写 /tmp 的旧版协调器测试
 
 - 修复：升级恢复测试启动旧版协调器前，先在 `/tmp` 创建并删除临时目录。探测失败时，仅跳过需要在 `/tmp` 加锁的旧版用例并说明原因。浅克隆缺少旧版源码时，保留原有的跳过提示。

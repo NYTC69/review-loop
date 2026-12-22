@@ -318,7 +318,7 @@ A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and say
   `.review-loop/config.md` keeps it uncommitted. The main pipeline commits only when the operator profile sets
   `auto_commit` and lifecycle is on. Lifecycle off always returns the uncommitted tree. Nothing is ever pushed.
 - **reject** — with your note, the run reopens EXEC and the author works on it.
-- **withdraw-findings** — overrule eligible open findings only on the user's explicit decision naming the findings and reason, never in handsfree mode; use `--finding`, `--reason`, then intent/`--expect` (see [operator commands](paired_session/README.md#acceptance-rejection-and-round-limits)). At the test-evidence HOLD it takes only the `test-failure` row: `resume` then reviews the same tree again, and the run reports the configured test as [unverified on that tree](paired_session/README.md#waiving-the-configured-test-on-one-tree) until that tree has passing evidence.
+- **withdraw-findings** — overrule eligible open findings only on the user's explicit decision naming the findings and reason, never in handsfree mode; use `--finding`, `--reason`, then intent/`--expect` (see [operator commands](paired_session/README.md#acceptance-rejection-and-round-limits)). At a stop for missing test evidence (the test-evidence HOLD, or an EXEC or DOCS approval without an observed passing run) it takes only the open `test-failure` row, or `--reason` alone when no such row is open: `resume` then reviews the same tree again, and the run reports the configured test as [unverified on that tree](paired_session/README.md#waiving-the-configured-test-on-one-tree) until that tree has passing evidence.
 - Under `handsfree` the agent never accepts, rejects or withdraws findings.
 
 ## Run control
@@ -618,8 +618,8 @@ tool-observed pass for the exact command and tree. A newer eligible failure supe
 passing host record attached with `attach-verification` also supplies proof and still settles a sandbox-only
 failure. A run that fails only on tests declared with `known-failure:` lines counts as passing; any other failing test still blocks.
 The roles review independently, and missing host verification is never a finding. When test evidence
-is the only obstacle, the run HOLDs without using a round: attach a passing host run, or waive an open `test-failure`
-row with `withdraw-findings`, then run plain `resume`. The coordinator rechecks reused proof before the gate.
+is the only obstacle, the run HOLDs without using a round: attach a passing host run, or waive the test for that tree
+with `withdraw-findings` (naming the open `test-failure` row, if there is one), then run plain `resume`. The coordinator rechecks reused proof before the gate.
 Open advisory rows go to the run's `backlog.md` and, at `accept`, to the workspace `BACKLOG.md` (not when it is a symbolic link,
 not a regular file or ignored by git; then they stay in `backlog.md`). Since v3.17.0 accept writes only the rows still open
 at that point, under `## P2` (the rows that need your decision under `## P1`), creating a missing section before `## Done`. See
