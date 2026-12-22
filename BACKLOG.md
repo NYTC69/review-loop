@@ -1,4 +1,4 @@
-**Last updated**: 2026-12-16
+**Last updated**: 2026-12-22
 
 ## P0 — blocker / must-do-now
 
@@ -10,8 +10,6 @@
 
 - Operator controls follow-ups (poker-news-bot run d96cf0be, poker-tools run f618f99c, WI-OPQUEUE, WI-TEWITHDRAW). (added 2026-12-12, updated 2026-12-15)
   - `abort` ignores other explicit settings such as --max-plan-rounds without changing a later resume.
-  - Test waiver: the same test-evidence HOLD can occur with no `test-failure` row to withdraw (an EXEC approval without an observed test run, or only the shadow's run failed). Real runs on 2026-12-14 (realrun-tewithdraw r1-r3) hit exactly this: the reviewer skipped the test and claimed it ran. The waiver cannot be used there; the way on is attach-verification.
-  - Test waiver: with lifecycle on, a DOCS-stage write changes the tree and needs test evidence again, and that stop has no row to withdraw.
   - Waiver drift check: the gate can still dispatch on a changed tree when only the shadow relied on the waiver and the workspace changes during a gate quota wait (`_refuse_waiver_drift` checks only the reviewer receipt).
 
 The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P3-08 are in `git show c1fdb33:BACKLOG.md`.
@@ -27,8 +25,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-TEWITHDRAW — operator waiver of a sandbox test failure at the test-evidence HOLD; queue-gate refuses unused flags, restores state on a failed apply, documents --gemini-bin precedence.~~ (closed 2026-12-15, v3.27.0)
 - ~~WI-REACH — reviewer guidance and validator agree on an empty `reachability`; the protocol retry names the actual error (news-triton-data field report).~~ (closed 2026-12-15, v3.27.1)
 - ~~WI-TMPDIR — coordinator tests honour TMPDIR (outside git, probed, /tmp fallback), test leases follow the test parent, the fresh scan masks run paths below a /tmp/claude-<uid>/ prefix; reviewer sandboxes can run the tests.~~ (closed 2026-12-15, v3.27.2)
 - ~~WI-DISPID — POLISH-Q specialists, DOCS and SECURITY reviewers drop a disposition row whose id is unknown to the ledger instead of stopping the run (news-triton-data and poker-tools field reports).~~ (closed 2026-12-16, v3.27.3)
 - ~~WI-LEGACYTMP — legacy-release resume tests probe /tmp and skip with a reason when a sandbox denies it; the dispatch temp-root test removes its fake CLI's inherited-TMPDIR dirs; no production change.~~ (closed 2026-12-16, v3.27.4)
+- ~~WI-WAIVEGAP — `withdraw-findings` without `--finding` waives the configured test at the EXEC, shadow, gate and DOCS stops that have no `test-failure` row; those HOLD reasons name the option.~~ (closed 2026-12-22, v3.27.5)
