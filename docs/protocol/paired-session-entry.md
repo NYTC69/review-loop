@@ -372,6 +372,13 @@ a plugin version mismatch.
 
 ## Existing runs and HOLD
 
+`abort` is final. It ends the run as `ABORTED` (`abort_kind` `operator`), records the time, the status before and an
+optional `--text` reason, and keeps the original `hold_reason`; new work needs a new run. It refuses while a coordinator
+or the recorded CLI child is alive, or while an accept, delivery, replan or scope change is half done. To close an old
+run whose workspace is gone, run `abort --run-dir RUN`. Its key log follows the run directory, never the workspace:
+`<repo>/.review-loop/keylog/<run-id>/` for a run under `<repo>/.review-loop/runs/`, otherwise `keylog/<run-id>/` next
+to the run directory.
+
 Later commands on an existing run (`resume`, `abort`, `reject`, `accept`, `note`,
 `attach-verification`, `withdraw-findings`) pass the saved `state.json` `config.lifecycle_mode`
 value and the run's original workspace, work item, run directory, profile and

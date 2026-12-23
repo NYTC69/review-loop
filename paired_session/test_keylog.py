@@ -164,13 +164,13 @@ class KeyLogTests(unittest.TestCase):
         self.apply()
         self.assertTrue((self.run_dir / 'review-report.md').is_file())
 
-    def test_operator_abort_keeps_snapshots(self):
+    def test_operator_abort_ends_the_run(self):
         self.held()
-        kept = self.tars()
         aborted = self.action('abort', *OFF)
-        self.assertIn('HOLD: aborted by operator', aborted.stdout, aborted.stdout + aborted.stderr)
-        self.assertEqual(self.tars(), kept)
-        self.assertFalse(self.log().exists())
+        self.assertEqual(aborted.returncode, 0, aborted.stdout + aborted.stderr)
+        self.assertEqual(self.state()['status'], 'ABORTED')
+        self.assertEqual(self.tars(), [])
+        self.assertTrue((self.log() / 'metrics.json').is_file())
 
     def test_hold_keeps_snapshots_and_resumes(self):
         self.held()

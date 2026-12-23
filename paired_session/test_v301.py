@@ -285,8 +285,8 @@ class InvocationCapTests(unittest.TestCase):
         self.assertEqual(path.read_bytes(), before)
 
         aborted = rc.subprocess.run(abort, cwd=self.root, text=True, capture_output=True)
-        self.assertEqual(aborted.returncode, 2, aborted.stdout + aborted.stderr)
-        self.assertIn('HOLD: aborted by operator', aborted.stdout)
+        self.assertEqual(aborted.returncode, 0, aborted.stdout + aborted.stderr)
+        self.assertIn('ABORTED', aborted.stdout)
         after = json.loads(path.read_bytes())
         saved = json.loads(before)
         self.assertEqual(after['config'], saved['config'])

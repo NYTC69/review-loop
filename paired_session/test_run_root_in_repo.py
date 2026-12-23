@@ -293,7 +293,7 @@ class RunRootTests(unittest.TestCase):
             self.assertNotIn('scratch_root', restored.state)
             command.append('--skip-probe')
             result = subprocess.run(command, cwd=self.root, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertEqual(result.returncode, 2 if action == 'abort' else 0, result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             if action == 'resume':
                 self.assertIn('WARNING: the run directory ' + str(self.run_dir), result.stderr)
             disk = json.loads((self.run_dir / 'state.json').read_text())

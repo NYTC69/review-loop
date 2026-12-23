@@ -76,7 +76,7 @@ class CodexDefaultModelTests(unittest.TestCase):
             with self.subTest(action=action):
                 result = self.cli(action, 'codex-cli 0.159.1')
                 self.assertNotIn('REFUSED', result.stdout + result.stderr)
-        self.assertEqual(json.loads(state_path.read_text())['status'], 'HOLD')
+        self.assertEqual(json.loads(state_path.read_text())['status'], 'ABORTED')
 
     def test_a_workspace_profile_codex_bin_is_refused_and_never_executed(self):
         marker = self.root / 'workspace-codex-ran'

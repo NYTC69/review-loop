@@ -148,8 +148,8 @@ class OtherVersionRunTests(unittest.TestCase):
     def test_abort_records_no_refreeze(self):
         self.held(*OFF)
         aborted = self.run_operator_action('abort', *OFF)
-        self.assertEqual(aborted.returncode, 2, aborted.stdout + aborted.stderr)
-        self.assertIn('HOLD: aborted by operator', aborted.stdout)
+        self.assertEqual(aborted.returncode, 0, aborted.stdout + aborted.stderr)
+        self.assertIn('ABORTED', aborted.stdout)
         self.assertNotIn(NOTE, aborted.stdout)
         self.assertNotIn('gate_prompt_refreezes', self.state())
 

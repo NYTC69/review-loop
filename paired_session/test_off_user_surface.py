@@ -96,9 +96,9 @@ class OffUserSurfaceTests(unittest.TestCase):
         self.assertEqual(saved['config']['lifecycle_mode'], 'off')
         self.assertNotIn('lifecycle', saved)
         code, output = self.call_public(self.public_argv('abort'))
-        self.assertEqual(code, 2, output)
-        self.assertIn('HOLD: aborted by operator', output)
-        self.assertEqual(json.loads((self.run_dir / 'state.json').read_text())['status'], 'HOLD')
+        self.assertEqual(code, 0, output)
+        self.assertIn('ABORTED', output)
+        self.assertEqual(json.loads((self.run_dir / 'state.json').read_text())['status'], 'ABORTED')
 
     def test_test_only_knob_preserves_python_default_without_waiving_removed_flags(self):
         argv = self.public_argv('run')

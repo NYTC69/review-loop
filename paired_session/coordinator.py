@@ -1026,6 +1026,158 @@ def refuse_removed_options(args):
 OFF_NEVER_COMMITS_NOTE = 'auto_commit true is ignored: lifecycle off never commits; accept hands back the uncommitted tree'   # V312
 
 
+OPERATOR_ABORTED_REFUSAL = 'run was aborted by the operator; new work needs a new run'
+OPERATOR_ABORTED_REFUSES = ('run', 'resume', 'accept', 'reject', 'note', 'withdraw-findings', 'attach-verification')
+PID_REUSE_MARGIN_SECONDS = 600   # from a receipt's `start` to its spawn there is only preparation; later is another program
+
+
+def operator_aborted(state) -> bool:
+    return isinstance(state, dict) and state.get('status') == 'ABORTED' and state.get('abort_kind') == 'operator'
+
+
+def operator_aborted_run(run_dir) -> bool:
+    try: return operator_aborted(json.loads((Path(run_dir).expanduser() / 'state.json').read_text(encoding='utf-8')))
+    except (OSError, ValueError): return False
+
+
+def process_start_time(pid: int) -> Optional[float]:
+    """POSIX: when the process started, in epoch seconds; None when there is no such process (a macOS zombie included);
+    another OSError when it cannot be read. Standard library only: no `ps`, which a sandbox may refuse to run."""
+    if sys.platform == 'darwin':
+        import ctypes
+        libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+        libproc.proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+        info = ctypes.create_string_buffer(136)   # struct proc_bsdinfo; pbi_start_tvsec is at byte 120
+        ctypes.set_errno(0)
+        if libproc.proc_pidinfo(pid, 3, 0, info, len(info)) == len(info):   # 3: PROC_PIDTBSDINFO
+            return int.from_bytes(info.raw[120:128], sys.byteorder)
+        code = ctypes.get_errno()
+        if code == errno.ESRCH:
+            return None
+        raise OSError(code, 'cannot read the process start time')
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text(errors='replace').rsplit(')', 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        if Path('/proc/self/stat').is_file():
+            return None
+        raise
+    try:
+        boot = next(line for line in Path('/proc/stat').read_text().splitlines() if line.startswith('btime '))
+        return int(boot.split()[1]) + int(fields[19]) / os.sysconf('SC_CLK_TCK')
+    except (ValueError, IndexError, StopIteration) as exc:
+        raise OSError('cannot read the process start time') from exc
+
+
+def process_of_another_user(pid: int) -> bool:
+    """macOS refuses the start time of another user's process; the short record names its owner. False when unknown.
+    (Linux's /proc/<pid>/stat is readable across users, so the start time decides there.)"""
+    if sys.platform != 'darwin':
+        return False
+    import ctypes
+    libproc = ctypes.CDLL('/usr/lib/libproc.dylib', use_errno=True)
+    libproc.proc_pidinfo.argtypes = (ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int)
+    info = ctypes.create_string_buffer(64)   # struct proc_bsdshortinfo; pbsi_uid is at byte 36
+    return (libproc.proc_pidinfo(pid, 13, 0, info, len(info)) == len(info)   # 13: PROC_PIDT_SHORTBSDINFO
+            and int.from_bytes(info.raw[36:40], sys.byteorder) != os.getuid())
+
+
+def recorded_child_alive(receipt: dict) -> bool:
+    """Is the CLI child of this receipt (or anything left in its process group) still running? A pid that now belongs to a
+    later program is not. ValueError when that cannot be verified."""
+    pid = receipt.get('pid')
+    if type(pid) is not int or pid <= 1 or pid > 2**31 - 1 or (winplat.IS_WINDOWS and not receipt.get('job')):
+        return False   # no child is recorded (and killpg must never see such a value)
+    denied = False
+    try:
+        try: probe_group(pid, receipt.get('job'))
+        except ProcessLookupError: return False
+        except PermissionError:
+            if winplat.IS_WINDOWS:
+                raise
+            denied = True   # a sandbox, another user's process or unreaped zombies: the leader decides
+        if winplat.IS_WINDOWS:
+            return True   # the job name belongs to that turn alone
+        if process_of_another_user(pid):
+            return False   # the CLI child runs as this user
+        started = process_start_time(pid)
+    except (OSError, OverflowError) as exc:
+        raise ValueError(f'cannot verify that the recorded CLI child (pid {pid}) has stopped: {exc}') from exc
+    if started is None:   # no leader: what still answers its group is its own
+        return not denied
+    begun = receipt.get('start')
+    return not (isinstance(begun, (int, float)) and started > begun + PID_REUSE_MARGIN_SECONDS)
+
+
+def path_spellings(*recorded) -> set:
+    """Each recorded path and where it leads now: a directory above it may have become a symbolic link since the run was
+    made, and normalize_cli_paths resolves what `abort` is given."""
+    return {os.path.normcase(spelling) for path in recorded if path for spelling in (path, str(Path(path).resolve()))}
+
+
+def abort_run(args: argparse.Namespace) -> int:
+    """`abort`: end the run from its run directory alone. The workspace, the work item and the scratch directory are
+    neither read nor created, so they may be gone. Every refusal comes before the first write."""
+    run_dir = Path(args.run_dir)
+    state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8'))
+    if not isinstance(state, dict):
+        raise ValueError('state.json is not a paired-session state')
+    map_replan_entry_paths(args, run_dir, state)
+    entry = state.get('replan') or {}
+    if any(key in state and os.path.normcase(getattr(args, key)) not in path_spellings(state[key], entry.get('entry_' + key))
+           for key in ('workspace', 'workitem')):
+        raise ValueError('abort workspace/workitem differs from state')
+    if args.supersedes and str(Path(args.supersedes).resolve()) != state.get('supersedes'):
+        raise ValueError('saved supersedes differs')
+    co = Coordinator.__new__(Coordinator)   # the constructor reads the workspace; only what the writes below need is set
+    co.args, co.state, co.run_dir, co.state_path = args, state, run_dir, run_dir / 'state.json'
+    co.scratch_root = Path(state.get('scratch_root', str(run_dir)))
+    co._save_lock = threading.Lock()
+    if state.get('version') == STATE_VERSION:   # an older format may lack the keys these compare
+        co._restore_operator_options()
+    if args.intent_only:
+        raise ValueError('intent action must be accept, reject or withdraw-findings')
+    if detach_holder(run_dir) is not None:
+        raise ValueError('a detached command for this run is still running; use stop first')
+    status = state.get('status')
+    if status in ('ACCEPTED', 'REPORTED', 'CLOSED') or operator_aborted(state):
+        print(status)
+        return 0
+    if state.get('scope_change_intent'):
+        raise ValueError('scope change is pending; finish that request')
+    if status == 'ABORTED':
+        raise ValueError('run was ABORTED by scope change; start its successor')
+    if status not in ('HOLD', 'DONE', 'ACTIVE'):
+        raise ValueError(f'abort cannot end a run with status {status!r}')
+    unfinished = (['delivery_pending'] if state.get('delivery_pending') else []) + [
+        'evidence/' + name for name in ('delivery-commit.json', 'replan-delivery.json', 'scoped-backlog.json', 'acceptance.json')
+        if os.path.lexists(run_dir / 'evidence' / name)]
+    if unfinished:
+        raise ValueError(f"an accept or delivery is half done ({', '.join(unfinished)}); finish it with accept")
+    for key in ('active', 'uncertain_active'):
+        receipt = state.get(key)
+        if isinstance(receipt, dict) and recorded_child_alive(receipt):
+            raise ValueError(f"the CLI child of turn {receipt.get('sequence', '?')} (pid {receipt['pid']}) is still alive; "
+                             'abort after it has stopped')
+    reason = args.text or None
+    state.update(status='ABORTED', abort_kind='operator', operator_abort={
+        'timestamp': datetime.now().astimezone().isoformat(), 'status_before': status, 'reason': reason})
+    state.pop('rate_limit_wait', None)
+    state.pop('reviewer_retry', None)
+    co.save()
+    if state.get('version') == STATE_VERSION:   # a crashed run's derived files may lag its state; the key log copies them
+        args.max_invocations = state['config'].get('max_invocations', args.max_invocations)
+        for write in (co.write_ledger, co.write_comparison, co.write_open_findings, co.write_usage):
+            try: write()
+            except Exception as exc:
+                print(f'WARNING: {write.__name__} failed: {type(exc).__name__}: {exc}', file=sys.stderr)
+    co._cleanup_scratch()
+    co.progress('terminal', status='ABORTED', reason=brief_reason('aborted by operator' + (f': {reason}' if reason else '')),
+                invocations_used=state.get('invocations_used'), invocation_cap=keylog._invocation_limit(state))
+    keylog.finish_run(run_dir, state)
+    print('ABORTED')
+    return 0
+
+
 def saved_state_is_old(run_dir) -> bool:
     """V3-B6: the run (or --supersedes parent) in run_dir was saved by another state format; checked before any of its
     keys is read. A missing or unreadable state is not old: its own readers report it."""
@@ -3220,6 +3372,8 @@ class Coordinator:
     def __init__(self, args: argparse.Namespace):
         saved = Path(args.run_dir).expanduser() / 'state.json'
         saved_state = json.loads(saved.read_text(encoding='utf-8')) if saved.exists() else None
+        if operator_aborted(saved_state) and args.action in OPERATOR_ABORTED_REFUSES:
+            raise ValueError(OPERATOR_ABORTED_REFUSAL)
         map_replan_entry_paths(args, saved.parent, saved_state)
         if (saved_state is not None and saved_state.get('version') != STATE_VERSION or   # V3-B6: before any key of it,
                 getattr(args, 'supersedes', None) and saved_state_is_old(Path(args.supersedes).resolve())):   # or of a parent, is read
@@ -3333,21 +3487,7 @@ class Coordinator:
             if self.args.action in ('accept', 'reject', 'withdraw-findings', 'note', 'attach-verification', 'abort'):
                 if Path(self.state['workspace']) != self.workspace or Path(self.state['workitem']) != self.workitem:
                     raise ValueError('accept/reject workspace/workitem differs from state')
-                if (getattr(self.args, 'max_invocations_explicit', False) and
-                        self.args.max_invocations != self.state['config']['max_invocations']):
-                    raise ValueError('resume configuration differs: max_invocations')
-                explicit = getattr(self.args, 'explicit_role_flags', ())
-                if self.args.action == 'abort':
-                    checked = [key for key in ROLE_EFFORT_DESTS if key in explicit]
-                    if getattr(self.args, 'max_exec_rounds_explicit', False):
-                        checked.append('max_exec_rounds')
-                    if any(arg == '--reviewer-command' or arg.startswith('--reviewer-command=')
-                           for arg in getattr(self.args, 'raw_argv', ())):
-                        checked.append('reviewer_command')
-                    for key in checked:
-                        if getattr(self.args, key) != self.state['config'][key]:
-                            raise ValueError('resume configuration differs: ' + key)
-                saved = self._restore_role_policy(explicit)
+                saved = self._restore_operator_options()
                 for key, value in saved.items():
                     if key == 'gate_prompt':
                         self.args.gate_prompt = saved_gate_prompt_path(value)
@@ -3470,6 +3610,24 @@ class Coordinator:
                     self._capture_security_baseline())
                 self.state['lifecycle']['ignore_coverage_at_start'] = self._start_ignore_coverage()
             self.save()
+
+    def _restore_operator_options(self) -> dict:
+        """An operator action keeps the saved run options: refuse a differing explicit one, restore the saved roles."""
+        if (getattr(self.args, 'max_invocations_explicit', False) and
+                self.args.max_invocations != self.state['config']['max_invocations']):
+            raise ValueError('resume configuration differs: max_invocations')
+        explicit = getattr(self.args, 'explicit_role_flags', ())
+        if self.args.action == 'abort':
+            checked = [key for key in ROLE_EFFORT_DESTS if key in explicit]
+            if getattr(self.args, 'max_exec_rounds_explicit', False):
+                checked.append('max_exec_rounds')
+            if any(arg == '--reviewer-command' or arg.startswith('--reviewer-command=')
+                   for arg in getattr(self.args, 'raw_argv', ())):
+                checked.append('reviewer_command')
+            for key in checked:
+                if getattr(self.args, key) != self.state['config'][key]:
+                    raise ValueError('resume configuration differs: ' + key)
+        return self._restore_role_policy(explicit)
 
     def _restore_role_policy(self, explicit, allow_overrides=False) -> dict:
         """Restore the saved roles, allowing explicit model and effort changes on a continuing resume."""
@@ -5619,7 +5777,7 @@ class Coordinator:
             current_files = {name: value for name, value in current if value != 'missing'}
             if (digest != intent['tree_sha256'] and not (scoped_commit and current_files == expected_files)
                     and not self._tree_is_intent_plus_backlog(intent, journal, normalize_missing=scoped_commit)):
-                raise ValueError('the tree changed since the journaled accept; restore it or abort')
+                raise ValueError('the tree changed since the journaled accept; restore it and accept again')
         else:
             if self.state.get('status') != 'DONE' or life.get('stage') != 'DONE':
                 raise ValueError('worktree lifecycle accept requires status DONE and stage DONE')
@@ -5792,25 +5950,25 @@ class Coordinator:
                        **({'backlog': backlog} if backlog else {})}
             atomic_json(self.evidence / 'delivery-commit.json', journal)
         if 'index_before' not in journal:
-            raise WorktreeDeliveryHold('auto_commit: the journal predates the index and branch binding; abort')
+            raise WorktreeDeliveryHold('auto_commit: the journal predates the index and branch binding; check HEAD and the index by hand')
         if (now := self._head_ref()) != journal['ref']:   # rel210-fixA: never another branch
             raise WorktreeDeliveryHold(f"auto_commit: HEAD is {now or 'detached'}, not {journal['ref'] or 'detached'} as at "
-                                       'the journaled accept; switch back to it, or abort')
+                                       'the journaled accept; switch back to it')
         target = journal['ref'] or 'HEAD'
         if (head := self._git(['rev-parse', '--verify', '-q', target], ok=(0, 1)).strip() or None) not in (
                 journal['parent'], journal['commit']):
             raise WorktreeDeliveryHold(f"auto_commit: HEAD is {str(head)[:12]}, neither the parent {journal['parent'][:12]} "
-                                       f"nor the commit {journal['commit'][:12]}; restore it, or abort")
+                                       f"nor the commit {journal['commit'][:12]}; restore it")
         if self._index_digest() not in (journal['index_before'], journal['index_target']):   # rel210-fixA: only this delivery's index
             raise WorktreeDeliveryHold('auto_commit: the index holds staged changes that are neither the state before this '
-                                       'delivery nor its commit; unstage them (git reset -q), or abort')
+                                       'delivery nor its commit; unstage them (git reset -q)')
         if head == journal['parent']:
             try:   # compare-and-swap on the bound ref: only from the parent the commit was built on
                 self._git(['update-ref', '-m', 'paired-session accept ' + self.run_dir.name,
                            *([] if journal['ref'] else ['--no-deref']), target, journal['commit'], journal['parent']])
             except RuntimeError as exc:
                 raise WorktreeDeliveryHold(f'auto_commit: {target} could not move from {journal["parent"][:12]} ({exc}); '
-                                           'restore it, or abort') from exc
+                                           'restore it') from exc
         if backlog := journal.get('backlog'):   # S3 R2 F3: the journaled BACKLOG.md text reaches the worktree with the commit
             path = Path(backlog['path'])
             if not path.is_file() or path.is_symlink() or path.read_bytes() != backlog['text'].encode('utf-8'):
@@ -13278,7 +13436,7 @@ class Coordinator:
 
     def _check_resume_route(self) -> Optional[int]:
         if (pending := self.state.get('delivery_pending')) and self.state['status'] == 'HOLD':   # finishes only via accept
-            raise ValueError(f'an auto_commit delivery is pending; restore HEAD and accept --expect {pending}, or abort')
+            raise ValueError(f'an auto_commit delivery is pending; restore HEAD and accept --expect {pending}')
         if (add := getattr(self.args, 'add_rounds', None)) is not None and (   # L100: only at the round-limit HOLD itself
                 not self.at_round_limit_hold() or self.state['config'].get('review_report')):
             raise ValueError(f"--add-rounds needs a PLAN or EXEC round-limit HOLD (not report mode); this run is {self.state['status']}"
@@ -14312,7 +14470,8 @@ RUN_FILLED_ACTIONS = ('status', 'stop', 'abort')
 
 def fill_from_run(argv: list, action, run_dir) -> list:
     """WI-ROR: status, stop and abort take a left-out --workspace or --workitem from the run's recorded state; a given value that
-    differs from the recorded one is refused. Any other action, or a run dir without a readable state, keeps argv as it is."""
+    differs from the recorded one is refused. Any other action, or a run dir without a readable state, keeps argv as it is.
+    `abort` also takes the paths a replanned run was started with, and where a recorded path leads now."""
     if action not in RUN_FILLED_ACTIONS or not run_dir: return argv
     try: saved = json.loads((Path(run_dir).expanduser() / 'state.json').read_text(encoding='utf-8'))
     except (OSError, ValueError): return argv
@@ -14323,7 +14482,9 @@ def fill_from_run(argv: list, action, run_dir) -> list:
         recorded = saved.get(key) if isinstance(saved, dict) else None
         if not isinstance(recorded, str) or not os.path.isabs(recorded): continue   # no usable record (normalize_cli_paths records it absolute)
         if value is None: filled += ['--' + key, recorded]
-        elif os.path.normcase(str(Path(value).expanduser().resolve())) != os.path.normcase(recorded):
+        elif os.path.normcase(str(Path(value).expanduser().resolve())) not in (
+                path_spellings(recorded, (saved.get('replan') or {}).get('entry_' + key)) if action == 'abort'
+                else {os.path.normcase(recorded)}):
             raise ValueError(f'--{key} {value} is not the {key} this run records ({recorded}); leave --{key} out or give that path')
     return filled
 
@@ -14453,6 +14614,8 @@ def _execute_locked(args: argparse.Namespace) -> int:
         return 0
     if args.scope_change and args.action not in ('note', 'reject'):
         raise ValueError('--scope-change requires note or reject')
+    if args.action == 'abort':
+        return abort_run(args)
     if args.action == 'status':
         saved = (Path(args.run_dir) / 'state.json').read_text(encoding='utf-8')
         print(saved)
@@ -14536,7 +14699,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
             print(f'REPORT: {report}')
         print(status)
         return 0
-    if args.action != 'abort' and (issue := gate_surface_issue(args)):
+    if issue := gate_surface_issue(args):
         return co.refused(issue)
     if args.action == 'reject':
         status = co.reject(args.text, args.file)
@@ -14545,17 +14708,6 @@ def _execute_locked(args: argparse.Namespace) -> int:
         print(status + (' (acceptance pending)' if status == 'DONE' else
                         ': ' + co.state.get('hold_reason', '') if status == 'HOLD' else ''))
         return 0 if status in ('DONE', 'ACCEPTED', 'REPORTED') else 2   # LG2-a3: REPORTED is a normal end
-    if args.action == 'abort':
-        if co.state.get('status') in ('ACCEPTED', 'CLOSED', 'REPORTED'):   # LG2-a3: REPORTED is terminal too
-            print(co.state['status'])
-            return 0
-        suffix = ('; a prior CLI child may still be running; inspect uncertain_active before retry'
-                  if co.state.get('active') or co.state.get('uncertain_active') else '')
-        co.state.pop('reviewer_retry', None)
-        co.hold('aborted by operator' + suffix)
-        co._cleanup_scratch()
-        print('HOLD: ' + co.state['hold_reason'])
-        return 2
     if args.action == 'run' and co.state['config'].get('lifecycle_mode') == 'off' and co.state['config'].get('auto_commit'):
         print('NOTE: ' + OFF_NEVER_COMMITS_NOTE)   # V312: a note, not a refusal
     print(f'GATE: {args.gate_vendor} {args.gate_model} (gate_vendor_source: {args.gate_vendor_source})')   # ADR-10 M2
@@ -14595,7 +14747,10 @@ def main(argv=None) -> int:
     if known.action == 'permission-probe':   # v3.7.0: before any profile, state, lease or run dir
         print('REFUSED: ' + PROBE_REMOVED)
         return 2
-    if known.action not in ('status', 'stop', 'snapshot') and any(
+    if known.action in OPERATOR_ABORTED_REFUSES and known.run_dir and operator_aborted_run(known.run_dir):
+        print('REFUSED: ' + OPERATOR_ABORTED_REFUSAL)   # before the old-format gate and any read of the workspace
+        return 2
+    if known.action not in ('status', 'stop', 'snapshot', 'abort') and any(
             run and saved_state_is_old(run) for run in (known.run_dir, known.supersedes)):
         print('REFUSED: ' + OLD_STATE_REFUSAL)
         return 2
@@ -14668,6 +14823,21 @@ def main(argv=None) -> int:
     if (args.reason or '').strip() and not (accepts or args.override_rejection or args.action in ('accept', 'withdraw-findings')):   # N4-c
         print('REFUSED: --reason is only for accept and withdraw-findings')
         return 2
+    if args.action == 'abort':   # ends a run whose workspace may be gone: none of the checks below, no workspace lease
+        if args.polish:
+            parser().error('--polish is only valid with resume')
+        if not (Path(args.run_dir) / 'state.json').is_file():
+            print('REFUSED: abort requires an existing coordinator run')
+            return 2
+        try:
+            with run_lease(Path(args.run_dir)):
+                return _execute_locked(args)
+        except ValueError as exc:
+            print('REFUSED: ' + str(exc))
+            return 2
+        except (RunLeaseError, OSError, RuntimeError) as exc:
+            print('HOLD: ' + str(exc))
+            return 2
     try:
         state_exists = (Path(args.run_dir) / 'state.json').exists()
         if args.supersedes and args.action in ('run', 'resume') and not state_exists:

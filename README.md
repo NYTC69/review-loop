@@ -354,7 +354,8 @@ The coordinator prints one progress line per event (the role, its verdict and th
   gate's first dispatch; if it cannot, the run goes to HOLD and never uses the previous gate instead. A later
   `queue-gate` replaces it, and `--gate-*` flags on a `resume` clear it. See
   [queued gate change](paired_session/README.md#queuing-a-gate-change-while-the-run-works).
-- to abort the run (`abort`).
+- to abort the run (`abort`). This is final: the run ends as `ABORTED`, keeps its key log and drops its snapshots,
+  and also works when the workspace is gone. See [Ending a run with abort](paired_session/README.md#ending-a-run-with-abort).
 
 Before `run`, `resume` or `reject` dispatches a role, the coordinator asks the CLI of each vendor the run dispatches
 whether it is logged in (`codex login status` with the run's `CODEX_HOME`, `claude auth status` with the inherited

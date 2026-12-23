@@ -1,5 +1,19 @@
 # Changelog
 
+### v3.28.1：`abort` 结束运行，工作区不在了也可以
+
+- 修复：工作区目录不存在时，`abort` 只打印 `HOLD: [Errno 2] ...`，什么都不改；工作区存在时，run 停在 `HOLD`，原来的 `hold_reason` 被覆盖。现在 `abort` 只使用 run 目录，把 run 结束为 `ABORTED`（`abort_kind` 为 `operator`），记录时间、之前的状态和 `--text` 给出的原因，原 `hold_reason` 保留；不读取也不创建工作区、work item 文件和外部 scratch 目录。`abort` 是最终操作。
+- 可从 `HOLD`、未验收的 `DONE`、没有存活进程的 `ACTIVE` 执行，旧状态格式的 run 和旧版本留下的 `aborted by operator` HOLD 也可以。成功时退出码为 0；对已结束的 run 再次执行只打印状态。
+- 以下情况拒绝且不做任何改动：有存活的协调器；记录的 CLI 子进程（或其进程组）仍存活（pid 已被别的程序占用不算存活）；accept、交付、replan 或范围变更只完成了一半。半完成交付的提示不再建议 `abort`。
+- 操作者放弃的 run 写关键日志、删除快照，`clean_runs.py` 可以瘦身；`run`、`resume`、`accept`、`reject`、`note`、`withdraw-findings`、`attach-verification` 会拒绝它。没有批量 abort。
+- 有意改变的测试断言（旧 → 新）：
+  - `test_keylog`：abort 后 `HOLD`、保留快照、无日志 → `ABORTED`、删除快照、有日志（测试改名为 `test_operator_abort_ends_the_run`）。
+  - `test_off_user_surface`、`test_v301`、`test_v317g1`、`test_v319hold`：退出码 2、`HOLD: aborted by operator` → 退出码 0、`ABORTED`。
+  - `test_run_root_in_repo`：abort 退出码 2 → 0。`test_models_a`：状态 `HOLD` → `ABORTED`。
+  - `test_v3b6`、`test_real_coordinator` 的旧格式循环：`abort` 不再属于被拒绝的动作（由 `test_abortend` 覆盖）。
+  - `test_real_coordinator`：DONE 后 abort 再 resume，"stale" → "aborted by the operator"；拒绝上限流程中的 abort 步骤改为直接写入 `aborted by operator`；持有工作区锁时的 abort 改为退出码 0、`ABORTED`，并移到锁断言之后。
+  - `test_worktree_lifecycle`：提交窗口内的 abort 由 `HOLD` → 拒绝（交付半完成），之后直接置 `HOLD`，重放断言不变。
+
 ### v3.28.0：运行的关键日志与普通日志分开保存，已结束的运行可以瘦身
 
 - 新增：run 以 `ACCEPTED`、`REPORTED` 或 `ABORTED`（范围变更）结束时，协调器先写关键日志，再删除 `internal/*.tar` 工作区快照。已结束的 run 无法再还原快照。`HOLD`、`DONE`、`ACTIVE` 的 run 保留快照（`abort` 命令让 run 停在 `HOLD`）；范围变更的父 run 保留后继 run 仍会读取的快照。写入或删除失败只打印一条 `WARNING:`，不改变运行结果；关键日志写不出时什么都不删。

@@ -285,3 +285,14 @@ def test_end_time_follows_the_final_status(runs):
                              ('ABORTED', stamps['scope_change_intent']['timestamp'])):
         folder = make_run(runs / status, status, **stamps)
         assert keylog.metrics(folder, clean_runs.read_state(folder), [], None)['ended_at'] == expected
+
+
+def test_operator_abort_is_slimmed(runs, capsys):
+    make_run(runs / 'ended', status='ABORTED', abort_kind='operator')
+    for status in ('HOLD', 'DONE', 'ACTIVE'):
+        make_run(runs / status.lower(), status=status)
+    held = {status: listing(runs / status) for status in ('hold', 'done', 'active')}
+    code, out = run(capsys, '--apply', runs)
+    assert code == 0, out
+    assert not (runs / 'ended' / 'rounds').exists() and (runs / 'ended' / 'state.json').is_file()
+    assert held == {status: listing(runs / status) for status in held}

@@ -1972,7 +1972,8 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
     def test_an_abort_after_a_crash_in_the_commit_window_is_recoverable_from_the_journal(self):
         intent, parent, commit = self.journaled_commit()   # HEAD is the commit; ACCEPTED was never saved
         aborted = self.run_operator_action('abort', '--lifecycle-mode', 'on', '--auto-commit', 'true')
-        self.assertIn('HOLD: aborted by operator', aborted.stdout, aborted.stdout + aborted.stderr)
+        self.assertIn('REFUSED: an accept or delivery is half done', aborted.stdout, aborted.stdout + aborted.stderr)
+        rc.Coordinator(self.args('--auto-commit', 'true', action='abort')).hold('paused')
         stale = rc.Coordinator(self.args('--auto-commit', 'true', '--expect', intent['digest'], action='accept'))
         stale.state['lifecycle']['receipts'].append({'stage': 'DOCS', 'request_id': 'w-DOCS-9-0', 'epoch': 9})
         with self.assertRaisesRegex(ValueError, 'requires status DONE and stage DONE'):

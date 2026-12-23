@@ -301,7 +301,7 @@ class HoldExitTests(unittest.TestCase):
                 self.assertEqual(self.state()['hold_reason'], reason)
                 if step == 'abort':
                     aborted = self.run_operator_action('abort', *ON)
-                    self.assertIn('HOLD: aborted by operator', aborted.stdout, aborted.stdout + aborted.stderr)
+                    self.assertIn('ABORTED', aborted.stdout, aborted.stdout + aborted.stderr)
                     (self.workspace / name).unlink()
                     continue
                 if step == 'rename':

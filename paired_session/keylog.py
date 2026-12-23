@@ -25,7 +25,8 @@ RUN_COPIES = ('context/workitem.md', 'plan.md', 'findings-ledger.json', 'finding
               'progress.jsonl', 'usage.json', 'usage.md')
 PRIOR_COPIES = ('plan.md', 'findings-ledger.json', 'review-comparison.md')
 DECISION_KEYS = ('review_verdicts', 'operator_notes', 'rejections', 'operator_rulings', 'operator_verifications',
-                 'fresh_restatements', 'acceptance', 'scope_change_intent', 'abort_kind', 'hold_reason')
+                 'fresh_restatements', 'acceptance', 'scope_change_intent', 'abort_kind', 'operator_abort',
+                 'hold_reason')
 GATE_KEYS = ('verdict', 'criteria', 'fail_items', 'advisory_items')
 
 
@@ -171,7 +172,7 @@ def _ended_at(state: dict):
     if status == 'REPORTED':
         return state.get('completed_at')
     if status == 'ABORTED':
-        return (state.get('scope_change_intent') or {}).get('timestamp')
+        return (state.get('operator_abort') or state.get('scope_change_intent') or {}).get('timestamp')
     return accepted or state.get('completed_at')
 
 

@@ -1206,7 +1206,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
                 before = co.state_path.read_bytes()
                 for action, extra in [('resume', []), ('resume', ['--polish']),
                         ('resume', ['--retry-uncertain']), ('accept', []), ('reject', []),
-                        ('note', []), ('note', ['--scope-change']), ('abort', [])]:
+                        ('note', []), ('note', ['--scope-change'])]:
                     result = self.run_operator_action(action, *extra)
                     self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
                     self.assertIn('run was created by an older paired-session build; start a new run', result.stdout)
@@ -1452,10 +1452,10 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         (self.workspace / 'after-done.txt').write_text('unreviewed content')
         flags = ('--shadow', 'off', '--adversarial-gate', 'off', '--polish-round', 'off')
         aborted = self.run_operator_action('abort', *flags)
-        self.assertEqual(aborted.returncode, 2)
+        self.assertEqual(aborted.returncode, 0)
         resumed = self.run_operator_action('resume', *flags)
         self.assertEqual(resumed.returncode, 2)
-        self.assertIn('stale', resumed.stdout)
+        self.assertIn('aborted by the operator', resumed.stdout)
         self.assertEqual(json.loads((self.run_dir / 'state.json').read_text())['approved_snapshot'], approved)
 
     def test_reject_intent_requires_the_approved_snapshot(self):
@@ -1791,8 +1791,9 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertEqual(resumed.returncode, 2)
         self.assertIn('note and resume, reject --scope-change, or abort', resumed.stdout)
         self.assertEqual(json.loads(path.read_text())['sequence'], held['sequence'])
-        aborted = self.run_operator_action('abort')
-        self.assertEqual(aborted.returncode, 2)
+        stopped = json.loads(path.read_text())
+        stopped['hold_reason'] = 'aborted by operator'
+        path.write_text(json.dumps(stopped))
         self.assertEqual(json.loads(path.read_text())['terminal_hold_kind'], 'rejection_limit')
         paused = json.loads(path.read_text())
         paused['hold_reason'] = 'paused by the operator; run resume to continue'
@@ -2648,16 +2649,6 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         before = rc.git_snapshot(self.workspace)[0]
 
         with rc.run_lease(run_a), rc.workspace_lease(self.workspace, run_a):
-            abort_command = self.command('--skip-probe')
-            abort_command[2] = 'abort'
-            aborted = subprocess.run(abort_command, cwd=self.root, text=True,
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            self.assertEqual(aborted.returncode, 2)
-            self.assertIn('HOLD: aborted by operator', aborted.stdout)
-            state = json.loads((self.run_dir / 'state.json').read_text())
-            self.assertEqual(state['status'], 'HOLD')
-            self.assertEqual(rc.git_snapshot(self.workspace)[0], before)
-
             running = self.run_coordinator('--skip-probe')
             self.assertEqual(running.returncode, 2)
             self.assertIn('another coordinator currently owns this workspace', running.stdout)
@@ -2668,6 +2659,16 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             self.assertEqual(resumed.returncode, 2)
             self.assertIn('another coordinator currently owns this workspace', resumed.stdout)
+
+            abort_command = self.command('--skip-probe')
+            abort_command[2] = 'abort'
+            aborted = subprocess.run(abort_command, cwd=self.root, text=True,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.assertEqual(aborted.returncode, 0)
+            self.assertIn('ABORTED', aborted.stdout)
+            state = json.loads((self.run_dir / 'state.json').read_text())
+            self.assertEqual(state['status'], 'ABORTED')
+            self.assertEqual(rc.git_snapshot(self.workspace)[0], before)
 
     def test_workspace_lease_refuses_a_non_private_lock_directory(self):
         with tempfile.TemporaryDirectory(dir=self.root) as temp:

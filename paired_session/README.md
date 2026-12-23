@@ -36,8 +36,9 @@ remove a lock file or its directory while a coordinator may hold it. Normal
 operation needs no manual cleanup; remove stale files only after confirming no
 coordinator can still hold the corresponding lease.
 
-`abort` takes only its own run-directory lease. It marks that run HOLD without
-modifying the product workspace, so an operator can abort a stale run while a
+`abort` takes only its own run-directory lease. It ends that run (see
+[Ending a run with abort](#ending-a-run-with-abort)) without reading or modifying the
+product workspace, so an operator can abort a stale run while a
 different run holds the workspace lease. Fresh-shadow CRITICALs enter the
 findings ledger and follow the author repair path even when the persistent
 reviewer approves.
@@ -767,6 +768,34 @@ since the last dispatch, the run HOLDs until the clock is past that time again;
 elapsed time is never refunded. A scope-change successor starts without a
 deadline; pass the time it may use as its own `--wi-deadline`.
 
+## Ending a run with abort
+
+`abort` is final: the run ends as `ABORTED` (`abort_kind` `operator`) and new work needs a new run. It works from
+`HOLD`, from a `DONE` that was never accepted, and from `ACTIVE` with no live process, also on a run saved in an older
+state format and on a HOLD that an earlier release left as `aborted by operator`. It exits 0.
+
+```bash
+<review-loop>/bin/paired-session abort --run-dir RUN [--text "why"]
+```
+
+The state records `operator_abort` (time, the status before, the `--text` reason); the original `hold_reason` stays.
+`run`, `resume`, `accept`, `reject`, `note`, `withdraw-findings` and `attach-verification` then refuse the run;
+`status` works. A second `abort`, or `abort` on an accepted or reported run, prints the status, changes nothing and
+exits 0.
+
+The workspace, the work item file and the external scratch directory may be gone: `abort` neither reads nor creates
+them. To close such an old run, give `--run-dir` alone (`--workspace` and `--workitem`, when given, must name the values
+the run records; a replanned run also takes the paths it was started with). There is no bulk abort; name each run, then
+slim with `clean_runs.py`.
+
+`abort` refuses and changes nothing while a coordinator holds the run; while the CLI child recorded in `active` or
+`uncertain_active` (or anything left in its process group) is alive, where a pid that a later program now has does not
+count; and while an accept, a delivery, a replan or a scope change is half done. A half-done step is finished first
+(`accept`, the original `note --replan`, the original scope-change request), so a run whose workspace is gone in the
+middle of one stays open. A scope-change abort is a different action and is unchanged.
+
+The key log follows the run directory, never the workspace: see below.
+
 ## Key logs and slimming finished runs
 
 Put run directories in the repository's `.review-loop/runs/`. `~/paired-runs` only holds the pinned release copies.
@@ -779,10 +808,10 @@ A run directory holds two kinds of files:
 - **Ordinary**: everything else (role prompts, raw transcripts, stdout and stderr, tree snapshots, archives, contexts,
   temp files).
 
-When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED` (a scope change), the coordinator writes its key log and then
+When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED` (an operator abort or a scope change), the coordinator writes its key log and then
 deletes its `internal/*.tar` workspace snapshots, so **an ended run cannot restore its snapshots**. A scope-change
 parent keeps a snapshot its successor can still read. `HOLD`, `DONE` and `ACTIVE` runs keep them for `resume` and
-`reject`; the `abort` command leaves a run in `HOLD`. A failure prints one `WARNING:` line and never changes the outcome;
+`reject`. A failure prints one `WARNING:` line and never changes the outcome;
 if the key log cannot be written, nothing is deleted.
 
 The key log is `<repo>/.review-loop/keylog/<run-id>/` for a run in `<repo>/.review-loop/runs/`, otherwise
@@ -1217,7 +1246,7 @@ settle it with `resume --retry-uncertain` (a probe turn saved by an earlier rele
 or abort.
 
 A run saved by an older build (review-loop 2.13.x or earlier: state `version` 1)
-refuses state-changing run commands, `abort` included, and is refused as a `--supersedes` parent, before loading its configuration:
+refuses state-changing run commands other than `abort` (which ends it), and is refused as a `--supersedes` parent, before loading its configuration:
 `run was created by an older paired-session build; start a new run, or finish or abort this one with review-loop 2.13.x (for example a pinned copy at ~/paired-runs/review-loop-v2.13.<n>)`.
 Such a run is never migrated. `stop` and `snapshot` bypass this version gate.
 `status` and `status --brief` read it without modifying its state. Snapshots keep
@@ -1417,8 +1446,8 @@ Exit codes: `run`, `resume` and `reject` return 0 at DONE, ACCEPTED or REPORTED,
 and 2 otherwise. `permission-probe` (removed in v3.7.0) is refused with exit 2.
 Completed `accept` calls return 0 even if delivery returns HOLD; inspect the
 printed status. Successful operator actions and reads return 0; refusals and
-lease/OS errors return 2. `abort` returns 2 after putting a run on HOLD, or 0 for an already
-ACCEPTED, CLOSED or REPORTED run. Detached launch success returns 0 before the
+lease/OS errors return 2. `abort` returns 0 after ending a run, or for an already
+ACCEPTED, CLOSED, REPORTED or operator-aborted run, and 2 when it refuses. Detached launch success returns 0 before the
 run finishes; a stopped detached command exits 130.
 
 `bin/paired-session --help` lists all supported options. `snapshot` is read-only.
