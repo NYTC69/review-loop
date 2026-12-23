@@ -21,7 +21,7 @@ PLUGIN = "review-loop"
 MARKETPLACE = "review-loop-marketplace"
 KEEP = 3
 COPY_GRACE_SECONDS = 3600  # an unmarked .tmp~ younger than this may be a copy in progress
-FINISHED = {"ACCEPTED", "ABORTED"}
+FINISHED = {"ACCEPTED", "ABORTED", "REPORTED", "CLOSED"}
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 LEFTOVER = re.compile(r"\d+\.\d+\.\d+\.tmp~[0-9a-f]+")
 
@@ -44,15 +44,21 @@ def installed_versions(plugins: Path) -> set[str]:
     return {Path(entry["installPath"]).name for entry in entries}
 
 
-def process_commands() -> str:
-    return subprocess.run(["ps", "axww", "-o", "command="], capture_output=True, text=True, check=True).stdout
+def process_references() -> str:
+    """Command lines plus working directories, so a program started with a relative path is seen too."""
+    commands = subprocess.run(["ps", "axww", "-o", "command="], capture_output=True, text=True, check=True).stdout
+    # lsof exits 1 when it cannot inspect some process; its output is still usable.
+    folders = subprocess.run(["lsof", "-w", "-a", "-d", "cwd", "-Fn"], capture_output=True, text=True).stdout
+    return commands + folders
 
 
 def unfinished_run_states(projects: Path) -> list[tuple[Path, str]]:
     found = []
-    for pattern in ("*/.review-loop/runs/*/state.json", "*/.worktrees/*/.review-loop/runs/*/state.json"):
-        for path in projects.glob(pattern):
+    for folder in ("*", "*/*", "*/.worktrees/*"):
+        for path in projects.glob(f"{folder}/.review-loop/runs/*/state.json"):
             text = path.read_text(errors="replace")
+            if f"{MARKETPLACE}/{PLUGIN}/" not in text:
+                continue
             try:
                 status = json.loads(text).get("status")
             except ValueError:
@@ -77,6 +83,15 @@ def live_session(directory: Path) -> bool:
     return False
 
 
+def reference(name: str) -> re.Pattern[str]:
+    # The lookahead keeps 3.27.1 from matching 3.27.10 or 3.27.1.tmp~x.
+    return re.compile(re.escape(f"{MARKETPLACE}/{PLUGIN}/{name}") + r"(?![\w.~-])")
+
+
+def in_use_now(path: Path) -> bool:
+    return bool(live_session(path) or reference(path.name).search(process_references()))
+
+
 def plan(cache: Path, installed: set[str], commands: str, states: list[tuple[Path, str]],
          keep: int, now: float) -> list[tuple[Path, str | None]]:
     """Every recognised directory with the reason to keep it, or None when it can go."""
@@ -86,8 +101,7 @@ def plan(cache: Path, installed: set[str], commands: str, states: list[tuple[Pat
     newest = {p.name for p in versions[:keep]}
     rows = []
     for path in versions + [p for p in entries if LEFTOVER.fullmatch(p.name)]:
-        # The trailing lookahead keeps 3.27.1 from matching 3.27.10 or 3.27.1.tmp~x.
-        used = re.compile(re.escape(f"{MARKETPLACE}/{PLUGIN}/{path.name}") + r"(?![\w.~-])")
+        used = reference(path.name)
         run = next((state for state, text in states if used.search(text)), None)
         reason = None
         if path.name in installed:
@@ -121,13 +135,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"no plugin cache at {cache}")
         return 0
     try:
-        rows = plan(cache, installed_versions(plugins), process_commands(),
+        rows = plan(cache, installed_versions(plugins), process_references(),
                     unfinished_run_states(args.projects or default_projects_dir()), args.keep, time.time())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"cannot tell which copies are in use, nothing deleted: {error}", file=sys.stderr)
         return 1
     failed = False
     for path, reason in rows:
+        if args.apply and not reason and in_use_now(path):  # deleting the earlier ones took time
+            reason = "in use since the plan was made"
         if reason:
             print(f"keep    {path.name}  ({reason})")
         elif not args.apply:

@@ -15,7 +15,7 @@ import clean_plugin_cache as cleaner  # noqa: E402
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
-    monkeypatch.setattr(cleaner, "process_commands", lambda: "")
+    monkeypatch.setattr(cleaner, "process_references", lambda: "")
     (tmp_path / "projects").mkdir()
     cache = tmp_path / "config/plugins/cache/review-loop-marketplace/review-loop"
     for name in ("3.9.0", "3.26.0", "3.27.1", "3.27.4", "3.27.10", "3.27.4.tmp~0a1b2c3d", "notes"):
@@ -60,9 +60,9 @@ def test_keeps_an_older_installed_version(home):
     assert "3.9.0" in clean(home, "--apply")[1]
 
 
-@pytest.mark.parametrize("parent", ["projects/repo", "projects/repo/.worktrees/lane"])
+@pytest.mark.parametrize("parent", ["projects/repo", "projects/client/repo", "projects/repo/.worktrees/lane"])
 @pytest.mark.parametrize("status,kept", [("HOLD", True), ("ACTIVE", True), ("DONE", True),
-                                         ("ACCEPTED", False), ("ABORTED", False)])
+                                         ("ACCEPTED", False), ("ABORTED", False), ("REPORTED", False), ("CLOSED", False)])
 def test_unfinished_run_protects_its_version(home, parent, status, kept):
     add_run(home, status, "3.26.0", parent)
     assert ("3.26.0" in clean(home, "--apply")[1]) is kept
@@ -75,8 +75,24 @@ def test_reference_matches_the_whole_version(home):
 
 
 def test_running_process_protects_its_version(home, monkeypatch):
-    monkeypatch.setattr(cleaner, "process_commands", lambda: f"python3 {cache_of(home)}/3.9.0/bin/paired-session run")
+    monkeypatch.setattr(cleaner, "process_references", lambda: f"python3 {cache_of(home)}/3.9.0/bin/paired-session run")
     assert "3.9.0" in clean(home, "--apply")[1]
+
+
+def test_process_started_during_the_cleanup_protects_its_version(home, monkeypatch):
+    answers = iter(["", f"n{cache_of(home)}/3.26.0"])
+    monkeypatch.setattr(cleaner, "process_references", lambda: next(answers, ""))
+    assert "3.26.0" in clean(home, "--apply")[1]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="uses the real ps and lsof")
+def test_working_directory_of_a_real_process_is_seen(tmp_path):
+    child = subprocess.Popen(["sleep", "30"], cwd=tmp_path)
+    try:
+        assert str(tmp_path.resolve()) in cleaner.process_references()
+    finally:
+        child.kill()
+        child.wait()
 
 
 def test_live_session_lock_protects_its_version(home):
@@ -112,13 +128,14 @@ def test_symlinked_version_is_left_alone(home):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX shell hook")
-@pytest.mark.parametrize("ref,runs", [("refs/tags/v9.9.9", True), ("refs/heads/main", False)])
-def test_pre_push_hook_runs_only_for_a_release_tag_and_never_blocks(tmp_path, ref, runs):
+@pytest.mark.parametrize("ref,oid,runs", [("refs/tags/v9.9.9", "a1", True), ("refs/tags/v9.9.9", "0" * 40, False),
+                                          ("refs/heads/main", "a1", False)])
+def test_pre_push_hook_runs_only_for_a_release_tag_and_never_blocks(tmp_path, ref, oid, runs):
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     (tmp_path / "scripts").mkdir()
     (tmp_path / "scripts/clean_plugin_cache.py").write_text("import sys; print(sys.argv[1:]); sys.exit(1)")
     result = subprocess.run(["sh", str(ROOT / "scripts/hooks/pre-push"), "origin", "url"], cwd=tmp_path, text=True,
-                            capture_output=True, input=f"refs/heads/main 1 refs/heads/x 0\n{ref} 1 {ref} 0\n")
+                            capture_output=True, input=f"refs/heads/main 1 refs/heads/x 0\n{ref} {oid} {ref} 0\n")
     assert result.returncode == 0
     assert ("--apply" in result.stdout) is runs
 
