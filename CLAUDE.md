@@ -42,6 +42,12 @@ worktree, because the run may edit the coordinator it is executing.
 
 - Bump `plugin.json` and `marketplace.json` with **every push that changes any file**, docs included; otherwise
   `plugin update` treats the cache as current.
+- The Claude marketplace entry installs from the GitHub URL, so a cached version holds only tracked files (about
+  7 MB). Never set `source` back to a relative path: that copies the whole checkout, gitignored run data included.
+  The update therefore arrives only after the push.
+- `scripts/clean_plugin_cache.py` prunes the cache to the 3 newest versions plus any still in use (dry run without
+  `--apply`). `scripts/hooks/pre-push` runs it when a release tag is pushed; enable it once per clone with
+  `ln -s ../../scripts/hooks/pre-push .git/hooks/pre-push`.
 - After an update, open a **new session**; `/reload-plugins` does not switch versions.
 - `skills/guide/SKILL.md` reads the version from `plugin.json` (`{VERSION}`); no manual sync.
 

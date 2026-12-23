@@ -1,0 +1,12 @@
+#!/bin/sh
+# Pushing a release tag (vX.Y.Z) prunes the local plugin cache first. A cleanup problem never blocks the push.
+# Enable once per clone: ln -s ../../scripts/hooks/pre-push .git/hooks/pre-push
+while read -r _local_ref _local_oid remote_ref _remote_oid; do
+  case "$remote_ref" in
+    refs/tags/v[0-9]*)
+      python3 "$(git rev-parse --show-toplevel)/scripts/clean_plugin_cache.py" --apply ||
+        echo "pre-push: plugin cache cleanup failed; pushing anyway" >&2
+      break ;;
+  esac
+done
+exit 0
