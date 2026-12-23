@@ -23,6 +23,7 @@ KEEP = 3
 COPY_GRACE_SECONDS = 3600  # an unmarked .tmp~ younger than this may be a copy in progress
 FINISHED = {"ACCEPTED", "ABORTED", "REPORTED", "CLOSED"}
 VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+CACHED_NAME = re.compile(re.escape(f"{MARKETPLACE}/{PLUGIN}/") + r"([\w.~-]+)")
 LEFTOVER = re.compile(r"\d+\.\d+\.\d+\.tmp~[0-9a-f]+")
 
 
@@ -52,19 +53,26 @@ def process_references() -> str:
     return commands + folders
 
 
-def unfinished_run_states(projects: Path) -> list[tuple[Path, str]]:
+def unfinished_runs(projects: Path) -> list[tuple[Path, set[str]]]:
+    """Run folders with the cached versions they mention: runs in the repositories, in the coordinator's fallback
+    folder and in ~/paired-runs (`--run-dir` runs)."""
+    state_home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    places = [(projects, f"{folder}/.review-loop/runs/*/state.json") for folder in ("*", "*/*", "*/.worktrees/*")]
+    places += [(state_home / "review-loop/runs", "**/state.json")]
+    places += [(Path.home() / "paired-runs", f"{folder}/state.json") for folder in ("*", "*/*", "*/*/*")]
     found = []
-    for folder in ("*", "*/*", "*/.worktrees/*"):
-        for path in projects.glob(f"{folder}/.review-loop/runs/*/state.json"):
+    for root, pattern in places:
+        for path in root.glob(pattern):
             text = path.read_text(errors="replace")
-            if f"{MARKETPLACE}/{PLUGIN}/" not in text:
+            versions = set(CACHED_NAME.findall(text))
+            if not versions:
                 continue
             try:
                 status = json.loads(text).get("status")
             except ValueError:
                 status = None  # unreadable state: treat the run as unfinished
             if status not in FINISHED:
-                found.append((path, text))
+                found.append((path.parent, versions))
     return found
 
 
@@ -85,14 +93,17 @@ def live_session(directory: Path) -> bool:
 
 def reference(name: str) -> re.Pattern[str]:
     # The lookahead keeps 3.27.1 from matching 3.27.10 or 3.27.1.tmp~x.
-    return re.compile(re.escape(f"{MARKETPLACE}/{PLUGIN}/{name}") + r"(?![\w.~-])")
+    # The second form is a coordinator started by relative path from the folder above the version.
+    exact = re.escape(name)
+    return re.compile(re.escape(f"{MARKETPLACE}/{PLUGIN}/") + exact + r"(?![\w.~-])"
+                      + rf"|(?<![\w.~/-])(?:\./)?{exact}/(?:bin|paired_session)/")
 
 
 def in_use_now(path: Path) -> bool:
     return bool(live_session(path) or reference(path.name).search(process_references()))
 
 
-def plan(cache: Path, installed: set[str], commands: str, states: list[tuple[Path, str]],
+def plan(cache: Path, installed: set[str], commands: str, runs: list[tuple[Path, set[str]]],
          keep: int, now: float) -> list[tuple[Path, str | None]]:
     """Every recognised directory with the reason to keep it, or None when it can go."""
     entries = [p for p in sorted(cache.iterdir()) if p.is_dir() and not p.is_symlink()]
@@ -101,19 +112,18 @@ def plan(cache: Path, installed: set[str], commands: str, states: list[tuple[Pat
     newest = {p.name for p in versions[:keep]}
     rows = []
     for path in versions + [p for p in entries if LEFTOVER.fullmatch(p.name)]:
-        used = reference(path.name)
-        run = next((state for state, text in states if used.search(text)), None)
+        run = next((folder for folder, versions in runs if path.name in versions), None)
         reason = None
         if path.name in installed:
             reason = "installed"
         elif path.name in newest:
             reason = f"one of the newest {keep}"
-        elif used.search(commands):
+        elif reference(path.name).search(commands):
             reason = "used by a running process"
         elif live_session(path):
             reason = "in use by a live session"
         elif run:
-            reason = f"unfinished run {run.parent}"
+            reason = f"unfinished run {run}"
         elif (LEFTOVER.fullmatch(path.name) and not (path / ".orphaned_at").exists()
               and now - path.stat().st_mtime < COPY_GRACE_SECONDS):
             reason = "copy may be in progress"
@@ -136,7 +146,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         rows = plan(cache, installed_versions(plugins), process_references(),
-                    unfinished_run_states(args.projects or default_projects_dir()), args.keep, time.time())
+                    unfinished_runs(args.projects or default_projects_dir()), args.keep, time.time())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
         print(f"cannot tell which copies are in use, nothing deleted: {error}", file=sys.stderr)
         return 1

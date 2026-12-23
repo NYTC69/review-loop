@@ -15,6 +15,8 @@ import clean_plugin_cache as cleaner  # noqa: E402
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("XDG_STATE_HOME", raising=False)
     monkeypatch.setattr(cleaner, "process_references", lambda: "")
     (tmp_path / "projects").mkdir()
     cache = tmp_path / "config/plugins/cache/review-loop-marketplace/review-loop"
@@ -66,6 +68,20 @@ def test_keeps_an_older_installed_version(home):
 def test_unfinished_run_protects_its_version(home, parent, status, kept):
     add_run(home, status, "3.26.0", parent)
     assert ("3.26.0" in clean(home, "--apply")[1]) is kept
+
+
+@pytest.mark.skipif(os.name == "nt", reason="HOME does not set the home folder on Windows")
+@pytest.mark.parametrize("folder", ["home/.local/state/review-loop/runs/r1", "home/paired-runs/repo/runs/WI-1"])
+def test_runs_outside_the_repositories_protect_their_version(home, folder):
+    (home / folder).mkdir(parents=True)
+    (home / folder / "state.json").write_text(json.dumps({"status": "HOLD", "tool": f"{cache_of(home)}/3.26.0/x"}))
+    assert "3.26.0" in clean(home, "--apply")[1]
+
+
+def test_process_started_by_relative_path_protects_its_version(home, monkeypatch):
+    monkeypatch.setattr(cleaner, "process_references", lambda: "python3 3.26.0/bin/paired-session resume\n")
+    names = clean(home, "--apply")[1]
+    assert "3.26.0" in names and "3.9.0" not in names
 
 
 def test_reference_matches_the_whole_version(home):

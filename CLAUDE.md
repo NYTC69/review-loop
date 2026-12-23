@@ -46,7 +46,7 @@ worktree, because the run may edit the coordinator it is executing.
   7 MB). Never set `source` back to a relative path: that copies the whole checkout, gitignored run data included.
   The update therefore arrives only after the push.
 - `scripts/clean_plugin_cache.py` prunes the cache to the 3 newest versions plus any still in use (dry run without
-  `--apply`). `scripts/hooks/pre-push` runs it when a release tag is pushed; enable it once per clone with
+  `--apply`). `scripts/hooks/pre-push` runs it when a release tag is pushed; enable it once per clone, from the main checkout, with
   `ln -s ../../scripts/hooks/pre-push .git/hooks/pre-push`.
 - After an update, open a **new session**; `/reload-plugins` does not switch versions.
 - `skills/guide/SKILL.md` reads the version from `plugin.json` (`{VERSION}`); no manual sync.
