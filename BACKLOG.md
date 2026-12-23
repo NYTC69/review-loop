@@ -1,4 +1,4 @@
-**Last updated**: 2026-12-22
+**Last updated**: 2026-12-23
 
 ## P0 — blocker / must-do-now
 
@@ -25,8 +25,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-REACH — reviewer guidance and validator agree on an empty `reachability`; the protocol retry names the actual error (news-triton-data field report).~~ (closed 2026-12-15, v3.27.1)
 - ~~WI-TMPDIR — coordinator tests honour TMPDIR (outside git, probed, /tmp fallback), test leases follow the test parent, the fresh scan masks run paths below a /tmp/claude-<uid>/ prefix; reviewer sandboxes can run the tests.~~ (closed 2026-12-15, v3.27.2)
 - ~~WI-DISPID — POLISH-Q specialists, DOCS and SECURITY reviewers drop a disposition row whose id is unknown to the ledger instead of stopping the run (news-triton-data and poker-tools field reports).~~ (closed 2026-12-16, v3.27.3)
 - ~~WI-LEGACYTMP — legacy-release resume tests probe /tmp and skip with a reason when a sandbox denies it; the dispatch temp-root test removes its fake CLI's inherited-TMPDIR dirs; no production change.~~ (closed 2026-12-16, v3.27.4)
 - ~~WI-WAIVEGAP — `withdraw-findings` without `--finding` waives the configured test at the EXEC, shadow, gate and DOCS stops that have no `test-failure` row; those HOLD reasons name the option.~~ (closed 2026-12-22, v3.27.5)
+- ~~WI-CACHESLIM — the Claude marketplace entry installs from the git URL, so a cached version is about 7 MB instead of the whole checkout; `clean_plugin_cache.py` and a pre-push hook prune old cache copies at each release.~~ (closed 2026-12-23, v3.27.6)
