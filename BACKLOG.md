@@ -1,4 +1,4 @@
-**Last updated**: 2026-12-23
+**Last updated**: 2026-12-24
 
 ## P0 — blocker / must-do-now
 
@@ -13,7 +13,6 @@
   - Waiver drift check: the gate can still dispatch on a changed tree when only the shadow relied on the waiver and the workspace changes during a gate quota wait (`_refuse_waiver_drift` checks only the reviewer receipt).
 - Slimming limits left by WI-KEYLOG. (added 2026-12-23)
   - `state.json` keeps every turn: about 1.2 GB over 149 finished runs here, more than the ordinary files that were left.
-  - `abort` leaves a run in HOLD, so `clean_runs.py` never slims it; 105 of 272 local runs are in HOLD.
 
 The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P3-08 are in `git show c1fdb33:BACKLOG.md`.
 
@@ -28,8 +27,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-DISPID — POLISH-Q specialists, DOCS and SECURITY reviewers drop a disposition row whose id is unknown to the ledger instead of stopping the run (news-triton-data and poker-tools field reports).~~ (closed 2026-12-16, v3.27.3)
 - ~~WI-LEGACYTMP — legacy-release resume tests probe /tmp and skip with a reason when a sandbox denies it; the dispatch temp-root test removes its fake CLI's inherited-TMPDIR dirs; no production change.~~ (closed 2026-12-16, v3.27.4)
 - ~~WI-WAIVEGAP — `withdraw-findings` without `--finding` waives the configured test at the EXEC, shadow, gate and DOCS stops that have no `test-failure` row; those HOLD reasons name the option.~~ (closed 2026-12-22, v3.27.5)
 - ~~WI-CACHESLIM — the Claude marketplace entry installs from the git URL, so a cached version is about 7 MB instead of the whole checkout; `clean_plugin_cache.py` and a pre-push hook prune old cache copies at each release.~~ (closed 2026-12-23, v3.27.6)
 - ~~WI-KEYLOG — a run that ends writes its key log (metrics and decisions) to `.review-loop/keylog/<run-id>/` and drops its workspace snapshots; `clean_runs.py` slims finished runs, old ones included.~~ (closed 2026-12-23, v3.28.0)
+- ~~WI-ABORTEND — `abort` ends a run as ABORTED from HOLD, an un-accepted DONE or a dead ACTIVE, also when its workspace is gone, and keeps the original hold reason; `clean_runs.py` can then slim it.~~ (closed 2026-12-24, v3.28.1)
