@@ -45,6 +45,7 @@ try:
     from paired_session import gate_queue
     from paired_session import known_failures
     from paired_session import ignored_config
+    from paired_session import keylog
     from paired_session import readonly_guard
     from paired_session import lifecycle_spine
     from paired_session import operator_decisions
@@ -67,6 +68,7 @@ except ModuleNotFoundError:
     import gate_queue
     import known_failures
     import ignored_config
+    import keylog
     import readonly_guard
     import lifecycle_spine
     import operator_decisions
@@ -4865,6 +4867,8 @@ class Coordinator:
         reason = ' '.join(reason.split())
         if reason.startswith('implementer: '): reason = reason.split(':')[0] + ': (author text withheld)'
         self.progress('terminal', status=status, reason=brief_reason(reason), invocations_used=self.state['invocations_used'], invocation_cap=self.invocation_limit())
+        if status in keylog.ENDED and self.state.get('status') == status:   # WI-KEYLOG: after the last progress row
+            keylog.finish_run(self.run_dir, self.state)
 
     def _progress_dispatch(self, role: str, phase: str, fresh: bool, call):
         kind = 'dispatch'
@@ -5264,6 +5268,7 @@ class Coordinator:
         self._reconcile_polish_reservation()
         self.save(); self.write_comparison(); self.write_open_findings(); self.write_usage()
         self._cleanup_scratch()
+        keylog.finish_run(self.run_dir, self.state)   # WI-KEYLOG: this route ends the run without _progress_terminal
         return command()
 
     def replan(self, text: str, selected: list[str]) -> str:

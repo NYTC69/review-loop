@@ -154,6 +154,11 @@ Use `scripts/project_paths.py <workspace>` to resolve the root and create `.revi
 (`*`, `!config.md`) only when missing. When unresolved (not a Git repo, a bare repo or a submodule/separate-git-dir checkout), report
 fallback to `${XDG_STATE_HOME:-$HOME/.local/state}/review-loop` (relative XDG uses `$HOME/.local/state`).
 An explicit operator-chosen run dir wins. Resume existing runs at their original `--run-dir`; no migration.
+Run directories belong in the repository's `.review-loop/runs/`, not in `~/paired-runs`, which only holds the pinned
+release copies. When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED`, its key log (metrics and decisions) is written
+to `<repo>/.review-loop/keylog/<run-id>/` and its workspace snapshot archives are deleted, so it cannot restore them.
+Everything else in the run directory is ordinary output; `scripts/clean_runs.py [--apply]` in the support root slims
+finished runs.
 Persistent output is gitignored; scratch stays outside the repo. Do not run `git clean -x` on the
 workspace while a run is active: it would delete the run.
 The first line is the title, `# <one-line summary of the task>`: `accept` uses it as the commit title and the delivery report names the work item with it, so never a generic heading such as `# Work item`.

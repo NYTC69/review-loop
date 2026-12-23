@@ -1,5 +1,14 @@
 # Changelog
 
+### v3.28.0：运行的关键日志与普通日志分开保存，已结束的运行可以瘦身
+
+- 新增：run 以 `ACCEPTED`、`REPORTED` 或 `ABORTED`（范围变更）结束时，协调器先写关键日志，再删除 `internal/*.tar` 工作区快照。已结束的 run 无法再还原快照。`HOLD`、`DONE`、`ACTIVE` 的 run 保留快照（`abort` 命令让 run 停在 `HOLD`）；范围变更的父 run 保留后继 run 仍会读取的快照。写入或删除失败只打印一条 `WARNING:`，不改变运行结果；关键日志写不出时什么都不删。
+- 关键日志是 `<仓库>/.review-loop/keylog/<run-id>/`（run 目录不在 `.review-loop/runs/` 时，为 run 目录旁的 `keylog/<run-id>/`），包含指标 `metrics.json`、决定记录 `decisions.json` 和决定类文件的副本，不含提示词、原始记录和工作区快照，并自带 `.gitignore`。
+- 新增 `scripts/clean_runs.py [--apply] [PATH ...]`：默认只列出每个 run 的状态、动作和大小；加 `--apply` 为已结束的 run（含旧版本的 run 和 `CLOSED`）写关键日志、删除普通文件，保留 `state.json`、关键文件和 replan 工作区。只按记录的状态判断，清理前后 run 目录及其上级目录的修改时间不变。
+- run 目录应放在仓库的 `.review-loop/runs/`，`~/paired-runs` 只存放固定版本副本。
+- `.review-loop/keylog` 和 `runs` 一样，不计入角色的工作区清单。
+- 现有测试断言没有改动，只更新了契约里的版本号。
+
 ### v3.27.6：插件缓存只包含已提交的文件，发版时自动清理旧副本
 
 - 修复：Claude Code 的 marketplace 条目原来用相对路径 `"./"`。从本地目录安装时，每个版本都会复制整个工作目录，包括被 Git 忽略的 `.compass/` 和 `.review-loop/`，单个版本可达 14 GB；复制中断还会留下 `<版本>.tmp~*` 目录。现在条目改为从 GitHub 地址安装，每个版本约 7 MB，推送之后才能更新到新版本。

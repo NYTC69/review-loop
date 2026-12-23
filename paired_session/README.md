@@ -767,6 +767,40 @@ since the last dispatch, the run HOLDs until the clock is past that time again;
 elapsed time is never refunded. A scope-change successor starts without a
 deadline; pass the time it may use as its own `--wi-deadline`.
 
+## Key logs and slimming finished runs
+
+Put run directories in the repository's `.review-loop/runs/`. `~/paired-runs` only holds the pinned release copies.
+
+A run directory holds two kinds of files:
+
+- **Key**: metrics (token use per role, plan and exec rounds, gate FAIL and fix rounds, timings, invocations,
+  rate-limit waits) and decisions (plan, verdicts, findings and their dispositions, the gate's ship decision with its
+  reasons, operator notes and rulings, acceptance or abort with its reason).
+- **Ordinary**: everything else (role prompts, raw transcripts, stdout and stderr, tree snapshots, archives, contexts,
+  temp files).
+
+When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED` (a scope change), the coordinator writes its key log and then
+deletes its `internal/*.tar` workspace snapshots, so **an ended run cannot restore its snapshots**. A scope-change
+parent keeps a snapshot its successor can still read. `HOLD`, `DONE` and `ACTIVE` runs keep them for `resume` and
+`reject`; the `abort` command leaves a run in `HOLD`. A failure prints one `WARNING:` line and never changes the outcome;
+if the key log cannot be written, nothing is deleted.
+
+The key log is `<repo>/.review-loop/keylog/<run-id>/` for a run in `<repo>/.review-loop/runs/`, otherwise
+`keylog/<run-id>/` next to the run directory. It holds `metrics.json`, `decisions.json` and copies of the decision files,
+and it ignores itself in Git.
+
+To slim old runs, including runs made by older releases:
+
+```bash
+python3 <review-loop>/scripts/clean_runs.py [PATH ...]           # list only
+python3 <review-loop>/scripts/clean_runs.py --apply [PATH ...]   # write key logs, delete ordinary files
+```
+
+PATH is a repository, a directory of runs or one run directory (default: the current repository). `--apply` handles
+`ACCEPTED`, `REPORTED`, `ABORTED` and `CLOSED` runs and keeps `state.json`, the key files and any replan workspace in
+the run directory. It skips and names runs in `HOLD`, `DONE` or `ACTIVE`, runs a live coordinator owns, runs without a
+readable `state.json`, and a scope-change parent whose successor has not started or not finished.
+
 ## After the gate (v3.17.0)
 
 In a lifecycle-on run the stages after the gate report instead of reopening EXEC (owner decision D-POSTGATE, 2026-11-25).

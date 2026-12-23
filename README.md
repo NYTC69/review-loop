@@ -15,6 +15,8 @@ When the main checkout cannot be resolved (not a Git repo, a bare repo or a subm
 falls back to `${XDG_STATE_HOME:-$HOME/.local/state}/review-loop` with a notice.
 Explicit run directories win, and existing runs resume in place. Do not run `git clean -x`
 on the workspace while a run is active: it would delete the run.
+Put run directories in the repository's `.review-loop/runs/`, not in `~/paired-runs`, which only holds the pinned
+release copies.
 A Claude author works with this in-repo run dir too: its Edit/Write deny rules and its Bash sandbox `denyWrite` cover the run dir.
 
 For JS/TS projects, exclude retained review-pr checkouts under `.review-loop/pr/` from test discovery:
@@ -600,6 +602,12 @@ Only the output of one complete pytest or unittest run is matched; anything else
 
 **Run Directory** — Each run's state, evidence, findings ledger, usage and reports live in its run
 directory under `<repo>/.review-loop/runs/<UUID>/` (gitignored); legacy `.review-loop/sessions/` files are left on disk and never read.
+
+**Key logs** — A run directory mixes key files (metrics and decisions) with ordinary ones (prompts, transcripts,
+stdout/stderr, tree snapshots, archives, contexts, temp files). When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED`,
+its key log is written to `<repo>/.review-loop/keylog/<run-id>/` and its `internal/*.tar` snapshots are deleted; an
+ended run cannot restore them. `python3 scripts/clean_runs.py [--apply] [PATH ...]` slims finished runs, old ones
+included. Details: [key logs and slimming](paired_session/README.md#key-logs-and-slimming-finished-runs).
 
 **Round Caps** — Delivery PLAN defaults to 3 ordinary rounds and can add up to two automatic rounds.
 Two consecutive reviews with new blockers can trigger a cut at the ordinary cap. Initial delivery EXEC uses
