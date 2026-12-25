@@ -29,6 +29,7 @@ def waiver(co, tree=None, ruling='O001'):
 
 class WaiverCliTests(unittest.TestCase):
     """The whole route through the command line; every command is a new process."""
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in twl._HELPERS})
 
     def state(self):
@@ -161,6 +162,7 @@ class WaiverCliTests(unittest.TestCase):
 
 
 class WaiverTests(unittest.TestCase):
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(approvals.FailedTestApprovalTests, name)
                      for name in (*approvals.HELPERS, 'setUp', 'coordinator', 'failing_review', 'attach', 'receipt')})
 

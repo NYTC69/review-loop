@@ -18,6 +18,10 @@
 # "extra_writable_roots": ["/Users/me/.cargo"]. Those roles already write the workspace and their own $TMPDIR. A relative,
 # missing or non-directory path, or one inside or containing the run directory, is refused at start; the list is fixed at
 # run start, so each root must stay in place until the run ends.
+# Profile key host_tests (paired-session.json or --config, not this file; default "auto"; --host-tests): "auto" lets the
+# coordinator run your configured test command on the host, outside the role sandboxes, when a role would approve a tree
+# without a passing run; "only" makes it the only runner; "off" keeps the pre-3.30.0 behaviour. Profile key
+# host_test_max_load (operator --config only): wait while the one-minute load average is above this number.
 # Entry for fresh `/review-loop <work item>` (Claude) or the review-loop skill (Codex); default paired-session from v2.10.0.
 # "paired-session" (exact values only: since v2.13.0 "legacy" is refused, and anything else is warned about and treated as absent).
 # Fresh work, an existing plan (as the work item) and review-only requests (run --review-only) are routed; a legacy

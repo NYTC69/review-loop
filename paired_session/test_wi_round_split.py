@@ -375,6 +375,7 @@ class RoundSplitTests(unittest.TestCase):
         self.assertNotIn('automatic_invocation_allowances', self.state())
 
     def test_exec_split_requires_current_evidence_and_valid_gate(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         for name, extra, reason in (
                 ('failure', {'FAKE_REVIEW_TEST_FAILURE': '1'}, rc.TEST_EVIDENCE_HOLD),
                 ('no-self-run', {'FAKE_EXEC_NO_EVIDENCE': '1'}, rc.TEST_EVIDENCE_HOLD),
@@ -446,6 +447,7 @@ class RoundSplitTests(unittest.TestCase):
 
     def test_exec_split_without_a_current_record_or_shadow_proof_still_holds(self):
         # WI-V3183 AC3/AC4: a record for another tree settles nothing; a record never replaces the shadow's own evidence
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         for name, role_env, record in (('other-tree', None, 'other'),
                                        ('no-shadow-evidence', {'FAKE_EXEC_NO_EVIDENCE': '1'}, 'current')):
             with self.subTest(name=name):

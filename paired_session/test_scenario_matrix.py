@@ -331,6 +331,7 @@ class ScenarioMatrixRunTests(unittest.TestCase):
         self.assertFalse(tgo.gates(state))
 
     def test_shadow_matrix_excerpt_survives_readonly_redispatch(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         for vendor, flags in (
                 ('codex', ('--reviewer-vendor', 'codex')),
                 ('gemini', (*tgem.GEMINI_REVIEWER, '--gemini-bin', str(self.fake_gemini_cli())))):
@@ -390,6 +391,7 @@ class ScenarioMatrixRunTests(unittest.TestCase):
         self.assertFalse(list(co.evidence.glob('*-shadow.independence-inputs.json')))
 
     def test_gate_matrix_excerpt_survives_malformed_verdict_retry(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         counter = self.root / 'gate-replies.count'
         result = self.run_coordinator(*tgo.OFF, env={'FAKE_FIRST_PLAN_MATRIX': TOOL_PATH_MATRIX,
             'FAKE_GATE_REPLIES': 'empty,ok', 'FAKE_GATE_REPLIES_COUNT': str(counter)})

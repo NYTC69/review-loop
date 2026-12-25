@@ -26,6 +26,7 @@ LEAVE = [sys.executable, '-c', 'import subprocess, sys; subprocess.Popen([sys.ex
 
 
 class AbortEndTests(unittest.TestCase):
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in twl._HELPERS})
     state, action = tew.WaiverCliTests.state, tew.WaiverCliTests.action
 

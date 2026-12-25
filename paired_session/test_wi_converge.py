@@ -680,6 +680,7 @@ class ConvergeTests(TestCase):
         self.assertEqual(state['finding_ledger'], [])
 
     def test_gate_retries_malformed_scope_and_requires_proof_for_conversion(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         self.scope(suffix=f'\nknown-failure: {INHERITED_ID}\n')
         bad = {'verdict': 'FAIL', 'fail_items': [gate_item(reachability='')]}
         env = self.script(gate_EXEC=[bad, bad])
@@ -720,6 +721,7 @@ class ConvergeTests(TestCase):
         self.assertEqual(self.state()['finding_ledger'], [])
 
     def test_scheduled_shadow_observation_supersedes_inherited_proof(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         self.scope(suffix=f'\nknown-failure: {INHERITED_ID}\n')
         env = self.script(reviewer_EXEC=[{'observed_test': {'exit_code': 1, 'output': INHERITED}}],
                           shadow_EXEC=[review(finding('Theoretical late failure', assessment='theoretical'),

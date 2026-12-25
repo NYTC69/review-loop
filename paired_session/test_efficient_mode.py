@@ -174,6 +174,7 @@ class EfficientModeTests(unittest.TestCase):
         self.assertIn('--run-dir must be outside --workspace', out)
 
     def test_a_model_claim_is_no_test_result_in_efficient_mode(self):
+        self.h.host_tests = 'off'   # these pin the stop of a run without a host test run
         result = self.run_efficient('--shadow', 'off', '--adversarial-gate', 'off', env={'FAKE_REVIEW_NO_TEST_EVENT': '1'})
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('observed successful configured test command', self.state()['hold_reason'])

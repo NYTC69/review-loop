@@ -457,6 +457,13 @@ DONE follows EXEC convergence and `accept --auto-commit false` returns the uncom
 `paired_session/paired-session-config.example.json` are examples, not the defaults (without a profile the gate
 uses the author's vendor, and the test command is the one the skill confirms with you).
 
+**Who runs the tests.** When a role would approve a tree without a passing test run of its own (its sandbox cannot
+start a database, say), the coordinator runs your configured test command itself on the host, once for that tree,
+after the role has read it (`host_tests`: `auto` by default; `only` when roles should not try; `off` for the
+behaviour before 3.30.0, from `--host-tests` or either profile). **Tests written by a role then run outside its
+sandbox with your environment**, as they do when you run them by hand. Files the run changes in the workspace are put
+back. See [host test runs](paired_session/README.md#host-test-runs-v3300).
+
 If the workspace changes after EXEC approval, the run automatically requests a fresh review of the current
 tree. A repeat stale approval on the same tree HOLDs. A completed gate verdict still applies.
 

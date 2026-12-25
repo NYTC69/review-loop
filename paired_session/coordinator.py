@@ -11,7 +11,7 @@ import argparse
 import calendar
 from collections import Counter
 import copy
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import errno
@@ -171,6 +171,18 @@ SPECIALIST_OPERATOR_TEST_RULE = ('If the configured test fails in your sandbox o
                                  'database or service that cannot start there) and a record above passed it on this exact tree, '
                                  'that record settles the test: do not report that failure as a finding. Any other failure '
                                  'still counts.')   # v3.8.4
+# H8/H9: how a delivery run treats the configured test (`host_tests`), and the one paragraph every role prompt gets for it
+HOST_TEST_MODES = ('auto', 'only', 'off')
+HOST_TEST_PROMPT_END = ('Do not HOLD, report a finding or retry for that reason; an author or finisher completes the change and '
+                        'answers READY. Your other checks are still required.')
+HOST_TEST_PROMPTS = {
+    'auto': '\n\nThe coordinator runs the configured test command itself on the host. If your sandbox cannot run it: ' + HOST_TEST_PROMPT_END,
+    'only': ('\n\nDo not run the configured test command: your sandbox cannot run it, and the coordinator runs it itself on the '
+             'host. ' + HOST_TEST_PROMPT_END),
+}
+HOST_TEST_POLL_SECONDS = 2.0
+HOST_TEST_TREE_CHANGED = ('the workspace changed while the host test run was waiting or running; no result is recorded and the '
+                          'current tree is reviewed first')
 POLISH_WITHDRAW_HOLDS = ('POLISH-Q blockers remain after the fix', 'POLISH-Q fix left the tree unchanged',
                          'POLISH-Q specialist budget exhausted')   # v3.8.4: holds where the operator may withdraw specialist rows
 PROBE_REMOVED = 'permission-probe was removed in v3.7.0; runs do not need it (use resume to continue a held run)'
@@ -2129,37 +2141,52 @@ def workspace_lease_path(workspace: Path) -> Path:
     raise RunLeaseError('cannot locate workspace lease outside the product workspace')
 
 
-@contextmanager
-def workspace_lease(workspace: Path, run_dir: Path):
-    """Allow only one mutating coordinator across run directories for a workspace."""
-    root = Path(workspace).expanduser().resolve()
-    lock_path = workspace_lease_path(root)
+def open_private_lock(lock_path: Path, what: str) -> int:
+    """Open a per-user lock file in its private directory, refusing anything another user could own or replace."""
     lock_dir = lock_path.parent
     try:
         lock_dir.mkdir(mode=0o700)
     except FileExistsError:
         pass
     except OSError as exc:
-        raise RunLeaseError('cannot create workspace lease directory: ' + str(exc)) from exc
+        raise RunLeaseError(f'cannot create {what} directory: ' + str(exc)) from exc
     try:
         private = winplat.check_private_dir(lock_dir)
     except OSError as exc:
-        raise RunLeaseError('cannot inspect workspace lease directory: ' + str(exc)) from exc
+        raise RunLeaseError(f'cannot inspect {what} directory: ' + str(exc)) from exc
     if not private:
-        raise RunLeaseError('workspace lease directory is not a private directory owned by this user')
+        raise RunLeaseError(f'{what} directory is not a private directory owned by this user')
 
     flags = os.O_CREAT | os.O_RDWR | getattr(os, 'O_CLOEXEC', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_BINARY', 0)
     try:
         fd = os.open(lock_path, flags, 0o600)
     except OSError as exc:
-        raise RunLeaseError('cannot open workspace lease: ' + str(exc)) from exc
-    acquired = False
+        raise RunLeaseError(f'cannot open {what}: ' + str(exc)) from exc
     try:
         info = os.fstat(fd)
         if (not winplat.private_file_ok(info) if winplat.IS_WINDOWS else
                 (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                  or stat.S_IMODE(info.st_mode) & 0o077)):
-            raise RunLeaseError('workspace lease path is not a private regular file owned by this user')
+            raise RunLeaseError(f'{what} path is not a private regular file owned by this user')
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def host_test_lock_path() -> Path:
+    """One lock for all host test runs of this user on this machine, beside the workspace leases."""
+    return _workspace_lease_temp_roots()[0] / f'paired-session-workspace-leases-{winplat.user_token()}' / 'host-test.lock'
+
+
+@contextmanager
+def workspace_lease(workspace: Path, run_dir: Path):
+    """Allow only one mutating coordinator across run directories for a workspace."""
+    root = Path(workspace).expanduser().resolve()
+    lock_path = workspace_lease_path(root)
+    fd = open_private_lock(lock_path, 'workspace lease')
+    acquired = False
+    try:
         try:
             winplat.lock_exclusive(fd)
             acquired = True
@@ -3331,6 +3358,21 @@ class TestEvidenceShortfall(ValueError):
     gate reply; WI-GATE1 R2 F9 keeps it out of the gate retry budget)."""
 
 
+class HostTestUnavailable(RuntimeError):
+    """The coordinator's test run did not finish: no result, so the run stops and says why."""
+
+
+class HostTestTreeChanged(RuntimeError):
+    """The tree changed while a host test waited for its turn: nothing is run or recorded until it has been reviewed."""
+
+
+class LocalTestTreeChanged(RuntimeError):
+    """The quality writers' local test found another tree than the one it has to judge: not run, nothing rolled back."""
+    def __init__(self):
+        super().__init__('the workspace changed while the local test waited for its turn; it was not run: inspect the change, '
+                         'then resume or abort')
+
+
 class ReadOnlyTurnVoided(ValueError):
     """D-EFF category A: a reviewer, gate or shadow turn changed the workspace; its verdict is never used."""
     def __init__(self, message: str, restored: bool):
@@ -3617,6 +3659,9 @@ class Coordinator:
                 self.args.max_invocations != self.state['config']['max_invocations']):
             raise ValueError('resume configuration differs: max_invocations')
         explicit = getattr(self.args, 'explicit_role_flags', ())
+        if (self.args.action != 'abort' and getattr(self.args, 'host_tests_explicit', False)
+                and self.args.host_tests != self.state['config'].get('host_tests', 'off')):
+            raise ValueError('resume configuration differs: host_tests')
         if self.args.action == 'abort':
             checked = [key for key in ROLE_EFFORT_DESTS if key in explicit]
             if getattr(self.args, 'max_exec_rounds_explicit', False):
@@ -3968,6 +4013,10 @@ class Coordinator:
                 config.update(usage_context=context, usage_context_source=getattr(self.args, 'usage_context_source', 'profile'))
         if declared := known_failures.declared(workitem):
             config['known_failures'] = declared   # WI-KIF: only a run with a declaration saves the key
+        if saved is None and not getattr(self.args, 'review_report', None):
+            config['host_tests'] = getattr(self.args, 'host_tests', None) or 'auto'
+        elif saved is not None and 'host_tests' in saved:
+            config['host_tests'] = getattr(self.args, 'host_tests', None) or saved['host_tests']
         config['extra_writable_roots'] = self.args.extra_writable_roots = validate_extra_writable_roots(
             getattr(self.args, 'extra_writable_roots', None) or [], self.run_dir)   # fixed at run start; resume uses the recorded list
         return config
@@ -4399,6 +4448,12 @@ class Coordinator:
             if key == 'max_exec_rounds' and not getattr(self.args, 'max_exec_rounds_explicit', False):
                 self.args.max_exec_rounds = value   # WI-GATE1 R1: a run saved under the old default 4 keeps its cap
                 continue
+            if key == 'host_tests':
+                if not getattr(self.args, 'host_tests_explicit', False):
+                    self.args.host_tests = value
+                    continue
+                if self.args.action == 'resume':
+                    continue   # recorded below
             if key == 'skip_quality_polish':
                 if not getattr(self.args, 'skip_quality_polish_explicit', False):
                     self.args.skip_quality_polish = value
@@ -4421,6 +4476,12 @@ class Coordinator:
                     continue   # every other key is still compared before anything is recorded
                 raise ValueError(('role models are fixed for this run: ' if key in ROLE_DESTS else
                                   'resume configuration differs: ') + key)
+        explicit_host = getattr(self.args, 'host_tests_explicit', False)
+        if explicit_host and self.args.action != 'resume' and 'host_tests' not in self.state['config'] and self.args.host_tests != 'off':
+            raise ValueError('resume configuration differs: host_tests')
+        host_change = (self.args.action == 'resume' and explicit_host and not self.state['config'].get('review_report')
+                       and self.args.host_tests != self.state['config'].get('host_tests', 'off'))
+        reseal_host = host_change and self._known_failure_refreeze_bound()   # before anything is mutated or saved
         declared = current_config.get('known_failures', [])
         refreeze_known = (self.args.action == 'resume'   # WI-KIF: the operator changes the declaration only at resume
                           and declared != self.state['config'].get('known_failures', []))
@@ -4441,6 +4502,8 @@ class Coordinator:
                 raise
         if refreeze_known:
             self._refreeze_known_failures(declared, reseal=reseal_known)
+        if host_change:
+            self._change_host_tests(self.args.host_tests, reseal=reseal_host)
         if refreeze_gate_prompt:
             self._refreeze_bundled_gate_prompt()
         if refreeze_commands:
@@ -4474,6 +4537,17 @@ class Coordinator:
         self._refresh_resumed_config_digest()
         self.save()
         self._operator_note("NOTE: the work item's reviewer commands changed; the run uses the new block")
+
+    def _change_host_tests(self, mode: str, reseal: bool) -> None:
+        """H8: an explicit --host-tests on resume replaces the frozen value; the change is recorded."""
+        before = self.state['config'].get('host_tests', 'off')
+        self.state.setdefault('host_tests_changes', []).append(
+            {'time': time.strftime(UTC_FORMAT, time.gmtime()), 'from': before, 'to': mode})
+        self.state['config']['host_tests'] = mode
+        if reseal:
+            self._refresh_resumed_config_digest()
+        self.save()
+        self._operator_note(f'NOTE: host_tests changed from {before} to {mode} (recorded; applies from this resume)')
 
     def _known_failure_refreeze_bound(self) -> bool:
         """WI-KIF R2: whether a known-failure re-freeze may re-seal the role dispatch manifest: the saved manifest and its
@@ -5218,8 +5292,7 @@ class Coordinator:
                 reason += f'\nConfigured test command:\n{self.args.test_command}'
             elif self.state.get('operator_verifications'):
                 records = opv.current_for_acceptance(self, git_snapshot(self.workspace)[0])
-                mismatch = next((row for row in reversed(records)
-                                 if not command_invokes_test(row['command'], self.args.test_command)), None)
+                mismatch = next((row for row in reversed(records) if not self._is_test_command(row['command'])), None)
                 if mismatch:
                     reason += (f". Attached verification {mismatch['id']} command `{mismatch['command']}` does not match "
                                f"the configured test command:\n{self.args.test_command}")
@@ -6744,8 +6817,10 @@ class Coordinator:
             return ('These documentation files are written by the DOCS stage after this review, and the implementer '
                     'must not edit them: ' + ', '.join(reserved) + '. A missing or outdated entry there is not a finding now.'
                     if reserved else '')
+        repair = (' or a delivered test failure' if self._host_mode() != 'off'
+                  and any(row['source'] == 'test-failure' for row in self.open_findings()) else '')
         return ' '.join([*(['Reserved for the DOCS stage; do not edit: ' + ', '.join(reserved) + '.'] if reserved else []),
-                         *(['Written by the DOCS stage; edit only to fix a delivered docs finding: ' +
+                         *([f'Written by the DOCS stage; edit only to fix a delivered docs finding{repair}: ' +
                             ', '.join(sorted(owned)) + '.'] if owned else []),
                          *(['Part of the change under review; edit only to fix a delivered finding: ' +
                             ', '.join(sorted(pre)) + '.'] if pre else [])])
@@ -6755,8 +6830,8 @@ class Coordinator:
             verification = ('Include this exact verification command in the plan; do not run it during PLAN: '
                             + self.args.test_command)
         else:
-            verification = ('Configured verification command (run exactly as written): '
-                            + self.args.test_command)
+            how = 'the coordinator runs it; do not run it' if self._host_mode() == 'only' else 'run exactly as written'
+            verification = f'Configured verification command ({how}): ' + self.args.test_command
         return '\n'.join([
             verification,
             'After READY, the coordinator dispatches the independent reviewer; do not invoke or wait for another model yourself.',
@@ -7580,6 +7655,8 @@ class Coordinator:
         return None
 
     def _latest_completed_test_failure(self, rows: list) -> Optional[dict]:
+        if self._host_mode() == 'only':
+            return None   # a role sandbox run says nothing here; the coordinator's run decides
         row = self._latest_test_observation(rows)
         return row if row and not observed_test_succeeded(row, self.args.test_command, self.known_failures) else None
 
@@ -7598,8 +7675,9 @@ class Coordinator:
             return []
 
         proof = self._test_proof(answer.get('reviewed_snapshot'), result=result)
-        if record := proof.get('operator_test_evidence'):
-            return close(f"operator verification {record}: configured test command "
+        if record := proof.get('operator_test_evidence') or proof.get('coordinator_test_evidence'):
+            who = 'coordinator test run' if 'coordinator_test_evidence' in proof else 'operator verification'
+            return close(f"{who} {record}: configured test command "
                          + ('failed only on declared known failures' if proof.get('inherited_failures') else 'exit 0')
                          + ' on this tree')
         if waiver := proof.get('operator_test_waiver'):
@@ -7806,7 +7884,9 @@ class Coordinator:
         if self.args.test_command is None:
             return ('No test command is configured for this review: do not run tests; mark any claim that needs a test run '
                     'as unverified, and list the read commands you ran in self_run_evidence.')
-        return f'Run this test command exactly as written in one Bash call: {self.args.test_command}' + rule + (notice and '\n' + notice)
+        lead = ('The coordinator runs this test command on the host; do not run it'
+                if self._host_mode() == 'only' else 'Run this test command exactly as written in one Bash call')
+        return f'{lead}: {self.args.test_command}' + rule + (notice and '\n' + notice)
 
     def _refuse_report_accept(self) -> None:
         if self.state['config'].get('review_report'):
@@ -8375,7 +8455,7 @@ class Coordinator:
         carried = opv.carry_docs_only(self, from_trees, tree, sorted(paths), result['sequence'], atomic_json,
                                       by='author') if from_trees else []
         if carried:
-            print(f"NOTE: operator verification {', '.join(carried)} carried over to the author's docs-only change "
+            print(f"NOTE: {opv.actors(self, carried)} verification {', '.join(carried)} carried over to the author's docs-only change "
                   f"({', '.join(sorted(paths)[:10])})")
         return carried
 
@@ -8633,6 +8713,8 @@ class Coordinator:
                                     if bare is not None else None)
         elif command_maximum > LONG_COMMAND_TIMEOUT_MS:   # V319-RULE: its own heading, so it never reads as operator text above it
             parts = parts.append(LONG_COMMAND_RULE_HEADING + command_rule)
+        if (host_mode := self._host_mode()) != 'off':
+            parts = parts.append(HOST_TEST_PROMPTS[host_mode])
         prompt = ''.join(parts)
         if explicit_parts:
             bare_scan = None if parts.bare_before_excerpt is None else parts.bare_before_excerpt + parts.after_excerpt
@@ -9045,7 +9127,8 @@ class Coordinator:
                 receipt['inherited_failures'] = inherited
             if approves_exec and self.args.test_command is None and report_mode:   # LG2-b2
                 receipt['static_untested_approval'] = True
-            elif approves_exec and not (self._report_test_passed(answer) if report_mode else proof):
+            elif (approves_exec and self._host_mode() == 'off'   # otherwise the approval's consumer asks for the evidence
+                    and not (self._report_test_passed(answer) if report_mode else proof)):
                 cause, unfinished = configured_test_shortfall(observed_commands, self.args.test_command)
                 failed = self._latest_completed_test_failure(observed_commands)
                 if failed is None or not (role == 'reviewer' and not fresh and not report_mode):
@@ -9209,6 +9292,11 @@ class Coordinator:
         self.state['next'] = ('reviewer' if self.state.get('rejection_repair') or phase == 'EXEC' and correction
                               and correction.get('author_sequence') == result['sequence'] else self._post_author_next())
         self.state.pop('pending_author_result_sequence', None)
+        if (phase == 'EXEC' and self._host_mode() != 'off'
+                and (failed := self._failed_host_record(git_snapshot(self.workspace)[0]))):
+            self.state['next'] = 'reviewer'
+            return self.hold(TEST_EVIDENCE_HOLD + f". The coordinator's host run {failed['id']} failed on this tree and the "
+                             f"author changed nothing; log: {failed['log_evidence']}")
         if phase == 'PLAN' and self._fast_plan_draft(1):
             issue = self._fast_plan_issue(answer['body'])
             self.state['fast_plan'] = {'outcome': 'fallback' if issue else 'skipped',
@@ -9350,23 +9438,35 @@ class Coordinator:
     def _finish_operator_evidence(self) -> str:
         """FIELD (poker-tools, v3.7.1): the operator's records for this exact tree, so a finisher whose sandbox cannot run the
         configured test (a database that cannot start there) does not HOLD on a check the operator already ran. '' without one."""
-        block = opv.prompt_block(self, git_snapshot(self.workspace)[0], atomic_json)
+        tree = git_snapshot(self.workspace)[0]
+        block = opv.prompt_block(self, tree, atomic_json)
         notice = self._live_test_waiver_notice()
-        return (block and block + '\n' + FINISH_OPERATOR_TEST_RULE) + (notice and '\n' + notice)
+        return (block and self._with_record_rule(tree, block, FINISH_OPERATOR_TEST_RULE)) + (notice and '\n' + notice)
 
     def _specialist_operator_evidence(self, tree: str) -> str:
         """v3.8.4 (poker-tools runs 4c1e6a6d, fe39d674): the operator's records for the reviewed tree, plus the FINISH-style
         rule, so a specialist whose sandbox cannot start the configured test's database does not report that as a blocker.
         '' without one (prompt bytes unchanged)."""
         block = opv.prompt_block(self, tree, atomic_json)
-        return block and block + '\n' + SPECIALIST_OPERATOR_TEST_RULE
+        return block and self._with_record_rule(tree, block, SPECIALIST_OPERATOR_TEST_RULE)
 
     def _exec_author_operator_evidence(self) -> str:
         """v3.8.3 (poker-tools run 9156fede): the operator's records for this exact tree, so an EXEC author whose sandbox cannot
         run the configured test (a local database that cannot start there) does not HOLD again after the operator attached a
         passing run; the next review settles the test-failure row from the same record. '' without one (prompt bytes unchanged)."""
-        block = opv.prompt_block(self, git_snapshot(self.workspace)[0], atomic_json).strip()
-        return '\n'.join(filter(None, [block and block + '\n' + EXEC_AUTHOR_OPERATOR_TEST_RULE, self._live_test_waiver_notice()]))
+        tree = git_snapshot(self.workspace)[0]
+        block = opv.prompt_block(self, tree, atomic_json).strip()
+        return '\n'.join(filter(None, [block and self._with_record_rule(tree, block, EXEC_AUTHOR_OPERATOR_TEST_RULE),
+                                       self._live_test_waiver_notice()]))
+
+    def _with_record_rule(self, tree: str, block: str, rule: str) -> str:
+        """The block, with the rule about a passing record unless every current record of this tree is a failed host run."""
+        rows = [row for row in self.state.get('operator_verifications', [])
+                if row['status'] == 'current' and row['tree_sha256'] == tree]
+        if rows and all(row.get('actor') == 'coordinator' and row['exit_code'] != 0 and not self._record_inherited(row)
+                        for row in rows):
+            return block
+        return block + '\n' + rule
 
     def worktree_finish_turn(self) -> None:
         """ADR-11 FINISH: a fresh author session in the live worktree; a tree change reopens EXEC review + gate."""
@@ -9374,7 +9474,8 @@ class Coordinator:
         result = self._lifecycle_writer(request, 'finisher', lambda: worktree_lifecycle.finish_prompt(
             (self.context / 'plan.md').read_text(encoding='utf-8'), self.args.test_command,
             ' '.join(filter(None, [self._docs_reserved_note(), LONG_COMMAND_RULE])),
-            bool(self.state.get('review_only'))) + self.operator_rulings_prompt('author') + self._finish_operator_evidence())   # V317-B3
+            bool(self.state.get('review_only')), host_only=self._host_mode() == 'only')
+            + self.operator_rulings_prompt('author') + self._finish_operator_evidence())   # V317-B3
         self.render(result, 'finisher', 'FINISH')
         answer = result['answer']
         receipt = {**request, 'status': 'HOLD' if answer['status'] == 'HOLD' else 'READY',
@@ -9516,7 +9617,7 @@ class Coordinator:
             from_trees = {request['candidate_oid'], *([writer['snapshot_before']] if writer.get('snapshot_before') else [])}
             if carried := opv.carry_docs_only(self, from_trees, tree, changed, sequence, atomic_json):
                 receipt['opv_carried'] = carried
-                print(f"NOTE: operator verification {', '.join(carried)} carried over to the DOCS tree "
+                print(f"NOTE: {opv.actors(self, carried)} verification {', '.join(carried)} carried over to the DOCS tree "
                       f"(docs-only change: {', '.join(changed[:10])})")
         opv.void_stale(self, tree, atomic_json)   # any other change voids them, as after every author turn
         owned = self._docs_owned()
@@ -9531,6 +9632,8 @@ class Coordinator:
                 self.state['lifecycle']['docs_recheck'] = {'request_id': request['request_id'], 'tree': tree}
                 self.save()
             review = self._docs_review_turn(tree, sorted({*changed, *owned}), recheck=recheck)
+            if review.get('test_failure') or review.get('tree_changed'):
+                return self._docs_host_route(receipt, tree, [*changed, *owned], review)
             if recheck and result is None:
                 review['operator_recheck'] = True   # legacy marker for the route with no recorded writer
             receipt['review'] = review
@@ -9674,6 +9777,24 @@ class Coordinator:
         self.progress('docs-operator-change', paths=paths[:20])
         return True
 
+    def _docs_host_route(self, receipt: dict, tree: str, paths, review: dict) -> None:
+        """Leave DOCS for EXEC (a new epoch): a failed host run goes to the author, never to the docs writer; a tree that
+        changed during the wait goes to the reviewer. DOCS keeps the allowlist paths it wrote or had under review, so the
+        author may repair them and the next DOCS pass accepts them."""
+        manifest, allow = dict(git_snapshot(self.workspace)[1]), set(self._docs_allowlist())
+        written = {**receipt.get('docs_written', {}), **{path: manifest.get(path) for path in paths if path in allow}}
+        life = lifecycle_spine.complete(self.state['lifecycle'], {
+            **receipt, 'status': 'READY', 'output_oid': tree, 'docs_written': written, 'route': 'EXEC',
+            'review': {key: value for key, value in review.items() if key not in ('test_failure', 'tree_changed')}})
+        for key in ('writer_git', 'docs_feedback', 'docs_recheck', 'docs_skip', 'docs_only'):
+            life.pop(key, None)
+        life['docs_owned'] = {**life.get('docs_owned', {}), **written}
+        self.state['lifecycle'] = {**life, 'stage': 'EXEC', 'epoch': life['epoch'] + 1, 'candidate_oid': None}
+        if review.get('test_failure'):
+            return self._route_host_failure(review['test_failure'], review['sequence'])
+        self.state.update(phase='EXEC', next='reviewer', pending_reviewer_result_sequence=None, delivered_review='')
+        self.save()
+
     def _docs_beyond_cap(self, request: dict, tree: str, need: int = 1, docs: bool = True):
         """WI-DOCSFIX (AC3): False while the DOCS cap has room for the next `need` calls (WI-POSTGATE: a docs writer needs 2,
         itself and its review). Beyond it, no docs writer runs, but one docs review of a tree with docs to review that no
@@ -9761,6 +9882,9 @@ class Coordinator:
                 self._docs_spent(request, changed)
                 return True
             receipt['sequence'] = review['sequence']
+            if review.get('test_failure') or review.get('tree_changed'):
+                self._docs_host_route(receipt, tree, changed, review)
+                return True
         revise = bool(review) and review['status'] != 'APPROVE'
         reason = (None if revise or not (blocking := self.blocking_open_findings()) else
                   'DOCS cannot advance with open blocking findings: ' + ', '.join(row['id'] for row in blocking))
@@ -9807,6 +9931,9 @@ class Coordinator:
             if self.blocking_open_findings():   # open blocker keeps today's HOLD (it needs the EXEC reviewer, not DOCS)
                 raise
             return self._docs_spent(request, paths)
+        if review.get('test_failure') or review.get('tree_changed'):
+            return self._docs_host_route({**request, 'status': 'READY', 'output_oid': tree, 'sequence': review['sequence'],
+                                                  'docs_paths': paths, 'docs_written': {}, 'docs_only': True}, tree, paths, review)
         blocking = self.blocking_open_findings()
         route = ('DOCS' if review['status'] != 'APPROVE' else 'EXEC' if blocking else 'SECURITY')
         self.state['lifecycle'] = lifecycle_spine.complete(self.state['lifecycle'], {
@@ -9869,26 +9996,42 @@ class Coordinator:
         findings = [row for row in findings if row not in backlog]
         blocking = [row for row in findings if blocks_by_severity(row)]   # v3.8.1: the security tag alone does not block
         proof = self._test_proof(tree, turn, result=result)
+        host_mode, host_failed, demanded = self._host_mode(), [], True
+        if host_mode != 'off':
+            disposed = {item.get('id') for item in answer.get('prior_findings') or []
+                        if item.get('disposition') in ('fixed', 'withdrawn')} & {row['id'] for row in owned}
+            demanded = not blocking and not any(row['source'] != 'test-failure' and row['id'] not in disposed
+                                                for row in self.blocking_open_findings())   # H5
+            if demanded and not proof:
+                try:
+                    proof, host_failed = self._host_evidence(tree, result, DOCS_TEST_SHORTFALL, current=turn, check_blocking=False)
+                except HostTestTreeChanged as exc:
+                    print(f'NOTE: {exc}')
+                    return {'sequence': result['sequence'], 'status': 'REVISE', 'tree_changed': True, 'finding_ids': []}
+        unproven = demanded and not proof and not host_failed
         if owned:
             ledger = copy.deepcopy(self.state['finding_ledger'])
             try:
                 if missing := self.apply_dispositions(answer.get('prior_findings') or [], result['sequence'],
-                                                      [row['id'] for row in owned], None, validate_only=not proof):
+                                                      [row['id'] for row in owned], None, validate_only=unproven):
                     raise RuntimeError(', '.join(missing))
             except (RuntimeError, ValueError) as exc:
                 self.state['finding_ledger'] = ledger   # a malformed answer leaves no partial disposition
                 raise RuntimeError(f'docs reviewer omitted dispositions for open docs rows ({exc}); resume reviews again') from exc
         self._save_test_evidence(turn, proof, validated=True)
-        if not proof:
+        if unproven:
             cause, unfinished = configured_test_shortfall(answer.get('observed_commands', []), self.args.test_command)
             raise RuntimeError(DOCS_TEST_SHORTFALL
                                + (cause or (' (the configured test was not observed to completion: no exit status when the '
                                               'turn ended)' if unfinished else '')) + '; resume reviews again')
+        if proof and host_mode != 'off':   # a passing run of this tree, whoever ran it
+            self._close_test_failures(result['sequence'], 'a passing run of the configured test on this tree')
         self.record_findings('docs-reviewer', 'DOCS', result['sequence'], findings)   # the EXEC reviewer or the next docs review disposes them
         self.add_run_backlog('docs-reviewer', 'DOCS', result['sequence'], backlog)
         self.render({**result, 'answer': answer}, 'docs-reviewer', 'DOCS')
         still = [row for row in self.open_findings() if row['id'] in {item['id'] for item in owned} and blocks_by_severity(row)]
-        return {'sequence': result['sequence'], 'status': 'REVISE' if blocking or still else 'APPROVE', 'observed_test': self._observed_test(answer),
+        return {'sequence': result['sequence'], 'status': 'REVISE' if blocking or still or host_failed else 'APPROVE',
+                **({'test_failure': host_failed} if host_failed else {}), 'observed_test': self._observed_test(answer),
                 'finding_ids': [row['id'] for row in self.state['finding_ledger']
                                 if row.get('source') == 'docs-reviewer' and row.get('origin_round') == result['sequence']],
                 **({'budget_recheck': True} if recheck else {}), **self._test_provenance(proof, result['sequence'])}
@@ -10104,14 +10247,194 @@ class Coordinator:
         """S3 R2 F10: before dispatch, recheck the evidence used by an EXEC approval that reused a test result."""
         receipt = next((turn for turn in self.state.get('turns', []) if turn.get('sequence') == reviewed), None)
         return bool(self.args.test_command and (self.state.get('replan') or receipt and any(
-                        receipt.get(key) for key in ('operator_test_evidence', 'reused_test_evidence', 'operator_test_waiver')))
+                        receipt.get(key) for key in ('operator_test_evidence', 'coordinator_test_evidence', 'reused_test_evidence',
+                                                     'operator_test_waiver')))
                     and not self._test_proof(git_snapshot(self.workspace)[0]))
+
+    def _host_mode(self) -> str:
+        """auto, only or off for this run; off for a report, without an explicitly configured test command (the built-in
+        default is never run on the host) and for a run saved without the setting."""
+        state = getattr(self, 'state', None) or {}
+        config = state.get('config') or {}
+        if config.get('review_report') or not self.args.test_command or not state.get('test_command_explicit'):
+            return 'off'
+        return config.get('host_tests', 'off')
+
+    def _is_test_command(self, command: str) -> bool:
+        return command == self.args.test_command or command_invokes_test(command, self.args.test_command)
+
+    def _failed_host_record(self, tree) -> Optional[dict]:
+        """The coordinator's run of this exact tree, when it failed and no later record of the test command replaced it."""
+        rows = opv.current_test_records(self, tree, self._is_test_command)
+        row = rows[-1] if rows else None
+        if not row or row.get('actor') != 'coordinator' or row['exit_code'] == 0 or self._record_inherited(row):
+            return None
+        return row
+
+    def _close_test_failures(self, sequence: int, evidence: str) -> None:
+        opened = [row for row in self.open_findings() if row['source'] == 'test-failure']
+        for row in opened:
+            row['status'] = 'fixed'
+            row['status_history'].append({'round': sequence, 'status': 'fixed', 'evidence': evidence})
+            self._progress_finding(row)
+        if opened:
+            self.write_ledger()
+
+    def _host_evidence(self, tree: str, result: dict, stop_prefix: str = TEST_EVIDENCE_HOLD, *, current: Optional[dict] = None,
+                       check_blocking: bool = True, need_record: bool = False) -> tuple[dict, list]:
+        """H1/H2/H5: a role read `tree` and would approve it. (passing proof, []) or ({}, the test-failure finding rows);
+        ({}, []) when no host run applies. Raises HostTestUnavailable when the run did not finish. `need_record`: a role's
+        sandbox run failed, so another role's sandbox pass alone does not settle an approval."""
+        proof = self._test_proof(tree, current, result=result)
+        if self._host_mode() == 'off' or not tree or (proof and not (need_record and 'reused_test_evidence' in proof)):
+            return proof, []
+        if git_snapshot(self.workspace)[0] != tree:
+            return proof, []   # not the tree the role read
+        records = opv.current_test_records(self, tree, self._is_test_command)
+        if any(row.get('actor', 'operator') == 'operator' for row in records):
+            return proof, []   # the operator's record takes precedence over a new host run
+        if check_blocking and any(row['source'] != 'test-failure' for row in self.blocking_open_findings()):
+            return proof, []
+        record = records[-1] if records else self._run_host_test(tree, stop_prefix)   # once for this tree
+        if record['exit_code'] != 0 and not self._record_inherited(record):
+            return {}, self._host_failure_findings(record, result['sequence'])
+        self._close_test_failures(result['sequence'], f"coordinator test run {record['id']}: the configured test passed on this tree")
+        proof = self._test_proof(tree, current, result=result)
+        if turn := next((row for row in self.state.get('turns', []) if row.get('sequence') == result['sequence']), None):
+            self._save_test_evidence(turn, proof)
+        return proof, []
+
+    def _host_failure_findings(self, record: dict, sequence: int) -> list[dict]:
+        marker = f"({record['id']})"
+        opened = [row for row in self.open_findings() if row['source'] == 'test-failure']
+        if same := [row for row in opened if marker in row['summary']]:
+            return same
+        self._close_test_failures(sequence, f"replaced by coordinator test run {record['id']} of the current tree")
+        text = Path(record['log_evidence']).read_text(encoding='utf-8', errors='replace')
+        tail = '' if record.get('omit_log_tail') else '\n'.join(text[-2000:].splitlines()[-10:])
+        finding = {'severity': 'MAJOR', 'source': 'test-failure', 'file': '', 'category': 'correctness',
+                   'reachability': 'the configured test command fails on this tree',
+                   'summary': (f"the configured test command fails in the coordinator's host run {marker} "
+                               f"(exit status {record['exit_code']})"),
+                   'failure_scenario': ('the configured tests do not pass; repair the failure. Log of the run: '
+                                        + record['log_evidence'] + known_failures.undeclared_text(text, self.known_failures)
+                                        + (':\n' + tail if tail else ''))}
+        index = sum(row['source'] == 'test-failure' and row['origin_round'] == sequence for row in self.state['finding_ledger'])
+        return self.record_findings('test-failure', 'EXEC', sequence, [finding], [index])
+
+    def _route_host_failure(self, rows: list, sequence: int):
+        """H2: a failed host run outside the reviewer's own verdict goes to the author in the ordinary round."""
+        self.set_effective_verdict('REVISE')
+        self.state.pop('pending_exec_split', None)
+        self.state.update(phase='EXEC', next='author', pending_reviewer_result_sequence=None, delivered_review=json.dumps({
+            'source': 'test-failure', 'status': 'REVISE',
+            'findings': [{key: row.get(key, '') for key in ('id', 'severity', 'file', 'summary', 'failure_scenario')}
+                         for row in rows]}, ensure_ascii=False))
+        if self.state['exec_rounds'] >= self.exec_round_limit():
+            return self.round_limit_hold(self._exec_limit_reason())
+        self.save()
+
+    def _run_host_test(self, tree: str, stop_prefix: str) -> dict:
+        """H1/H6: run the configured test on the host for this tree, put back what it changed and store the record."""
+        log = None
+        def unavailable(why):
+            raise HostTestUnavailable(f"{stop_prefix}. The coordinator's host run of the configured test did not finish: {why}"
+                                      + (f'; log: {log}' if log else '') + '; resume runs it again')
+        if issue := self._wi_deadline_issue():
+            unavailable(issue)
+        sequence = self.state['sequence']
+        number = len(list(self.evidence.glob(f'{sequence:03d}-host-test-*.log'))) + 1
+        with self._host_test_turn(unavailable):
+            keep = self.internal / 'readonly' / f'{sequence:03d}-host-test-{number}'
+            try: recorded = readonly_guard.capture(self.workspace, keep)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                unavailable(f'the workspace could not be recorded before the run ({type(exc).__name__}: {exc})')
+            if git_snapshot(self.workspace)[0] != tree:   # H5: the wait is long; only the tree a role read is run
+                shutil.rmtree(keep, ignore_errors=True)
+                raise HostTestTreeChanged(HOST_TEST_TREE_CHANGED)
+            log = self.evidence / f'{sequence:03d}-host-test-{number}.log'
+            self.progress('host-test', state='running', log=str(log))
+            try:
+                code, reason = self._run_test_command(log, self.args.exec_turn_timeout, 'host')
+            finally:   # an interrupt or `stop` too
+                self._put_back_after_host_test(recorded, keep, tree, sequence)
+        if not reason and code in (126, 127):
+            reason = f'the command could not be started (exit {code})'
+        elif not reason and code < 0:
+            reason = f'the command was killed by signal {-code}'
+        if reason:
+            self.progress('host-test', state='did not finish', detail=reason)
+            unavailable(reason)
+        if git_snapshot(self.workspace)[0] != tree:   # H4: a result is only ever bound to the tree it ran on
+            raise HostTestTreeChanged(HOST_TEST_TREE_CHANGED)
+        record = opv.record_run(self, self.args.test_command, code, log, tree, atomic_json)
+        self.progress('host-test', state=f"run by the coordinator: exit {code}", record=record['id'])
+        return record
+
+    def _put_back_after_host_test(self, recorded: dict, keep: Path, tree: str, sequence: int) -> None:
+        diff = self.evidence / f'{keep.name}.workspace-change.diff'
+        try:
+            moved = (readonly_guard.moved(self.workspace, recorded)
+                     or readonly_guard.state(self.workspace, keep)['tree'] != recorded['tree'])
+            why = None
+            if moved:
+                readonly_guard.evidence(self.workspace, recorded, keep, diff)
+                why = readonly_guard.restore(self.workspace, recorded, keep)
+                if why is None and git_snapshot(self.workspace)[0] != tree: why = 'the tree still differs after the restore'
+        except Exception as exc:
+            moved, why = True, f'{type(exc).__name__}: {exc}'
+        if why:
+            self._record_unrestored({'sequence': sequence, 'role': 'host-test', 'snapshot': tree,
+                                     'marks': {key: recorded[key] for key in ('head', 'branch', 'index')}},
+                                    self.workspace, recorded, reason=why, evidence=str(diff))
+            raise RuntimeError(f'the files the host test run changed could not be put back ({why}); restore them by hand, see {diff}')
+        if moved:
+            print(f'NOTE: the host test run changed the workspace; the files were put back (diff: {diff})')
+            self.progress('host-test', state='workspace put back', diff=str(diff))
+        shutil.rmtree(keep, ignore_errors=True)
+
+    @contextmanager
+    def _host_test_turn(self, unavailable):
+        """H7: one host test at a time for this user on this machine, then the optional load limit; the wait is bounded."""
+        bound = self.args.exec_turn_timeout
+        deadline = time.monotonic() + bound
+        try: fd = open_private_lock(host_test_lock_path(), 'host test lock')
+        except RunLeaseError as exc: unavailable(str(exc))
+        acquired = False
+        def pause(waiting: list, state: str, why: str) -> None:
+            if not waiting:
+                self.progress('host-test', state=state)
+                waiting.append(True)
+            if (left := deadline - time.monotonic()) <= 0:
+                unavailable(f'{why} after {bound} s')
+            time.sleep(min(HOST_TEST_POLL_SECONDS, left))
+        try:
+            waiting = []
+            while not acquired:
+                try:
+                    winplat.lock_exclusive(fd)
+                    acquired = True
+                except BlockingIOError:
+                    pause(waiting, 'waiting for another host test to end', 'another host test still held the lock')
+            if (limit := getattr(self.args, 'host_test_max_load', None)) is not None:
+                if not hasattr(os, 'getloadavg'):
+                    print('NOTE: this system reports no load average; host_test_max_load is ignored')
+                else:
+                    waiting = []
+                    while os.getloadavg()[0] > limit:
+                        pause(waiting, f'waiting for the load average to reach {limit} or less',
+                              f'the load average stayed above {limit}')
+            yield
+        finally:
+            if acquired:
+                winplat.unlock(fd)
+            os.close(fd)
 
     def _operator_test_record(self, tree):
         """The operator record that settles the EXEC configured-test check for this exact tree, or None (never in report mode)."""
         if self.state.get('config', {}).get('review_report') or not self.args.test_command:
             return None
-        return opv.passing_test_record(self, tree, lambda command: command_invokes_test(command, self.args.test_command),
+        return opv.passing_test_record(self, tree, self._is_test_command,
                                        accepts=(lambda row: row['exit_code'] == 0 or bool(self._record_inherited(row)))
                                        if self.known_failures else None)
 
@@ -10129,8 +10452,8 @@ class Coordinator:
         of the configured test on the same tree whose failing ids include an undeclared one, when the observing turn
         started after the attachment (attach needs an idle run); a turn without a start time counts as later. A passing
         record and an unparsed sandbox failure keep their v3.20 behaviour."""
-        if not row or record.get('exit_code') == 0:
-            return False
+        if not row or record.get('exit_code') == 0 or record.get('actor') == 'coordinator':
+            return False   # the coordinator's host result is never replaced by a role's sandbox run
         failed = known_failures.failing_ids(row.get('output'), self.known_failures)
         if failed is None or failed <= set(self.known_failures):
             return False
@@ -10145,6 +10468,10 @@ class Coordinator:
         command = self.args.test_command
         if not tree or not command or self.state.get('config', {}).get('review_report'):
             return {}
+        mode = self._host_mode()
+        if mode != 'off' and self._failed_host_record(tree):   # a sandbox pass does not override a failed host run
+            waiver = self._test_waiver(tree)
+            return {'operator_test_waiver': waiver['id']} if waiver else {}
         record = self._operator_test_record(tree)
         turns = self.state.get('turns', [])
         if current is not None and not any(turn is current for turn in turns):
@@ -10153,7 +10480,7 @@ class Coordinator:
         if result is not None:
             current_sequence = result['sequence']
         observation, source, observer = None, None, None
-        for turn in reversed(turns):
+        for turn in reversed(turns) if mode != 'only' else ():
             sequence = turn.get('sequence')
             # Qualify a review with the evidence available when it finished, including on replay.
             if type(sequence) is not int or (result is not None and sequence > current_sequence):
@@ -10195,7 +10522,8 @@ class Coordinator:
             waiver = self._test_waiver(tree)
             return {'operator_test_waiver': waiver['id']} if waiver else {}
         inherited = self._record_inherited(record)
-        return {'operator_test_evidence': record['id'], **({'inherited_failures': inherited} if inherited else {})}
+        key = 'coordinator_test_evidence' if record.get('actor') == 'coordinator' else 'operator_test_evidence'
+        return {key: record['id'], **({'inherited_failures': inherited} if inherited else {})}
 
     @staticmethod
     def _test_provenance(proof: dict, sequence: int) -> dict:
@@ -10219,7 +10547,8 @@ class Coordinator:
             provenance = {**provenance, 'test_evidence_validated': True}
         if all(turn.get(key) == value for key, value in provenance.items()):
             return
-        for key in ('operator_test_evidence', 'reused_test_evidence', 'operator_test_waiver', 'inherited_failures'):
+        for key in ('operator_test_evidence', 'coordinator_test_evidence', 'reused_test_evidence', 'operator_test_waiver',
+                    'inherited_failures'):
             turn.pop(key, None)
         turn.update(provenance)
         atomic_json(self.evidence / f"{turn['sequence']:03d}-{turn['phase'].lower()}-{turn['role']}.receipt.json", turn)
@@ -11149,6 +11478,8 @@ class Coordinator:
             input_oid = (marker.get('simplifier') or {}).get('output_oid') if writer == 'test-writer' else None
             input_oid = input_oid or marker['base_oid']
             if git_snapshot(self.workspace)[0] != input_oid:
+                if marker.get('baseline_stopped') and 'baseline' not in marker:
+                    raise LocalTestTreeChanged()   # a resume stays stopped until the edit is taken back
                 raise RuntimeError(f'POLISH-Q {writer}: the tree differs from its input {input_oid[:12]}; inspect, then abort')
             if 'base_capture' not in marker:   # §2: the restore point of a whole-group rollback, taken before the baseline
                 marker['base_capture'] = self._writer_capture(self.internal / 'writers' / f"{life['epoch']}-base")
@@ -11162,7 +11493,8 @@ class Coordinator:
         paths = self._changed_paths()
         paths = paths if writer == 'simplifier' else [path for path in paths if worktree_lifecycle.is_test_path(path)]
         prompt = lambda: (worktree_lifecycle.writer_prompt(writer, self._simplifier_body() if writer == 'simplifier' else '',
-                                                           paths, self.args.test_command, self._docs_reserved_note())
+                                                           paths, self.args.test_command, self._docs_reserved_note(),
+                                                           host_only=self._host_mode() == 'only')
                           + '\n' + LONG_COMMAND_RULE + self.operator_rulings_prompt('author')
                           + opv.prompt_block(self, git_snapshot(self.workspace)[0], atomic_json))
         result, state = None, None
@@ -11197,10 +11529,13 @@ class Coordinator:
         output = git_snapshot(self.workspace)[0]
         if state is None:
             self.render(result, writer, 'POLISH-Q')
+            # What is judged, and what the local test runs, is the tree the writer's turn ended with, also after a resume.
+            if result['answer']['status'] != 'HOLD' and output != result['snapshot']:
+                raise LocalTestTreeChanged()
             state = ('no-op' if output == leg['input_oid'] else 'rolled-back:hold' if result['answer']['status'] == 'HOLD' else
                      'rolled-back:boundary' if self._writer_boundary(leg) else
                      'rolled-back:tests' if self._test_cases_dropped(leg) else   # F1: no test case may disappear
-                     'wrote' if self._writer_local_check(writer) else 'rolled-back:tests')
+                     'wrote' if self._writer_local_check(writer, result['snapshot']) else 'rolled-back:tests')
         evidence = (self._writer_rollback(writer, leg, (result or {}).get('sequence'))
                     if output != leg['input_oid'] and state != 'wrote' else None)
         receipt = {**request, 'status': 'READY', 'output_oid': git_snapshot(self.workspace)[0], 'writer_state': state,
@@ -11264,17 +11599,20 @@ class Coordinator:
                               cwd=self.workspace, capture_output=True, check=True).stdout
         return len(TEST_CASE_RE.findall(data.decode(errors='replace')))
 
-    def _writer_local_check(self, writer: str) -> Optional[bool]:
+    def _writer_local_check(self, writer: str, tree: str) -> Optional[bool]:
         """§2 local check after a changed READY turn: True keeps the write (the replay follows), False rolls it back
         (`rolled-back:tests`). The run is recorded on the leg and in the writer's marker row."""
-        run = self.state['lifecycle']['writer_leg']['test'] = self._test_run(writer)
+        run = self.state['lifecycle']['writer_leg']['test'] = self._test_run(writer, tree)
         self.save()
         return run['passed']
 
     def _green_baseline(self, marker: dict) -> bool:
         """§3 green baseline: the test command runs once on base_oid before the first writer. A fail, a timeout or a
         changed tree (restored from base_capture first) skips every queued writer as `skipped:no-green-baseline`."""
-        run = marker['baseline'] = self._test_run('baseline')
+        try: run = marker['baseline'] = self._test_run('baseline', marker['base_oid'])
+        except LocalTestTreeChanged:
+            marker['baseline_stopped'] = True
+            raise
         if run['tree_changed']:
             self._writer_rollback('baseline', {'capture': marker['base_capture'], 'input_oid': marker['base_oid']}, None)
         if run['passed']:
@@ -11289,12 +11627,12 @@ class Coordinator:
         self.save()
         return False
 
-    def _test_run(self, label: str) -> dict:
-        """§2 local test executor (no model call, no invocation): the explicitly configured test command under /bin/sh -c (Git Bash -c on Windows)
-        in the workspace, bounded by the run's --timeout, its output in evidence; only the exit code counts, and a run
-        that changes the live tree (tracked or untracked non-ignored files) fails."""
-        log = self.evidence / f"{self.state['sequence']:03d}-polish-q-{label}-test.log"
-        before, code, reason = git_snapshot(self.workspace)[0], None, ''
+    def _run_test_command(self, log: Path, timeout: int, tag: str,
+                          started: Optional[list] = None) -> tuple[Optional[int], str]:
+        """The configured test under /bin/sh -c (Git Bash -c on Windows) in the workspace with the operator's environment,
+        output to `log`: (exit code, '') or (None or the code, why it did not finish). The whole process group ends with the
+        run, on a time-out, an interrupt or `stop` too."""
+        code, reason = None, ''
         try:
             with open(log, 'wb') as out:
                 shell = '/bin/sh'
@@ -11303,21 +11641,54 @@ class Coordinator:
                     if not shell:
                         raise FileNotFoundError('Git for Windows is required for local tests; install it or set '
                                                 'CLAUDE_CODE_GIT_BASH_PATH to its bash.exe')
-                # Non-login -c matches the Bash tool: do not source login profiles or replace the inherited PATH.
-                proc, job = winplat.spawn_group([shell, '-c', self.args.test_command], f'{self.run_dir.name}-test-{label}',
-                                                cwd=self.workspace, stdout=out, stderr=subprocess.STDOUT,
-                                                stdin=subprocess.DEVNULL, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+                proc = None
                 try:
-                    code = proc.wait(timeout=self.args.timeout)
-                except subprocess.TimeoutExpired:
-                    reason = f'timed out after {self.args.timeout}s'
+                    DETACH_TURN['spawning'] = True
+                    try:   # Non-login -c matches the Bash tool: do not source login profiles or replace the inherited PATH.
+                        proc, job = winplat.spawn_group([shell, '-c', self.args.test_command], f'{self.run_dir.name}-test-{tag}',
+                                                        cwd=self.workspace, stdout=out, stderr=subprocess.STDOUT,
+                                                        stdin=subprocess.DEVNULL, env={**os.environ, 'PYTHONDONTWRITEBYTECODE': '1'})
+                        DETACH_TURN['group'] = proc.pid
+                        if started is not None: started.append(True)
+                    finally:
+                        DETACH_TURN['spawning'] = False
+                        if DETACH_TURN.pop('stop', False):
+                            stop_turn_group()
+                    try:
+                        code = proc.wait(timeout=timeout)
+                    except subprocess.TimeoutExpired:
+                        reason = f'timed out after {timeout}s'
                 finally:   # before the snapshot: no leftover child of the command (a test server) may change the tree later
-                    try: winplat.kill_group(proc.pid, job)
-                    except (ProcessLookupError, PermissionError): pass   # the group is already gone
-                    proc.wait()
+                    DETACH_TURN['group'] = None
+                    if proc is not None:
+                        try: winplat.kill_group(proc.pid, job)
+                        except (ProcessLookupError, PermissionError): pass   # the group is already gone
+                        proc.wait()
         except OSError as exc:
             reason = f'could not run: {exc}'
+        return code, reason
+
+    def _test_run(self, label: str, tree: Optional[str] = None) -> dict:
+        """§2 local test executor (no model call, no invocation): the explicitly configured test command under /bin/sh -c (Git Bash -c on Windows)
+        in the workspace, bounded by the run's --timeout, its output in evidence; only the exit code counts, and a run
+        that changes the live tree (tracked or untracked non-ignored files) fails."""
+        log = self.evidence / f"{self.state['sequence']:03d}-polish-q-{label}-test.log"
+        before, code, reason, started = git_snapshot(self.workspace)[0], None, '', []
+        if tree is not None and before != tree:
+            raise LocalTestTreeChanged()
+        def unavailable(why):
+            raise HostTestUnavailable(why)
+        try:
+            waits = self._host_mode() != 'off'
+            with self._host_test_turn(unavailable) if waits else nullcontext():
+                if waits and git_snapshot(self.workspace)[0] != before:   # neither run nor rolled back: it may be your edit
+                    raise LocalTestTreeChanged()
+                code, reason = self._run_test_command(log, self.args.timeout, label, started)
+        except HostTestUnavailable as exc:
+            reason = f'could not run: {exc}'
         changed = git_snapshot(self.workspace)[0] != before
+        if changed and not started:   # no command ran, so the change is not its own: keep it
+            raise LocalTestTreeChanged()
         inherited = (self.known_failures and not reason and not changed and type(code) is int and code != 0   # WI-KIF
                      and inherited_test_run({'command': str(self.args.test_command), 'exit_code': code,
                                              'output': log.read_text(encoding='utf-8', errors='replace')},
@@ -12174,7 +12545,7 @@ class Coordinator:
                 correction += '; return exactly the requested dispositions.'
             if retry_empty:
                 correction += ' If you approve, list the checks you actually ran in self_run_evidence.'
-                if self.args.test_command:
+                if self.args.test_command and self._host_mode() != 'only':
                     correction += ' Rerun the configured test command and report it in self_run_evidence.'
             retry = {'phase': phase, 'rejected_sequence': result['sequence'], 'correction': correction}
             self.state['reviewer_retry'] = retry
@@ -12201,16 +12572,23 @@ class Coordinator:
         shadow = None
         writer_replay = (self.state.get('lifecycle') or {}).get('writer_replay')   # D09 §2: the replay epoch, if any
         replaying = bool(writer_replay) and writer_replay['epoch'] == (self.state.get('lifecycle') or {}).get('epoch')
-        failures = (self._test_failure_findings(result)
-                    if phase == 'EXEC' and not self.state['config'].get('review_report') else [])
+        leak = self._author_delta_history(phase, result['sequence'], replaying)   # FIELD-31: before the fresh roles see it
+        secrets = self._secret_scan_findings(phase, result['sequence']) if phase == 'EXEC' else []   # V312-S: every route
+        host_mode = self._host_mode()
+        host_failed = []
+        if (phase == 'EXEC' and host_mode != 'off' and not leak and not secrets and not ruling and answer['self_run_evidence']
+                and (answer['status'] == 'APPROVE' or self._advisory_review(answer, reviewer_findings_advisory))):
+            host_failed = self._host_evidence(answer.get('reviewed_snapshot'), result)[1]   # H1: the reviewer would approve
+        failures = host_failed or (self._test_failure_findings(result)
+                                   if phase == 'EXEC' and not self.state['config'].get('review_report') else [])
         if failures:
             answer['full_review'].extend(failures)
             answer['status'] = 'REVISE'
-        if leak := self._author_delta_history(phase, result['sequence'], replaying):   # FIELD-31: before the fresh roles see it
+        if leak:
             answer['full_review'].extend(leak)
             if answer['status'] == 'APPROVE':
                 answer['status'] = 'REVISE'
-        if secrets := self._secret_scan_findings(phase, result['sequence']) if phase == 'EXEC' else []:   # V312-S: every route
+        if secrets:
             answer['full_review'].extend(secrets)
             if answer['status'] == 'APPROVE':
                 answer['status'] = 'REVISE'
@@ -12253,12 +12631,20 @@ class Coordinator:
                 if answer['status'] == 'APPROVE':
                     answer['status'] = 'REVISE'
             self.render(shadow, 'shadow', phase)
+            if (host_mode != 'off' and not ruling
+                    and (answer['status'] == 'APPROVE' or self._advisory_review(answer, reviewer_findings_advisory))):
+                row = self._latest_completed_test_failure(shadow['answer'].get('observed_commands', []))
+                if rows := self._host_evidence(shadow_snapshot, shadow, need_record=bool(row))[1]:
+                    answer['full_review'].extend(rows)
+                    answer['status'] = 'REVISE'
+                    failures = host_failed = rows
             if converge:
                 shadow_answer = shadow['answer']
                 shadow_proof = (self._report_test_passed(shadow_answer) if self.state['config'].get('review_report') else
                                 self._test_proof(shadow_snapshot, result=shadow))
                 if (self._latest_completed_test_failure(shadow_answer.get('observed_commands', []))
-                        and not shadow_proof):
+                        and not shadow_proof
+                        and not (host_mode != 'off' and self.blocking_open_findings())):   # H5: the findings go to the author
                     self.state['pending_reviewer_result_sequence'] = None
                     return self.hold(TEST_EVIDENCE_HOLD)
                 if (shadow_answer['status'] == 'HOLD' and shadow_rows and not shadow_blocking
@@ -12270,7 +12656,7 @@ class Coordinator:
                 self.state['pending_reviewer_result_sequence'] = None
                 self.hold(hold_explanation('shadow HOLD', shadow_rows, shadow['answer'].get('self_run_evidence')))
                 return
-        if (phase == 'EXEC' and failures and reviewer_raw_verdict == 'APPROVE' and not leak and not secrets and not [
+        if (phase == 'EXEC' and failures and not host_failed and reviewer_raw_verdict == 'APPROVE' and not leak and not secrets and not [
                 row for row in self.blocking_open_findings() if row['source'] != 'test-failure']):
             # R5: the reviewer approved and only the configured test failed in its sandbox: no fix round is used; the
             # operator runs the test on the host and attaches the record (or fixes a real failure), then resume re-reviews
@@ -12312,6 +12698,13 @@ class Coordinator:
                 if output:
                     reason += f' Test output — {output}'
             self.hold(reason)
+            return
+        if (phase == 'EXEC' and host_mode != 'off' and answer['status'] == 'APPROVE' and answer['self_run_evidence']
+                and not proof and not blocking and not report_mode):   # no approval without evidence, whatever skipped the run
+            self.record_review_verdict(result['sequence'], phase, reviewer_raw_verdict, 'REVISE')
+            self.state.pop('reviewer_retry', None)
+            self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
+            self.hold(TEST_EVIDENCE_HOLD)
             return
         if advisory_exit:
             if phase == 'EXEC':
@@ -12454,6 +12847,12 @@ class Coordinator:
                         self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
                         return self.hold('stale EXEC review at automatic split')
                     split_shadow = self._recorded_shadow_result(phase, confirm_after) if confirming else shadow
+                    if host_mode != 'off' and answer['self_run_evidence']:   # the split approves this tree
+                        rows = self._host_evidence(tree, result, check_blocking=False, need_record=self._exec_split_test_failed(
+                            tree, answer, split_shadow['answer'] if split_shadow else {}))[1]
+                        if rows:
+                            return self._route_host_failure(rows, result['sequence'])
+                        tested = bool(self._test_proof(tree, result=result))
                     if (not tested or self._exec_split_test_failed(tree, answer)
                             or self._exec_split_lacks_shadow_proof(split_shadow, tree)):
                         self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
@@ -13082,6 +13481,16 @@ class Coordinator:
             self.state.pop('pending_exec_split')
             self.state['next'] = 'reviewer'
             return self.hold('stale EXEC review at automatic split')
+        queued = not (verdict and verdict['sequence'] > reviewed)
+        if self._host_mode() != 'off' and ((pending and not verdict and not self._test_proof(pending['tree']))
+                                           or (queued and self._gate_lacks_test_proof(reviewed))):
+            receipt = next((turn for turn in self.state['turns'] if turn.get('sequence') == reviewed), None)
+            tree = git_snapshot(self.workspace)[0]
+            if receipt and receipt.get('snapshot_before') == tree:   # H5: only the tree the reviewer read
+                rows = self._host_evidence(tree, {'sequence': reviewed, 'snapshot': tree, 'answer': receipt['answer']},
+                                           check_blocking=not pending)[1]
+                if rows:
+                    return self._route_host_failure(rows, reviewed)
         if pending and not verdict and not self._test_proof(pending['tree']):
             return self.hold(TEST_EVIDENCE_HOLD)
         if not (verdict and verdict['sequence'] > reviewed):
@@ -13102,12 +13511,16 @@ class Coordinator:
         snapshot = result.get('snapshot') or git_snapshot(self.workspace)[0]
         scoped = bool(self._usage_context())
         effective = gate_effective_verdict(answer, scoped)
-        if scoped and effective == 'PASS':
-            if snapshot != git_snapshot(self.workspace)[0]:
+        host_mode, host_failed = self._host_mode(), []
+        if effective == 'PASS' and (scoped or host_mode != 'off'):
+            if scoped and snapshot != git_snapshot(self.workspace)[0]:
                 return self.hold('stale gate PASS: the gate did not review the current tree')
             report_mode = self.state['config'].get('review_report')
-            proven = (not self.args.test_command or self._report_test_passed(answer)) if report_mode else self._test_proof(snapshot, result=result)
-            if not proven:
+            if host_mode != 'off':
+                proven, host_failed = self._host_evidence(snapshot, result)
+            else:
+                proven = (not self.args.test_command or self._report_test_passed(answer)) if report_mode else self._test_proof(snapshot, result=result)
+            if not proven and not host_failed:
                 return self.hold(TEST_EVIDENCE_HOLD)
         items = gate_items(answer, scoped)
         rows = [{'severity': 'high', 'file': gate_evidence_file(item['evidence']),
@@ -13138,6 +13551,8 @@ class Coordinator:
         if self.state['exec_comparisons']:
             self.state['exec_comparisons'][-1]['gate'] = {
                 'verdict': effective, 'findings': self.comparison_findings({'findings': all_recorded})}
+        if host_failed:
+            return self._route_host_failure(host_failed, result['sequence'])
         if self.state['config'].get('review_report'):
             self._gate_report_transition(snapshot)
             return
@@ -13154,6 +13569,12 @@ class Coordinator:
                 self.state.update(next='reviewer', pending_exec_split=None)
                 return self.hold('stale EXEC review at automatic split')
             shadow = self._recorded_shadow_result('EXEC', reviewed) if self.args.shadow == 'on' else None
+            if host_mode != 'off' and review_answer.get('self_run_evidence'):
+                failed = self._exec_split_test_failed(tree, review_answer, answer, shadow['answer'] if shadow else {})
+                rows_failed = self._host_evidence(tree, {'sequence': reviewed, 'snapshot': tree, 'answer': review_answer},
+                                                  check_blocking=False, need_record=failed)[1]
+                if rows_failed:
+                    return self._route_host_failure(rows_failed, result['sequence'])
             if (not review_answer.get('self_run_evidence') or not self._test_proof(tree)
                     or self._exec_split_test_failed(tree, review_answer, answer)
                     or self._exec_split_lacks_shadow_proof(shadow, tree)):
@@ -13299,6 +13720,10 @@ class Coordinator:
                     self.worktree_docs_touchup_turn()
                 else:
                     return self.hold('invalid next action')
+            except HostTestTreeChanged as exc:
+                print(f'NOTE: {exc}')
+                self.state.pop('pending_exec_split', None)
+                self._rereview_stale_exec_approval(git_snapshot(self.workspace)[0], str(exc))   # a repeat on one tree holds
             except RuntimeError as exc:
                 return self.hold(str(exc), rate_limited=type(exc) is RateLimitedTurn)
         return self.state['status']
@@ -13969,6 +14394,11 @@ def parser() -> argparse.ArgumentParser:
                    help='optional whole work-item wall-clock deadline from the run start (off by default); once it has '
                         'passed the run HOLDs at the next dispatch, never mid-turn; fixed at run, kept across HOLD, resume and restart')
     p.add_argument('--test-command', default=DefaultTestCommand('npm test'))   # D09: a default is not an explicit command
+    p.set_defaults(host_tests_explicit=False, host_test_max_load=None)   # the load limit is a profile-only key
+    p.add_argument('--host-tests', choices=HOST_TEST_MODES, default=None, action=StoreExplicit,
+                   help='who runs the configured test command for test evidence in a delivery run: auto (default: roles '
+                        'may run it; the coordinator runs it on the host when a passing run is missing), only (roles do '
+                        'not run it; the coordinator does) or off; fixed with the run, a resume may change it')
     p.add_argument('--reviewer-command', action='append', default=[],
                    help='additional exact Bash command allowed for read-only reviewers (repeatable)')
     p.add_argument('--codex-bin', default='codex')
@@ -14037,7 +14467,7 @@ CONFIGURABLE_DESTS = {
     'reviewer_command', 'codex_bin', 'claude_bin', 'gemini_bin', 'author_subagents',
     'lifecycle_mode', 'docs_file', 'docs_allowlist', 'skip_quality_polish', 'auto_commit', 'external_delivery',
     'safety_mode', 'quality_writers', 'advisory_fix_round', 'review_focus', 'review_style', 'quality_focus',
-    'extra_writable_roots', 'auto_split_rounds', 'usage_context',
+    'extra_writable_roots', 'auto_split_rounds', 'usage_context', 'host_tests', 'host_test_max_load',
 }
 
 
@@ -14440,6 +14870,14 @@ def configure_parser(p: argparse.ArgumentParser, argv: list[str], ignore_profile
         if key == 'allowed_models':
             p.set_defaults(allowed_models=value)
             continue
+        if key == 'host_test_max_load':
+            if writable_profile:
+                raise ValueError('config host_test_max_load is operator-only: set it in an operator --config outside the '
+                                 'workspace, run dir and author temp')
+            if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+                raise ValueError('config host_test_max_load must be a number of 0 or more')
+            p.set_defaults(host_test_max_load=value)
+            continue
         if key == 'extra_writable_roots':   # checked against the run dir when the run starts
             if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
                 raise ValueError('config extra_writable_roots must be an array of strings')
@@ -14532,7 +14970,9 @@ def waived_test_evidence(state: dict) -> dict:
         reader.args = argparse.Namespace(test_command=row['test_waiver']['test_command'])
         proof = reader._test_proof(row['test_waiver']['tree_sha256'])
         evidence[row['id']] = (f"turn {proof['reused_test_evidence']}" if 'reused_test_evidence' in proof else
-                               f"operator verification {proof['operator_test_evidence']}" if 'operator_test_evidence' in proof else '')
+                               f"operator verification {proof['operator_test_evidence']}" if 'operator_test_evidence' in proof else
+                               f"coordinator test run {proof['coordinator_test_evidence']}" if 'coordinator_test_evidence' in proof
+                               else '')
     return evidence
 
 
@@ -14689,7 +15129,8 @@ def _execute_locked(args: argparse.Namespace) -> int:
             details = ' and '.join(dict.fromkeys(
                 'was carried over an author docs-only write' if entry.get('by') == 'author' else 'was carried over a DOCS write'
                 for entry in carried)) or 'current for the accepted tree'
-            print(f"VERIFICATION {row['id']} {details}: `{row['command']}` exit {row['exit_code']}, log sha256 {row['log_sha256']}")
+            by = ' (run by the coordinator)' if row.get('actor') == 'coordinator' else ''
+            print(f"VERIFICATION {row['id']}{by} {details}: `{row['command']}` exit {row['exit_code']}, log sha256 {row['log_sha256']}")
         if (delivery := (co.state.get('acceptance') or {}).get('delivery') or {}).get('commit'):   # FIELD-25 (a)
             print(f"COMMIT: {delivery['commit']} (auto_commit, parent {str(delivery.get('head'))[:12]}); not pushed"
                   + (f"; untracked files committed: {', '.join(delivery['committed_untracked'])}" if delivery.get('committed_untracked') else ''))

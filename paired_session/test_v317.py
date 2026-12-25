@@ -148,6 +148,7 @@ class WriterReplayAdvisoryTests(unittest.TestCase):
         self.assert_rollback(state, base)
 
     def test_failing_test_rolls_back_advisory_revise(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         def failing(answer):
             for row in answer['observed_commands']:
                 if rc.command_invokes_test(row['command'], 'python3 -m unittest'):
@@ -156,6 +157,7 @@ class WriterReplayAdvisoryTests(unittest.TestCase):
         self.assert_rollback(state, base)
 
     def test_unobserved_test_rolls_back(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         state, base = self.run_replay(change=lambda a: a.update(observed_commands=[]))
         self.assert_rollback(state, base)
 

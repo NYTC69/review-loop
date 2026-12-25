@@ -315,6 +315,7 @@ class WithdrawalTests(unittest.TestCase):
 
     @mock.patch.dict(os.environ, {'FAKE_AUTHOR_WRITE_NEW_TREE': ''})  # AUTH names are frozen from the first turn
     def test_field_case_send_back_still_open_withdraw_resume_done_both_routes(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         for route in ('off', 'on'):
             with self.subTest(route=route):
                 self.run_dir = self.root / ('field-' + route)

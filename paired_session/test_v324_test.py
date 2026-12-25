@@ -19,6 +19,7 @@ PREFIX = 'reviewer EXEC approval lacks an observed successful configured test co
 
 
 class FailedTestApprovalTests(unittest.TestCase):
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(trc.RealCoordinatorTests, name) for name in HELPERS})
 
     def setUp(self):

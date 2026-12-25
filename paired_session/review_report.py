@@ -221,6 +221,10 @@ def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str
             lines += ['', '### Unmet criteria (gate FAIL)', *[f"- {criterion}" for criterion in criteria]]
     if known := known_failures.report_lines(state):   # WI-KIF
         lines += ['', KNOWN_FAILURES_HEADING, *known]
+    if records := [row for row in state.get('operator_verifications', []) if row.get('status') == 'current']:
+        lines += ['', '## 测试证据记录', *[
+            f"- {row['id']}（{'协调器在主机上运行' if row.get('actor') == 'coordinator' else '操作者运行'}）："
+            f"`{' '.join(row['command'].split())}`，退出码 {row['exit_code']}，日志 {row['log_evidence']}" for row in records]]
     if state.get('operator_rulings'):
         lines += ['', '## 操作者撤回（operator rulings）', *[
             f"- {row['id']} (operator): {', '.join(row['finding_ids']) or '（无台账条目，仅免除配置测试）'}: {row['reason']}"

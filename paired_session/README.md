@@ -76,6 +76,8 @@ regardless of case, and leave a blank line before the next heading. A `BACKLOG.m
 never written: the rows stay in `backlog.md` and accept prints a NOTE.
 An EXEC advisory-only REVISE whose only gap is the test evidence HOLDs for `attach-verification` (no round).
 That HOLD has no `test-failure` row, so there is nothing to withdraw.
+Since v3.30.0 the coordinator first runs the configured test itself ([Host test runs](#host-test-runs-v3300)); that HOLD
+remains for `host_tests off` and for what a host run cannot settle.
 A configured-test run (or an attached record) that fails only on declared known failures counts as passing evidence; see
 Known inherited failures below.
 Before the gate, the coordinator rechecks any test proof the EXEC approval reused, or the operator waiver it relied on.
@@ -304,6 +306,49 @@ successful run approves, as before). A resume that changes the declaration re-se
 when the saved manifest and its config binding verify; otherwise lifecycle on refuses before saving anything and
 lifecycle off records the change and leaves the manifest as saved. Do not combine known failures with unittest
 `--failfast`: the coordinator cannot detect it.
+
+## Host test runs (v3.30.0)
+
+A delivery run does not stop only because a role's sandbox cannot run the configured test. When a role has read a
+tree and would approve it, and there is no passing evidence for exactly that tree, the coordinator runs the
+configured test command itself on the host, without a model call, and uses the result at once. This covers the EXEC
+reviewer, shadow and gate, the automatic round split and the DOCS review.
+
+| `host_tests` | Behaviour |
+|---|---|
+| `auto` (default of new delivery runs) | roles may run the command; the coordinator runs it when a passing run is missing |
+| `only` | roles are told not to run the command; the coordinator always runs it |
+| `off` | as in 3.29.0: only a role's observed run, an operator record or a waiver settles the check |
+
+Set it with `--host-tests`, or the `host_tests` key of the operator or workspace profile. It is frozen with the run;
+`resume --host-tests VALUE` changes it. A run saved without it behaves as `off`.
+
+- **What runs where.** `/bin/sh -c` (Git Bash `-c` on Windows) in the workspace, outside every sandbox, with your
+  environment, `TMPDIR` included. **Tests written by a role therefore run outside its sandbox with your
+  environment**, as they do when you run them by hand. Use `--host-tests off` if that is not acceptable.
+- **When.** Only after a role read the tree and would approve it; once per tree. Never in report mode, never while
+  blocking findings are open (they go to the author instead), and only for a test command you set with
+  `--test-command` or the profile key `test_command`: the built-in `npm test` default is never run on the host.
+- **Result.** It is stored like an operator record, with `actor: coordinator`: bound to the tree and command, void
+  when the tree changes, carried over a docs-only change (a failed run is not), with its log in `evidence/`. A pass
+  closes `test-failure` rows. A failure (after `known-failure:` lines) is a blocking `test-failure` finding with the
+  end of the log, sent to the author; a role's sandbox pass does not override it. If the author then changes
+  nothing, the run stops and names the log. A failed run is not repeated on the same tree: fix the tree, attach a
+  passing record with `attach-verification`, or waive the test.
+- **Precedence.** An operator record of the configured command for the tree, or a waiver, prevents a host run.
+- **Changed files.** Tracked or non-ignored files that differ after the run are put back, and the diff is kept in
+  `evidence/*.workspace-change.diff`. **This includes edits you make in the workspace while the run is going.**
+  Ignored files are not touched. The exit code still counts. If the files cannot be put back, the run stops.
+- **Waiting.** One host test runs at a time for your user on this machine, over all runs, the quality writers'
+  local tests included. `host_test_max_load` (a number of 0 or more, operator profile only) makes the coordinator
+  also wait while the one-minute load average is above it; Windows reports none, so it is ignored there. The wait
+  and the run are each limited by the EXEC turn timeout (`--exec-turn-timeout`). Progress shows as `host-test`
+  events. Ctrl-C and `stop` end the test's whole process group.
+- **A tree that changes while the run waits.** The tree is checked again after the wait, right before the command
+  starts. If it changed, nothing is run or recorded and the current tree is reviewed first (a second change to the
+  same tree stops the run). A quality writer's local test is not run either: the run stops and keeps your change.
+- **No result.** A time-out, a command that cannot start (including exit 126 or 127), a kill by signal or a wait
+  that expired stops the run and says why; a plain `resume` runs the test again.
 
 ## Local marketplace installs
 
@@ -1381,7 +1426,7 @@ An eligible failure supersedes an earlier observed pass. An intact host log with
 and tree can waive the duplicate test and settle a sandbox-only failure. Missing host verification is never
 a finding. Each role still reviews independently, and the persistent reviewer lists the commands they ran
 in `self_run_evidence`. Receipts cite the source turn sequence in `reused_test_evidence` or the host record ID
-in `operator_test_evidence`. Changes to code or tests require proof for the resulting tree. POLISH-Q's coordinator-run
+in `operator_test_evidence` (`coordinator_test_evidence` for a [host test run](#host-test-runs-v3300)). Changes to code or tests require proof for the resulting tree. POLISH-Q's coordinator-run
 baseline and post-write checks still run as before.
 
 The read-only roles, FINISH, the EXEC author, the DOCS writer, the POLISH-Q simplifier and the POLISH-Q test

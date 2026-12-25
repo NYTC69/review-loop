@@ -104,6 +104,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertNotIn('major behavior issue', self.backlog())
 
     def test_r2f8_an_advisory_only_review_without_test_evidence_holds_instead_of_an_author_round(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         env = {'FAKE_EXEC_MIXED_REVISE': '1', 'FAKE_MISSING_OBSERVED': '1', **fields(**{'major behavior issue': OTHER})}
         held = self.run_coordinator(*OFF, '--adversarial-gate', 'off', env=env)
         self.assertIn('HOLD: ' + rc.TEST_EVIDENCE_HOLD, held.stdout, held.stdout + held.stderr)
@@ -111,6 +112,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertEqual((state['exec_rounds'], len(self.authors(state)), state['next']), (1, 1, 'reviewer'))
 
     def test_r3f8_an_advisory_only_review_with_a_failed_test_holds_and_shows_the_failure(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         env = {'FAKE_EXEC_MINOR_REVISE': '1', 'FAKE_REVIEW_TEST_FAILURE': '1'}
         for shadow in ('off', 'on'):
             with self.subTest(shadow=shadow):
@@ -587,6 +589,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertTrue((self.root / 'spec-once').exists())   # the POLISH-Q fix ran
 
     def test_r5_an_approval_with_only_a_sandbox_test_failure_holds_for_attach_verification_without_a_round(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         argv = ('--lifecycle-mode', 'off', '--reviewer-vendor', 'codex', '--gate-vendor', 'codex', '--shadow', 'off',
                 '--adversarial-gate', 'off')
         held = self.run_coordinator(*argv, env={'FAKE_REVIEW_TEST_FAILURE': '1'})
@@ -615,6 +618,7 @@ class ThresholdRunTests(unittest.TestCase):
                                         '--note', 'host run')
 
     def test_r2f10_a_gate_needing_a_host_record_for_the_current_tree_holds_before_dispatch(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         argv = ('--lifecycle-mode', 'off', '--reviewer-vendor', 'codex', '--gate-vendor', 'codex', '--shadow', 'off')
         held = self.run_coordinator(*argv, '--max-invocations', '5', env={'FAKE_REVIEW_TEST_FAILURE': '1'})
         self.assertIn('HOLD: ' + rc.TEST_EVIDENCE_HOLD, held.stdout, held.stdout + held.stderr)
@@ -633,6 +637,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertEqual(len(gates(self.state())), 1)
 
     def test_r3f10_advisory_approval_binds_host_evidence_before_the_gate(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         argv = ('--lifecycle-mode', 'off', '--reviewer-vendor', 'codex', '--gate-vendor', 'codex', '--shadow', 'off')
         env = {'FAKE_EXEC_MINOR_REVISE': '1', 'FAKE_MISSING_OBSERVED': '1'}
         held = self.run_coordinator(*argv, '--max-invocations', '5', env=env)

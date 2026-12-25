@@ -167,7 +167,7 @@ turn's processes, then restores the workspace by hand.
 ### c. Test results never come from a model's claim
 
 - An EXEC approval needs an observed successful run of the configured test command (`observed_test_succeeded`). The exit code and output come from the vendor CLI's event stream, not from the model's `self_run_evidence`.
-- **Owner question:** EXEC approval is not gated on a test run of the coordinator's own. The coordinator runs the configured test command itself only for the quality writers' baseline and checks (`_test_run`, D09). The owner's wording, "coordinator-run test command", would be a new step: run the configured test after the author turn and gate EXEC on that result. Not built here.
+- Since v3.30.0 the coordinator runs the configured test itself on the host when a role would approve a tree without passing evidence (`host_tests`, `auto` by default; README "Host test runs"). The run happens only after a role read the tree, outside every sandbox with the operator's environment. With `only`, a role's own run no longer counts.
 
 ### d. Git guard (B)
 

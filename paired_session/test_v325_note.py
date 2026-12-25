@@ -131,6 +131,7 @@ class QueuedNoteTests(unittest.TestCase):
         self.assert_delivered_to('DOCS', 'Name the new flag in the changelog.')
 
     def test_a_note_at_a_docs_review_hold_waits_for_a_newly_dispatched_author_turn(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(self.root / 'no-test')}
         held = self.run_coordinator('--lifecycle-mode', 'on', env=env)
         self.assertIn('HOLD: DOCS reviewer did not observe a successful run', held.stdout, held.stdout + held.stderr)

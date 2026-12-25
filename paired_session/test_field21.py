@@ -116,6 +116,7 @@ class Field21Tests(unittest.TestCase):
                          'the next turn starts on the updated plugin registry: ' + KEY + ' 2.10.0 -> 2.10.1')
 
     def test_another_check_of_the_same_turn_still_leads(self):
+        self.h.host_tests = 'off'   # these pin the stop of a run without a host test run
         co = self.h.coordinator('--author-vendor', 'claude')   # the model identity check comes after the global-config check
         with patch.dict(os.environ, {'FAKE_PLUGIN_UPDATES': str(self.queue([self.updated()])), 'FAKE_CLAUDE_MODEL': 'claude-other-9'}):
             with self.assertRaisesRegex(RuntimeError, 'model identity mismatch') as raised:

@@ -777,6 +777,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
                 '--codex-bin', str(self.fake_codex_cli()), '--claude-bin', str(self.fake_claude_cli()), '--timeout', tsc.scaled_arg(10),
                 '--author-effort', 'low', '--reviewer-effort', 'low', '--gate-effort', 'low',
                 '--test-command', 'python3 -m unittest',
+                *(['--host-tests', self.host_tests] if getattr(self, 'host_tests', None) else []),
                 *old_lifecycle_default(self.workspace, extra), *extra]
 
     def run_coordinator(self, *extra, env=None, skip_probe=True):
@@ -812,7 +813,8 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
     def coordinator(self, *extra):
         args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
             '--workitem', str(self.workitem), '--run-dir', str(self.run_dir),
-            '--codex-bin', str(self.fake_codex_cli()), '--claude-bin', str(self.fake_claude_cli()), *extra])
+            '--codex-bin', str(self.fake_codex_cli()), '--claude-bin', str(self.fake_claude_cli()),
+            *(['--host-tests', self.host_tests] if getattr(self, 'host_tests', None) else []), *extra])
         return rc.Coordinator(args)
 
     def test_completion_kill_returncode_keeps_normal_answer_and_checks(self):
@@ -4199,6 +4201,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertEqual(exec_verdicts, ['APPROVE_WITH_ADVISORY'])
 
     def test_failing_configured_test_prevents_minor_advisory_exit(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         result = self.run_coordinator('--shadow', 'off', '--adversarial-gate', 'off',
                                       '--polish-round', 'off', '--max-exec-rounds', '1',
                                       env={'FAKE_EXEC_MINOR_REVISE': '1',
@@ -4209,6 +4212,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertFalse(any(row.get('advisory') for row in state['finding_ledger']))
 
     def test_missing_successful_test_prevents_minor_advisory_exit(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         result = self.run_coordinator('--shadow', 'off', '--adversarial-gate', 'off',
                                       '--polish-round', 'off', '--max-exec-rounds', '1',
                                       env={'FAKE_EXEC_MINOR_REVISE': '1',
@@ -5261,6 +5265,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         drive.assert_not_called()
 
     def test_exec_approve_rejects_claimed_but_unobserved_test(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         result = self.run_coordinator('--exercise-revisions', '--shadow', 'off',
                                       '--adversarial-gate', 'off',
                                       env={'FAKE_MISSING_OBSERVED': '1'})
@@ -5272,6 +5277,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertIn('HOLD:', result.stdout)
 
     def test_wrapped_observed_test_command_does_not_count(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         result = self.run_coordinator('--exercise-revisions', '--shadow', 'off',
                                       '--adversarial-gate', 'off',
                                       env={'FAKE_WRAPPED_TEST': '1'})

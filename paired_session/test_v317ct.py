@@ -129,12 +129,15 @@ class ApprovalEvidenceTests(unittest.TestCase):
                       (co.evidence / f"{receipt['sequence']:03d}-exec-{role}.stdout.jsonl").read_text().lower())
 
     def test_gate_tool_timeout_holds_with_cause(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         self.check_approval('gate', True)
 
     def test_gate_failed_test_keeps_existing_reason(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         self.check_approval('gate', False)
 
     def test_persistent_reviewer_tool_timeout_holds_with_cause(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         self.check_approval('reviewer', True)
 
     def test_persistent_reviewer_failed_test_goes_to_the_author(self):

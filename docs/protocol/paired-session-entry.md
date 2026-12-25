@@ -82,6 +82,10 @@ Direct `run` and `resume` print one NOTE when this conventional profile exists
 and `--config` was omitted. The coordinator uses the profile only when explicitly selected.
 Role/vendor/program/test-command settings belong in the operator profile,
 outside the workspace and run directory. CLI options override the profile.
+When a role would approve a tree without passing test evidence, the coordinator runs the explicitly configured test
+command itself on the host, outside the role sandboxes and with the operator's environment (`host_tests`: `auto` by
+default, `only` or `off`; `--host-tests` or the profile key; paired_session/README.md "Host test runs"). Do not ask
+the operator to run and attach a test that the coordinator can run.
 New delivery runs freeze automatic PLAN continuation and round-cap splits on by default.
 The JSON profile can set `"auto_split_rounds": false`, or the CLI can set `--auto-split-rounds false`.
 PLAN uses the configured cap, grants and up to two automatic rounds, with an early cut at the cap after two reviews

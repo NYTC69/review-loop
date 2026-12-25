@@ -73,12 +73,14 @@ def after_finish(life, receipt):
     return {**life, 'stage': 'POLISH-Q'}
 
 
-def finish_prompt(plan, test_command, reserved, review_only=False):
+def finish_prompt(plan, test_command, reserved, review_only=False, host_only=False):
     subject, label = (('The change described by the review scope below', 'Review scope (no plan was approved)') if review_only
                       else ('The approved plan below', 'Approved plan'))   # LG1-b
     return ('Role: finisher, fresh. Phase: FINISH.\n'
             f'{subject} is implemented and has passed review in this worktree. Check that it is '
-            f'ready to deliver: run the test command ({test_command}) and fix only defects inside the '
+            'ready to deliver: '
+            + (f'the coordinator runs the test command ({test_command}), so do not run it; fix only defects inside the ' if host_only
+               else f'run the test command ({test_command}) and fix only defects inside the ') +
             f'{"review scope" if review_only else "approved plan"} that block delivery. Do not commit, stage, push or change branches, refs or the index. Do not '
             f'expand the scope, edit outside the workspace or edit run state or review files. {reserved} '
             'Do not load review-loop skills and do not invoke or wait for '
@@ -88,7 +90,7 @@ def finish_prompt(plan, test_command, reserved, review_only=False):
             f'{label}:\n' + plan)
 
 
-def writer_prompt(writer, body, paths, test_command, reserved):
+def writer_prompt(writer, body, paths, test_command, reserved, host_only=False):
     """D09 §2: the POLISH-Q writer passes. The simplifier inlines agents/code-simplifier.md; the test writer only
     consolidates the changed tests (CQL Step 3, narrowed: no new tests for uncovered logic)."""
     if writer == 'simplifier':
@@ -100,7 +102,9 @@ def writer_prompt(writer, body, paths, test_command, reserved):
             'you may merge duplicated setup, share helpers and make the test comments clear, but never delete, skip or '
             'fold away a distinct test, and keep the number of test functions (a lower count is rolled back). Do not add '
             'tests for uncovered logic. ')
-    return (head + 'The change in this worktree has passed review. ' + task + f'You may run the test command ({test_command}). '
+    run = (f'The coordinator runs the test command ({test_command}); do not run it. ' if host_only
+           else f'You may run the test command ({test_command}). ')
+    return (head + 'The change in this worktree has passed review. ' + task + run +
             'Do not commit, stage, push or change branches, refs or the index. Do not edit outside the workspace or edit '
             f'run state or review files. {reserved} Do not load review-loop skills and do not invoke or wait for another '
             'model. Answer READY when your edits are complete or nothing needed changing; answer HOLD only when a '

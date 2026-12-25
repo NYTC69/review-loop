@@ -205,6 +205,7 @@ class ParserTests(unittest.TestCase):
 
 
 class KnownFailureFlow(unittest.TestCase):
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(trc.RealCoordinatorTests, name) for name in HELPERS})
 
     def setUp(self):
@@ -435,6 +436,7 @@ class KnownFailureResumeTests(unittest.TestCase):   # S11, S13, S14 through the 
         return json.loads((self.run_dir / 'state.json').read_text())
 
     def test_resume_refreeze_and_accept_report(self):   # S11, S14, AC6, AC8
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         env = {'FAKE_REVIEW_TEST_FAILURE': '1', 'FAKE_REVIEW_TEST_OUTPUT': unittest_output(A, B)}
         for mode in (('--lifecycle-mode', 'off', '--shadow', 'off'), ('--lifecycle-mode', 'on', '--max-invocations', '80')):
             with self.subTest(mode=mode[1]), patch.dict(os.environ, env):
@@ -470,6 +472,7 @@ class KnownFailureResumeTests(unittest.TestCase):   # S11, S13, S14 through the 
                               [{key: row[key] for key in ('failed', 'not_failing')} for row in record['receipts']])
 
     def test_refreeze_never_reseals_an_invalid_manifest(self):   # R2 blocker 5
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         env = {'FAKE_REVIEW_TEST_FAILURE': '1', 'FAKE_REVIEW_TEST_OUTPUT': unittest_output(A, B)}
         for mode in (('--lifecycle-mode', 'on', '--max-invocations', '80'), ('--lifecycle-mode', 'off', '--shadow', 'off')):
             with self.subTest(mode=mode[1]), patch.dict(os.environ, env):

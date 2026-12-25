@@ -32,6 +32,7 @@ class LongReviewerTestCommandTests(unittest.TestCase):
         self.h = trc.coordinator_fixture(self)
 
     def test_an_exec_approval_whose_test_was_not_observed_to_completion_holds_with_that_reason(self):
+        self.h.host_tests = 'off'   # these pin the stop of a run without a host test run
         result = self.h.run_coordinator('--reviewer-vendor', 'codex', '--shadow', 'off', '--adversarial-gate', 'off',
                                         env={'FAKE_CODEX_LONG': 'started-only'})
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)

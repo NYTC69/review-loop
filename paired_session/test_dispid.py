@@ -124,6 +124,7 @@ class StageDispositionTests(TestCase):
                 self.rejected(co, [disposition(SLUG, 'still_open')], 'without a usable review', status=REQUEST_CHANGES)
 
     def test_docs_unknown_id_without_test_proof(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         co, owned = self.stage('DOCS')
         self.rejected(co, [disposition(owned), disposition(SLUG)], 'did not observe a successful run',
                       FAKE_DOCS_REVIEW_NO_TEST='1')

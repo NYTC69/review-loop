@@ -7,7 +7,10 @@ One change does not void it (v3.7.2): a DOCS writer change limited to DOCS allow
 new tree (`carry_docs_only`); the record lists the carry-over in `carried` and its prompt entry says so. It is prompt
 evidence, with one exception: a current record for the exact reviewed tree whose command is the configured test command
 and whose exit code is 0 settles the EXEC and DOCS configured-test checks for that tree (`passing_test_record`); since
-v3.21.0 a record whose log fails only on the work item's declared known failures settles them too."""
+v3.21.0 a record whose log fails only on the work item's declared known failures settles them too.
+
+Since v3.30.0 the coordinator stores its own host runs of the configured test as the same records (`record_run`, actor
+`coordinator`); every text names who ran a record. A failing coordinator run is not carried over a docs-only change."""
 import copy
 import hashlib
 import os
@@ -53,20 +56,40 @@ def _entry(row: dict, data: bytes) -> PromptBlock:
               f"exit code {row['exit_code']}; log sha256 {row['log_sha256']} ({row['log_bytes']} bytes)\n"
               f'  Log tail (last {len(tail)} of {len(text)} characters):')
     excerpt = ''.join('\n    | ' + line for line in tail.splitlines())
+    if row.get('omit_log_tail'):
+        excerpt = '\n    (left out of this prompt; the log is kept in the run evidence)'
     carried = ''.join(f"\n  Carried over from tree {entry['from_tree'][:12]}: only DOCS allowlist paths changed by the "
                       f"{'docs writer' if entry.get('by', 'docs-writer') == 'docs-writer' else 'author'}: "
                       f"{', '.join(entry['paths'])}" for entry in row.get('carried', []))
     return PromptBlock(header + excerpt + carried, header + carried)
 
 
-def _block(tree_sha256: str, entries: list[PromptBlock]) -> PromptBlock:
-    header = '\n'.join(['', '## Operator-verified evidence for this exact tree',
-                      f'The operator ran each command below outside the author sandbox on this exact workspace tree '
-                      f'(snapshot {tree_sha256}) and attached its log; the coordinator withdraws a record as soon as the tree '
-                      'changes. Use it as evidence for a check you cannot run in your own sandbox. It is not a decision: '
-                      'still inspect the delta, run your allowed checks and judge the change yourself.'])
+def _block(tree_sha256: str, entries: list[PromptBlock], actors=frozenset({'operator'})) -> PromptBlock:
+    tail = ('Use it as evidence for a check you cannot run in your own sandbox. It is not a decision: '
+            'still inspect the delta, run your allowed checks and judge the change yourself.')
+    if actors == {'operator'}:
+        title, intro = '## Operator-verified evidence for this exact tree', (
+            f'The operator ran each command below outside the author sandbox on this exact workspace tree '
+            f'(snapshot {tree_sha256}) and attached its log; the coordinator withdraws a record as soon as the tree '
+            'changes. ')
+    elif actors == {'coordinator'}:
+        title, intro = '## Coordinator-run evidence for this exact tree', (
+            f'The coordinator ran each command below on the host, outside the role sandboxes, on this exact workspace tree '
+            f'(snapshot {tree_sha256}) and saved its log; it withdraws a record as soon as the tree changes. ')
+    else:
+        title, intro = '## Verified evidence for this exact tree', (
+            f'Each command below was run outside the role sandboxes on this exact workspace tree (snapshot {tree_sha256}), '
+            'by the operator or by the coordinator as the record names; the coordinator withdraws a record as soon as the '
+            'tree changes. ')
+    header = '\n'.join(['', title, intro + tail])
     return PromptBlock(header + ''.join('\n' + entry.text for entry in entries),
                        header + ''.join('\n' + entry.without_log_tails for entry in entries))
+
+
+def actors(co, ids) -> str:
+    """Who ran the records with these ids, for a message: operator, coordinator or both."""
+    found = {row.get('actor', 'operator') for row in co.state.get('operator_verifications', []) if row['id'] in ids}
+    return ' and '.join(sorted(found, reverse=True)) or 'operator'
 
 
 def _intact(row: dict) -> bool:
@@ -97,6 +120,8 @@ def carry_docs_only(co, from_trees, to_tree: str, paths: list, sequence: int, wr
     for row in co.state.get('operator_verifications', []):
         if row['status'] != 'current' or row['tree_sha256'] not in from_trees or row['tree_sha256'] == to_tree or not _intact(row):
             continue
+        if row.get('actor') == 'coordinator' and row.get('exit_code') != 0 and not co._record_inherited(row):
+            continue   # a docs change can be what repairs a failed run: the changed tree is run again
         row.setdefault('carried', []).append({'from_tree': row['tree_sha256'], 'to_tree': to_tree, 'paths': list(paths)[:50],
                                               'by': by, 'sequence': sequence,
                                               'time': datetime.now().astimezone().isoformat()})
@@ -119,13 +144,14 @@ def prompt_block_parts(co, tree_sha256: str, write_json, role: str = '') -> Prom
     void_stale(co, tree_sha256, write_json)
     rows = co.state.get('operator_verifications', [])
     shown = [row for row in rows if row['status'] == 'current'][-SHOWN:]
-    withdrawn = [f"\nWithdrawn operator verification: {row['id']} ({row['voided']['reason']}); do not rely on it." for row in rows
+    withdrawn = [f"\nWithdrawn {row.get('actor', 'operator')} verification: {row['id']} ({row['voided']['reason']}); do not rely on it." for row in rows
                  if role == 'reviewer' and row['status'] == 'voided' and row.get('shown_to_reviewer')]
     if role == 'reviewer' and shown:
         for row in shown:
             row['shown_to_reviewer'] = True
         co.save()
-    block = (_block(tree_sha256, [_entry(row, Path(row['log_evidence']).read_bytes()) for row in shown])
+    block = (_block(tree_sha256, [_entry(row, Path(row['log_evidence']).read_bytes()) for row in shown],
+                    {row.get('actor', 'operator') for row in shown})
              if shown else PromptBlock('', ''))
     return PromptBlock(block.text + ''.join(withdrawn), block.without_log_tails + ''.join(withdrawn))
 
@@ -133,9 +159,16 @@ def prompt_block_parts(co, tree_sha256: str, write_json, role: str = '') -> Prom
 def current_for_acceptance(co, tree_sha256: str) -> list:
     """N4-e: the records still current for the accepted tree, as acceptance.json lists them."""
     keys = ('id', 'command', 'cwd', 'exit_code', 'log_sha256', 'log_evidence', 'note', 'time', 'tree_sha256')
-    return [{**{key: row[key] for key in keys}, **({'carried': copy.deepcopy(row['carried'])} if 'carried' in row else {})}
+    return [{'actor': row.get('actor', 'operator'), **{key: row[key] for key in keys}, **({'carried': copy.deepcopy(row['carried'])} if 'carried' in row else {})}
             for row in co.state.get('operator_verifications', [])
             if row['status'] == 'current' and row['tree_sha256'] == tree_sha256 and _intact(row)]
+
+
+def current_test_records(co, tree_sha256, invokes_test) -> list:
+    """The current, intact records for this exact tree whose command invokes the configured test, oldest first."""
+    return [row for row in co.state.get('operator_verifications', [])
+            if tree_sha256 and row['status'] == 'current' and row['tree_sha256'] == tree_sha256
+            and invokes_test(row.get('command', '')) and _intact(row)]
 
 
 def passing_test_record(co, tree_sha256, invokes_test, accepts=None):
@@ -161,6 +194,41 @@ def _scan(co, block: PromptBlock) -> None:   # the fresh-role history scan the s
         except RuntimeError as exc: raise ValueError('fresh-role input scan: ' + str(exc) + '; trim the log') from exc
 
 
+def _new_row(co, actor: str, command: str, cwd: str, exit_code: int, data: bytes, source: str, note: str,
+             tree_sha256: str) -> dict:
+    record_id = f"V{len(co.state.get('operator_verifications', [])) + 1:03d}"
+    return {'id': record_id, 'actor': actor, 'uid': winplat.uid(), 'time': datetime.now().astimezone().isoformat(),
+            'phase': co.state.get('phase'), 'command': command, 'cwd': cwd, 'exit_code': exit_code,
+            'log_sha256': hashlib.sha256(data).hexdigest(), 'log_bytes': len(data), 'log_source': source,
+            'log_evidence': str(co.evidence / f'operator-verification-{record_id}.log'), 'note': note,
+            'tree_sha256': tree_sha256, 'status': 'current'}
+
+
+def _store(co, row: dict, data: bytes, write_json) -> None:
+    temp = Path(row['log_evidence'] + '.tmp')
+    with temp.open('wb') as out:
+        out.write(data)
+        out.flush()
+        os.fsync(out.fileno())
+    winplat.replace(temp, row['log_evidence'])
+    write_json(co.evidence / f"operator-verification-{row['id']}.json", row)
+    co.state.setdefault('operator_verifications', []).append(row)
+    co.save()
+
+
+def record_run(co, command: str, exit_code: int, log: Path, tree_sha256: str, write_json) -> dict:
+    """Store the coordinator's own host run as a record of this exact tree; a larger log keeps its tail."""
+    with open(log, 'rb') as stream:
+        stream.seek(max(0, os.fstat(stream.fileno()).st_size - MAX_LOG_BYTES))
+        data = stream.read(MAX_LOG_BYTES)
+    void_stale(co, tree_sha256, write_json)
+    row = _new_row(co, 'coordinator', command, str(co.workspace), exit_code, data, str(log), '', tree_sha256)
+    try: _scan(co, _block(tree_sha256, [_entry(row, data)], {'coordinator'}))
+    except ValueError: row['omit_log_tail'] = True   # the run stands; only its log tail stays out of prompts
+    _store(co, row, data, write_json)
+    return row
+
+
 def attach(co, args, tree_sha256: str, write_json) -> str:
     state = co.state
     if state.get('status') not in ('ACTIVE', 'HOLD', 'DONE') or state.get('active') or state.get('uncertain_active'):   # N4-e: DONE before accept too
@@ -181,20 +249,8 @@ def attach(co, args, tree_sha256: str, write_json) -> str:
     if (digest := hashlib.sha256(data).hexdigest()) != args.log_sha256.strip().lower():
         raise ValueError('log sha256 mismatch: the log file hashes to ' + digest)
     void_stale(co, tree_sha256, write_json)
-    record_id = f"V{len(state.get('operator_verifications', [])) + 1:03d}"
-    row = {'id': record_id, 'actor': 'operator', 'uid': winplat.uid(), 'time': datetime.now().astimezone().isoformat(),
-           'phase': state.get('phase'), 'command': command, 'cwd': str(cwd), 'exit_code': args.exit_code,
-           'log_sha256': digest, 'log_bytes': len(data), 'log_source': str(source),
-           'log_evidence': str(co.evidence / f'operator-verification-{record_id}.log'), 'note': note,
-           'tree_sha256': tree_sha256, 'status': 'current'}
+    row = _new_row(co, 'operator', command, str(cwd), args.exit_code, data, str(source), note, tree_sha256)
+    record_id = row['id']
     _scan(co, _block(tree_sha256, [_entry(row, data)]))
-    temp = Path(row['log_evidence'] + '.tmp')
-    with temp.open('wb') as out:
-        out.write(data)
-        out.flush()
-        os.fsync(out.fileno())
-    winplat.replace(temp, row['log_evidence'])
-    write_json(co.evidence / f'operator-verification-{record_id}.json', row)
-    state.setdefault('operator_verifications', []).append(row)
-    co.save()
+    _store(co, row, data, write_json)
     return f'{record_id} bound to tree {tree_sha256}'

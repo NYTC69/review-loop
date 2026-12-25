@@ -453,7 +453,10 @@ def main():
             rejection = '## Operator rejection for current EXEC scope' in prompt
             docs_rejection = rejection and os.environ.get('FAKE_AUTHOR_REJECTION_DOCS')   # v3.8.1: a docs-only rejection fix
             docs_fix = '"source": "docs-review"' in prompt   # v3.8.1: a docs review REVISE delivered to the author: docs only
-            if docs_rejection:
+            if os.environ.get('FAKE_AUTHOR_TEST_FAILURE_DOCS') and '"source": "test-failure"' in prompt:   # a docs-only repair
+                changelog = Path.cwd() / 'CHANGELOG.md'
+                changelog.write_text(changelog.read_text() + '# repaired\n')
+            elif docs_rejection:
                 changelog = Path.cwd() / 'CHANGELOG.md'
                 changelog.write_text((changelog.read_text() if changelog.exists() else '') + '# rejection applied\n')
             elif os.environ.get('FAKE_POLISH_BUDGET_OWNERS') and '"source": "polish-q"' in prompt:

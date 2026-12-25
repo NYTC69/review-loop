@@ -1,5 +1,42 @@
 # Changelog
 
+### v3.30.0：角色要批准时，协调器自己在主机上运行配置的测试
+
+- 问题：角色沙箱跑不了某些测试命令（PostgreSQL 建不了共享内存、unix socket 被拒绝），run 停下，操作者手工跑同一条命令、`attach-verification`、`resume`，评审者再读一遍没变的树。
+- 新行为：读过这棵树的角色（EXEC reviewer、shadow、gate、DOCS，以及自动 round split）要批准、又没有这棵树的通过证据时，协调器在主机上运行一次配置的测试命令（不调用模型），结果马上用。通过即结清，不停止、不多开回合，只来自角色沙箱的 `test-failure` 行关闭。失败（扣除 `known-failure:` 之后）是阻塞的 `test-failure` 发现，带日志末尾发给作者；作者没有任何改动时 run 停下并指出日志。超时、命令起不来、等不到轮次时 run 照旧停下并说明原因，plain `resume` 重试。
+- 新设置 `host_tests`：`auto`（新的交付 run 默认）、`only`（角色被告知不要跑该命令，协调器总是自己跑）、`off`（3.29.0 行为）。可在操作者 profile、工作区 profile、命令行 `--host-tests` 设置，随 run 冻结，`resume` 时可改；没有该键的旧 run 按 `off`。操作者 profile 还可设 `host_test_max_load`。
+- **注意**：角色写的测试现在会在沙箱外、带着操作者环境运行，和手工运行一样。运行中工作区里被改动的 tracked 或非忽略文件（包括你自己的改动）会被放回，diff 留在 evidence。
+- 只在角色读过树之后运行；report 模式、没有显式配置测试命令（内置默认 `npm test` 不算）时从不运行；树上有打开的阻塞发现时不要求测试证据，发现直接给作者。同一用户同一台机器一次只跑一个主机测试（quality writer 的本地测试也排队），等待和运行都以 EXEC 回合时限为上限，`stop` 和中断结束整个进程组。
+- 等待轮次或负载期间树变了：命令不运行，不记录结果，先评审当前的树；quality writer 的本地测试同样不运行，run 停下并保留改动。
+- 交付报告新增“测试证据记录”一节，列出当前有效的记录并写明由谁运行（操作者记录同样列出）。
+- 记录与操作者记录是同一种（`actor: coordinator`）：绑定树和命令，树变就作废，仅文档改动时沿用（失败记录不沿用），在提示词、`status`、交付报告和验收记录里写明由协调器运行。操作者记录或 waiver 优先。
+- 有意改变的测试（旧 → 新）：旧：沙箱跑不了测试时停在测试证据 HOLD（或提示词以固定内容结尾）；新：默认由协调器运行。下列测试断言不变，只在 setup 里把 `host_tests` 设为 `off`：
+    - `test_abortend`：`AbortEndTests`（整个类）
+    - `test_dispid`：`test_docs_unknown_id_without_test_proof`
+    - `test_efficient_mode`：`test_a_model_claim_is_no_test_result_in_efficient_mode`
+    - `test_field20_long_commands`：`test_an_exec_approval_whose_test_was_not_observed_to_completion_holds_with_that_reason`
+    - `test_field21`：`test_another_check_of_the_same_turn_still_leads`
+    - `test_gemini_vendor`：`test_a_persistent_reviewer_gets_the_prompt_on_stdin_and_resumes_its_conversation`、`test_a_gemini_gate_approval_counts_the_test_run_from_a_tool_step`
+    - `test_keylog`：`KeyLogTests`（整个类）
+    - `test_known_failures`：`KnownFailureFlow`（整个类）、`test_resume_refreeze_and_accept_report`、`test_refreeze_never_reseals_an_invalid_manifest`
+    - `test_operator_verification`：`test_a_different_host_command_warns_and_the_hold_names_the_mismatch`、`test_host_log_vendor_names_reach_fresh_roles_but_review_attribution_is_refused`、`test_damaged_operator_log_cannot_supply_proof`
+    - `test_real_coordinator`：`test_exec_approve_rejects_claimed_but_unobserved_test`、`test_wrapped_observed_test_command_does_not_count`、`test_missing_successful_test_prevents_minor_advisory_exit`、`test_failing_configured_test_prevents_minor_advisory_exit`
+    - `test_rounds_threshold`：`test_r2f8_an_advisory_only_review_without_test_evidence_holds_instead_of_an_author_round`、`test_r3f8_an_advisory_only_review_with_a_failed_test_holds_and_shows_the_failure`、`test_r5_an_approval_with_only_a_sandbox_test_failure_holds_for_attach_verification_without_a_round`、`test_r2f10_a_gate_needing_a_host_record_for_the_current_tree_holds_before_dispatch`、`test_r3f10_advisory_approval_binds_host_evidence_before_the_gate`
+    - `test_scenario_matrix`：`test_shadow_matrix_excerpt_survives_readonly_redispatch`、`test_gate_matrix_excerpt_survives_malformed_verdict_retry`
+    - `test_tewithdraw`：`WaiverCliTests`（整个类）、`WaiverTests`（整个类）
+    - `test_v317`：`test_failing_test_rolls_back_advisory_revise`、`test_unobserved_test_rolls_back`
+    - `test_v317b3`：`test_without_a_ruling_finish_and_writer_prompts_are_unchanged`
+    - `test_v317b`：`test_field_case_send_back_still_open_withdraw_resume_done_both_routes`
+    - `test_v317ct`：`test_gate_tool_timeout_holds_with_cause`、`test_gate_failed_test_keeps_existing_reason`、`test_persistent_reviewer_tool_timeout_holds_with_cause`
+    - `test_v324_test`：`FailedTestApprovalTests`（整个类）
+    - `test_v325_note`：`test_a_note_at_a_docs_review_hold_waits_for_a_newly_dispatched_author_turn`
+    - `test_waivegap`：`GapTests`（整个类）、`GapStateTests`（整个类）
+    - `test_wi_converge`：`test_gate_retries_malformed_scope_and_requires_proof_for_conversion`、`test_scheduled_shadow_observation_supersedes_inherited_proof`
+    - `test_wi_note`：`test_done_note_status_after_reused_docs_writer`
+    - `test_wi_round_split`：`test_exec_split_requires_current_evidence_and_valid_gate`、`test_exec_split_without_a_current_record_or_shadow_proof_still_holds`
+    - `test_worktree_lifecycle`：`test_lifecycle_writers_see_current_operator_evidence`、`test_a_docs_review_without_the_retest_holds_and_resume_reviews_again`
+- 测试夹具改动：`test_real_coordinator` 的 `command()` / `coordinator()` 和 `test_gemini_vendor` 的 `argv()` 支持 `host_tests`；`fake_cli.py` 增加 `FAKE_AUTHOR_TEST_FAILURE_DOCS`。新增 `paired_session/test_host_tests.py`。
+
 ### v3.29.0：`clean_runs.py --older-than-days N` 只瘦身结束够久的运行
 
 - 新增：`scripts/clean_runs.py --older-than-days N` 只处理结束时间距今至少 N×24 小时的已结束 run，列出计划和 `--apply` 都适用；例如两周用 `--older-than-days 14`。N 是 0 或正整数，其他值是用法错误（退出码 2）。不加该选项时行为不变。

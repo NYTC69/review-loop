@@ -402,6 +402,7 @@ class OperatorNoteTests(unittest.TestCase):
             self.assertIn(QUESTION, recovered['delivered_review'])
 
     def done_with_note(self, h):
+        h.host_tests = 'off'   # these pin the stop of a run without a host test run
         env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(h.root / 'no-test')}
         held = h.run_coordinator(*ON, env=env)
         self.assert_result(held, 2, 'HOLD: DOCS reviewer did not observe a successful run')

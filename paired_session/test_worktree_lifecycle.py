@@ -279,6 +279,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertEqual(len(json.loads((self.run_dir / 'state.json').read_text())['turns']), len(state['turns']))
 
     def test_lifecycle_writers_see_current_operator_evidence(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         (self.workspace / 'feature.py').write_text(''.join(f'VALUE_{i} = {i}\n' for i in range(30)))
         (self.workspace / 'test_feature.py').write_text(
             'import unittest\n\nclass Smoke(unittest.TestCase):\n    def test_ok(self):\n        self.assertTrue(True)\n')
@@ -877,6 +878,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
             self.assertIn(needle, prompt)
 
     def test_a_docs_review_without_the_retest_holds_and_resume_reviews_again(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(self.root / 'no-test')}
         held = self.run_coordinator('--lifecycle-mode', 'on', env=env)
         self.assertIn('HOLD: DOCS reviewer did not observe a successful run of the configured test command', held.stdout,

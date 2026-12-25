@@ -128,6 +128,7 @@ class OperatorVerificationTests(unittest.TestCase):
         self.assertEqual(co.state['operator_verifications'][2]['voided']['reason'], 'log copy changed')
 
     def test_a_different_host_command_warns_and_the_hold_names_the_mismatch(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         configured = 'python3 -m unittest -v'
         attached_command = 'python3 -m unittest'
         flags = ('--lifecycle-mode', 'off', '--shadow', 'off', '--test-command', configured)
@@ -155,6 +156,7 @@ class OperatorVerificationTests(unittest.TestCase):
         self.assertIn(f'does not match the configured test command:\n{configured}', attach.stdout)
 
     def test_host_log_vendor_names_reach_fresh_roles_but_review_attribution_is_refused(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         command = 'python3 -m unittest'
         flags = ('--lifecycle-mode', 'off', '--shadow', 'on', '--adversarial-gate', 'on')
         held = self.run_coordinator(*flags, env={'FAKE_EXEC_MINOR_REVISE': '1', 'FAKE_MISSING_OBSERVED': '1'})
@@ -221,6 +223,7 @@ class OperatorVerificationTests(unittest.TestCase):
         self.assertEqual({row['status'] for row in co.state['operator_verifications']}, {'current'})
 
     def test_damaged_operator_log_cannot_supply_proof(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         for damage in ('missing', 'modified'):
             with self.subTest(damage=damage):
                 self.run_dir = self.root / f'damage-{damage}'

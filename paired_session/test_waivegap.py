@@ -25,6 +25,7 @@ def shortfall(role):
 
 class GapTests(unittest.TestCase):
     """The route through the command line."""
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in twl._HELPERS})
     state, prompt, action, accepted_report, summaries = (getattr(tew.WaiverCliTests, name) for name in (
         'state', 'prompt', 'action', 'accepted_report', 'summaries'))
@@ -127,6 +128,7 @@ class GapTests(unittest.TestCase):
 
 class GapStateTests(unittest.TestCase):
     """Refusals and tree binding, on the coordinator itself."""
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(approvals.FailedTestApprovalTests, name)
                      for name in (*approvals.HELPERS, 'setUp', 'coordinator', 'failing_review', 'attach', 'receipt')})
     withdraw, refused = tew.WaiverTests.withdraw, tew.WaiverTests.refused

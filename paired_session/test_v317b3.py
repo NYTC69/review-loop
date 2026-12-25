@@ -116,6 +116,7 @@ class AuthorRulingTests(unittest.TestCase):
         self.assertEqual(co.operator_rulings_prompt('author'), '')
 
     def test_without_a_ruling_finish_and_writer_prompts_are_unchanged(self):
+        self.host_tests = 'off'   # these pin the stop of a run without a host test run
         writers.D09C1b2Tests.change(self)
         done = self.run_coordinator(*writers.RUN)
         self.assertIn(DONE, done.stdout, done.stdout + done.stderr)

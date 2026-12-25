@@ -35,7 +35,8 @@ class GeminiVendorTests(unittest.TestCase):
         h = self.h
         return [action, '--workspace', str(h.workspace), '--workitem', str(h.workitem), '--run-dir', str(h.run_dir),
                 '--codex-bin', str(h.fake_codex_cli()), '--claude-bin', str(h.fake_claude_cli()),
-                '--timeout', tsc.scaled_arg(10), '--test-command', 'python3 -m unittest', *extra]
+                '--timeout', tsc.scaled_arg(10), '--test-command', 'python3 -m unittest',
+                *(['--host-tests', h.host_tests] if getattr(h, 'host_tests', None) else []), *extra]
 
     def args(self, *extra, action='run'):
         argv = self.argv(action, *extra)
@@ -298,6 +299,7 @@ class GeminiAdapterTests(unittest.TestCase):
         self.assertNotIn(SETTINGS, co._gemini_command('author', schema, False))   # WI-GEM2: the author gets the writer settings
 
     def test_a_persistent_reviewer_gets_the_prompt_on_stdin_and_resumes_its_conversation(self):
+        self.h.host_tests = 'off'   # these pin the stop of a run without a host test run
         co = self.coordinator()
         prompt = PLAN_REVIEW + ' ' + 'x' * 120_000   # a long prompt goes on stdin, never in argv
         co.invoke('reviewer', 'PLAN', prompt, rc.review_schema())   # invoke() makes the scratch TMPDIR
@@ -362,6 +364,7 @@ class GeminiAdapterTests(unittest.TestCase):
         self.assertIsNone(rc.windows_refusal(args))   # POSIX: unchanged
 
     def test_a_gemini_gate_approval_counts_the_test_run_from_a_tool_step(self):
+        self.h.host_tests = 'off'   # these pin the stop of a run without a host test run
         co = self.coordinator()
         with patch.dict(os.environ, {'FAKE_GEMINI_TOOL_ERROR': '1'}):   # a tool step in ERROR mid-turn does not fail the turn
             result = co._invoke_once('gate', 'EXEC', GATE_PROMPT, rc.gate_schema(), fresh=True)

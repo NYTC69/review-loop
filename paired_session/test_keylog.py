@@ -22,6 +22,7 @@ CLEAN = Path(__file__).resolve().parents[1] / 'scripts' / 'clean_runs.py'
 
 
 class KeyLogTests(unittest.TestCase):
+    host_tests = 'off'   # these pin the stop of a run without a host test run
     locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in twl._HELPERS})
     state, action = tew.WaiverCliTests.state, tew.WaiverCliTests.action
 
