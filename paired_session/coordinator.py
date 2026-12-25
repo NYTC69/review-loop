@@ -11529,8 +11529,9 @@ class Coordinator:
         output = git_snapshot(self.workspace)[0]
         if state is None:
             self.render(result, writer, 'POLISH-Q')
-            # What is judged, and what the local test runs, is the tree the writer's turn ended with, also after a resume.
-            if result['answer']['status'] != 'HOLD' and output != result['snapshot']:
+            # What is judged, and what the local test runs, is the tree the writer's turn ended with, also after a resume. Back at
+            # the writer's input (a rollback that ended before its receipt was saved) nothing is left to judge: a no-op.
+            if result['answer']['status'] != 'HOLD' and output not in (result['snapshot'], leg['input_oid']):
                 raise LocalTestTreeChanged()
             state = ('no-op' if output == leg['input_oid'] else 'rolled-back:hold' if result['answer']['status'] == 'HOLD' else
                      'rolled-back:boundary' if self._writer_boundary(leg) else

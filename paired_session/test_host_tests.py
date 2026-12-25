@@ -720,6 +720,36 @@ class HostDocsTests(HostHarness, unittest.TestCase):
                 self.assertEqual(self.calls() - calls, 2)   # the baseline and the writer's check
                 self.assertEqual(self.saved()['lifecycle']['quality_writers']['simplifier']['state'], 'wrote')
 
+    def test_a_resume_after_an_interrupted_rollback_goes_on(self):
+        """The writer's change failed its local test and was put back, but the process ended before that was saved."""
+        class Interrupted(BaseException):
+            pass
+        (self.workspace / 'new_code.py').write_text(writers.CODE)
+        (self.workspace / 'tests').mkdir()
+        (self.workspace / 'tests' / 'test_new_code.py').write_text('import new_code\n')
+        co = self.in_process(*writers.RUN)
+        test_run, rollback = co._test_run, co._writer_rollback
+
+        def failing_run(name, *args):
+            self.control(fail=name == 'simplifier')
+            try:
+                return test_run(name, *args)
+            finally:
+                self.control()
+
+        def interrupted(*args):
+            rollback(*args)
+            raise Interrupted
+        with patch.object(co, '_test_run', failing_run), patch.object(co, '_writer_rollback', interrupted), \
+                patch.dict(os.environ, writers.NOTE), self.assertRaises(Interrupted):
+            co.drive()
+        self.assertEqual(self.tree(), self.saved()['lifecycle']['writer_leg']['input_oid'])
+        calls = self.calls()
+        done = self.run_operator_action('resume', *writers.RUN, env=writers.NOTE)
+        self.assertIn(twl.DONE, done.stdout, done.stdout + done.stderr)
+        self.assertEqual((self.calls(), self.saved()['lifecycle']['quality_writers']['simplifier']['state']), (calls, 'no-op'))
+        self.assertFalse((self.workspace / 'writer_note.py').exists())
+
     def test_docs_failure_route_from_every_caller(self):
         def prepared():
             co = self.coordinator('--test-command', 'python3 -m unittest', '--lifecycle-mode', 'on')
