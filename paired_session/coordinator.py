@@ -230,6 +230,8 @@ EXEC_HARD_ROUND_CAP = 5    # R3: the runaway guard over pre- and post-gate round
 GATE_SPLIT_REASON = ('gate FAIL items still open after the post-gate fix rounds; split the open gate items into a new work '
                      'item')   # R2
 HARD_CAP_REASON = 'EXEC round hard cap reached'   # R3
+MAX_AUTO_EXEC_ROUNDS = DEFAULT_AUTO_EXEC_ROUNDS = 2   # owner 2026-12-25: rounds the coordinator adds by itself
+REVIEW_WORDS_RE = re.compile(r'\b(?:re-?review\w*|review(?:s|ed|er|ers|ing)?|findings?|verdicts?|shadow|gate|approv\w*|dispositions?)\b', re.I)
 STILL_OPEN_REASON = 'the same blocking finding stayed open in two consecutive reviews'   # R4b (+ the ids)
 NEW_BLOCKERS_REASON = ('two consecutive reviews after an approval each brought new blocking findings; split them into a new '
                        'work item')   # R4c (+ the ids)
@@ -356,6 +358,12 @@ def backlog_insert(text: str, priority: str, lines: list[str]) -> str:
 # L105: .review-loop/config.md review guidance (operator text) and the prompts it reaches: reviews, and the POLISH-Q specialists.
 GUIDANCE_KEYS = (('review_focus', 'Review focus'), ('review_style', 'Review style'), ('quality_focus', 'Quality focus'))
 REVIEW_GUIDANCE, QUALITY_GUIDANCE = ('review_focus', 'review_style'), ('quality_focus', 'review_style')
+# Valued options that `resume` and the operator actions take from the saved run when the command does not give them.
+SAVED_RUN_OPTIONS = (*(f'--{role}-{field}' for role in ('author', 'reviewer', 'gate') for field in ('vendor', 'model', 'effort')),
+                     *('--' + key.replace('_', '-') for key, _ in GUIDANCE_KEYS), '--test-command', '--host-tests', '--timeout',
+                     '--exec-turn-timeout', '--max-invocations', '--max-exec-rounds', '--max-rate-limit-wait',
+                     '--auto-exec-rounds', '--auto-split-rounds', '--skip-quality-polish', '--wi-deadline', '--gemini-bin',
+                     '--base', '--aspects', '--review-pr-pins')
 # A path with a dotted extension (gg/readers/opus.py, docs/Codex.md:7) is a file name, not prose, for the bare-name scan.
 DOTTED_PATH_RE = re.compile(r'''(?<![\w.-])[\w~./\\:-]+\.[A-Za-z][A-Za-z0-9]*(?=[:\s`\]\)>,.;!?'\"]|$)''')
 BARE_MODEL_NAME_RE = re.compile(r'\b(?:Claude|Codex|Opus|Astra|gpt-6-astra)\b', re.I)
@@ -2327,7 +2335,7 @@ class DefaultTestCommand(str):
     """D09 §3: the parser's `npm test` default, told apart from a test command the CLI or a profile set explicitly."""
 
 
-def next_intent_command(raw_argv: list, digest: str) -> str:
+def next_intent_command(raw_argv: list, digest: str, scripts: Optional[Path] = None) -> str:
     """FIELD-25: the operator's accept/reject command with --intent-only dropped and --expect DIGEST added, ready to run;
     the two steps and the digest binding stay."""
     rest, skip = [], False
@@ -2335,7 +2343,36 @@ def next_intent_command(raw_argv: list, digest: str) -> str:
         if skip: skip = False
         elif arg == '--expect': skip = True
         elif arg != '--intent-only' and not arg.startswith('--expect='): rest.append(arg)
-    return shlex.join([str(Path(__file__).resolve().parents[1] / 'bin' / 'paired-session'), *rest, '--expect', digest])
+    return operator_command_line([str(Path(__file__).resolve().parents[1] / 'bin' / 'paired-session'), *rest, '--expect', digest],
+                                 scripts)
+
+
+def operator_command_line(argv: list, scripts: Optional[Path] = None) -> str:
+    """A command to paste, `argv[0]` being bin/paired-session. POSIX: the script itself. Windows cannot start an extensionless
+    script, so it goes through the documented Python launcher, quoted to read the same in PowerShell and Git Bash. An argument
+    neither quoting hands over unchanged (PowerShell drops a double quote on its way to a program) goes, with the whole
+    command, into a small launcher script under `scripts`, and the line only names that script."""
+    if not winplat.IS_WINDOWS:
+        return shlex.join(argv)
+
+    def word(text: str) -> Optional[str]:
+        if re.fullmatch(r'[A-Za-z0-9_./=-]+', text):
+            return text
+        if not text or '"' in text or '\n' in text or (text.endswith('\\') and ' ' in text):
+            return None
+        if "'" not in text:
+            return f"'{text}'"
+        return None if any(char in text for char in '$`') else f'"{text}"'
+
+    words = [word(text) for text in argv]
+    if None in words and scripts is not None:
+        body = ('# Written by the coordinator: an argument of this command cannot pass through PowerShell unchanged.\n'
+                f'import runpy, sys\nsys.argv = {argv!r}\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
+        path = scripts / f'operator-command-{hashlib.sha256(body.encode()).hexdigest()[:12]}.py'
+        atomic_text(path, body)
+        words = [word(str(path))]
+    launcher = 'python' if shutil.which('python') else 'py -3'
+    return ' '.join([launcher, '-X', 'utf8', *(each or "'" + text.replace("'", "''") + "'" for each, text in zip(words, argv))])
 
 
 INITIAL_CHANGE_HEADING = '## Initial change (as the run was created; later fixes make it stale)\n\n'
@@ -3520,6 +3557,10 @@ class Coordinator:
             if getattr(args, 'auto_split_rounds_explicit', False) and args.auto_split_rounds != bool(saved_split):
                 raise ValueError('resume configuration differs: auto_split_rounds')
             args.auto_split_rounds = saved_split
+            saved_auto = self.state['config'].get('auto_exec_rounds')
+            if getattr(args, 'auto_exec_rounds_explicit', False) and args.auto_exec_rounds != (saved_auto or 0):
+                raise ValueError('resume configuration differs: auto_exec_rounds')
+            args.auto_exec_rounds = saved_auto
             self._review_only_args(self.state['config'])
             saved_wait = resolve_max_rate_limit_wait(self.state['config'].get(
                 'max_rate_limit_wait', DEFAULT_MAX_RATE_LIMIT_WAIT))
@@ -3570,7 +3611,9 @@ class Coordinator:
                                      'shadow and gate would hold on it. The phrase reads as this run\'s review history; say it another '
                                      'way, or put it in backticks when the repository already contains it')
             if self.args.auto_split_rounds is None:
-                self.args.auto_split_rounds = not self.args.review_only and not self.args.review_report
+                self.args.auto_split_rounds = False
+            if self.args.auto_exec_rounds is None:
+                self.args.auto_exec_rounds = DEFAULT_AUTO_EXEC_ROUNDS
             frozen_config = self._config()
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.rounds.mkdir(exist_ok=True)
@@ -3966,6 +4009,8 @@ class Coordinator:
         config = {key: getattr(self.args, key) for key in keys}
         if self.args.auto_split_rounds is not None:
             config['auto_split_rounds'] = self.args.auto_split_rounds
+        if self.args.auto_exec_rounds is not None:   # a run saved without the key stops at the limit (0)
+            config['auto_exec_rounds'] = self.args.auto_exec_rounds
         config.update({key: (getattr(self.args, key, None) or '').strip() for key, _ in GUIDANCE_KEYS})   # L105
         if getattr(self.args, 'wi_deadline', None) is not None: config['wi_deadline'] = self.args.wi_deadline   # F2: only a run with a deadline saves the key
         if getattr(self.args, 'review_only', None): config.update(review_only=True, review_base=self.args.review_base)   # D-LG1, as F2
@@ -5386,10 +5431,188 @@ class Coordinator:
     def round_limit_hold(self, reason: str) -> str:   # RLO: the held tree, so accept --override-rejection can rule on exactly it
         rule = self._round_rule(reason)
         self.state['round_limit_hold'] = {'hold_reason': reason, 'phase': self.state['phase'], 'tree_sha256': git_snapshot(self.workspace)[0],
-                                          'time': datetime.now().astimezone().isoformat(), 'rule': rule}
+                                          'time': datetime.now().astimezone().isoformat(), 'rule': rule,
+                                          'open_ids': [row['id'] for row in self.blocking_open_findings()]}
         print(f'NOTE: round rule {rule} stopped the run ({ROUND_RULE_TEXT[rule]}); resume --add-rounds N continues it, '
               'note --scope-change starts a successor, or abort')
-        return self.hold(reason)
+        outcome = self.hold(reason)
+        self._try_proposal(self.state['round_limit_hold'])
+        return outcome
+
+    def _try_proposal(self, held: dict) -> None:
+        try:
+            self._write_round_limit_proposal(held)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:   # the HOLD stands without it
+            print(f'NOTE: the round-limit proposal was not written ({type(exc).__name__}: {exc})')
+
+    def _stop_hold(self, reason: str, way_on: str) -> str:
+        """A stop rule or limit stop that resume --add-rounds does not continue: it keeps its own way on (`way_on`: what the
+        operator does before a plain resume) and gets a proposal too."""
+        outcome = self.hold(reason)
+        self.state['stop_proposal'] = {'hold_reason': self.state['hold_reason'], 'phase': self.state['phase'], 'way_on': way_on}
+        self.save()
+        self._try_proposal(self.state['stop_proposal'])
+        return outcome
+
+    def _operator_command(self, action: str, *extra: str, fresh: Optional[dict] = None) -> str:
+        """A ready command for this run, built from the current one; `fresh` replaces the work item and run dir of a new run.
+        A command for this run leaves out what the run has saved and restores, so no such value (a test command with double
+        quotes) can force the line, and what the operator edits on it, into a launcher script."""
+        raw = list(getattr(self.args, 'raw_argv', None) or ['--workspace', str(self.workspace), '--workitem',
+                                                            str(self.workitem), '--run-dir', str(self.run_dir)])
+        if self.args.action in raw:
+            raw.remove(self.args.action)
+        valued = {'--add-rounds', '--finding', '--reason', '--expect', '--text', '--file', '--acknowledge-codex-trust',
+                  '--resume-timeout', '--include-path',   # accepted by one action only; the run keeps the saved timeout
+                  *(('--workitem', '--run-dir', '--supersedes', '--base', '--aspects', '--review-pr-pins',
+                     '--advisory-fix-round') if fresh else SAVED_RUN_OPTIONS),
+                  # only `resume` compares it with the saved list instead of restoring it
+                  *(('--reviewer-command',) if not fresh and action != 'resume' else ())}
+        flags = {'--retry-uncertain', '--to-author', '--intent-only', '--detach', '--fast-plan', '--override-rejection',
+                 '--scope-change', '--replan',
+                 *(('--review-only', '--review-report', '--no-test-command', '--stop-after-plan') if fresh else
+                   ('--review-only', '--review-report', '--no-test-command'))}
+        kept, skip = [], False
+        for arg in raw:
+            name = arg.split('=', 1)[0]
+            if skip:
+                skip = False
+            elif name in valued:
+                skip = '=' not in arg
+            elif name not in flags:
+                kept.append(arg)
+        if fresh and self.state['config'].get('advisory_fix_round'):   # a profile may set it too: the flag overrides
+            kept += ['--advisory-fix-round', 'false']
+        for flag, value in (fresh or {}).items():
+            kept += [flag, value]
+        return operator_command_line([str(Path(__file__).resolve().parents[1] / 'bin' / 'paired-session'), action, *kept, *extra],
+                                     self.evidence)
+
+    def _plain_criteria(self, rows: list, clean) -> list:
+        """One acceptance criterion per open blocker, in words a new run accepts."""
+        gate = {item['id']: item for item in self.state.get('gate_fail_items') or []}
+        criteria = []
+        for row in rows:
+            where = f"{row.get('file') or 'the change'}" + (f":{row['line_start']}" if row.get('line_start') else '')
+            if row['source'] == 'test-failure' and self.args.test_command:
+                criteria.append(f'The configured test command passes: `{self.args.test_command}`.')
+                continue
+            item = gate.get(row['id']) or {}
+            wanted = item.get('criterion') if item.get('basis') == 'criterion' else item.get('smallest_change')
+            text = next((text for text in map(clean, (wanted, row.get('summary'), row.get('failure_scenario'))) if text), None)
+            if text:
+                criteria.append(f'{text} (`{where}`)' if row.get('file') else text)
+            else:
+                criteria.append(f'The defect at `{where}` is fixed and covered by a test.')
+        return criteria
+
+    def _followup_draft(self, rows: list) -> str:
+        base = self._head_commit() or ''
+        try:
+            original = (self.context / 'workitem.md').read_text(encoding='utf-8')
+        except OSError:
+            original = ''
+
+        def accepted(text: str) -> bool:
+            return not self._introduced_history('original-workitem', text, base)
+
+        def clean(value) -> str:
+            text = CLASS_LABEL_RE.sub('', str(value or ''), count=1)
+            for marker in ('[gate FAIL] ', '[gate advisory] '):
+                text = text.replace(marker, '')
+            text = ' '.join(LEDGER_ID_RE.sub('', text).split())
+            return text if text and not REVIEW_WORDS_RE.search(text) and accepted(text) else ''
+
+        title = clean(next((line.lstrip('# ') for line in original.splitlines() if line.startswith('#')), '')) or 'the earlier work item'
+        usage = next((line for line in original.splitlines() if line.lower().startswith('usage-context:') and accepted(line)), '')
+
+        def render(title: str, criteria: list) -> str:
+            return '\n'.join([f'# Follow-up: remaining problems of {title}', *([usage] if usage else []), '', '## Goal',
+                              'Fix the problems that are still present in the change, listed below.', '',
+                              '## Acceptance criteria', *(f'{index}. {text}' for index, text in enumerate(criteria, 1))]) + '\n'
+
+        draft = render(title, self._plain_criteria(rows, clean))
+        if not accepted(draft):   # a phrase that is refused only in context: keep the locations
+            draft = render('the earlier work item', self._plain_criteria(rows, lambda value: ''))
+        return draft
+
+    def _since_round(self, row: dict) -> Optional[int]:
+        """The round a blocker first appeared in, or None where the run's log of author turns does not reach back that far
+        (rounds run by an earlier version). A finding before any author turn belongs to round 1."""
+        phase, since = 'PLAN' if row.get('phase') == 'PLAN' else 'EXEC', self._blocker_since(row)
+        if logged := next((turn['round'] for turn in reversed(self.state.get('author_rounds', []))
+                           if turn['phase'] == phase and turn['sequence'] < since), None):
+            return logged
+        unlogged = any(turn.get('role') == 'author' and turn.get('phase') == phase and turn.get('sequence', 0) < since
+                       for turn in self.state.get('turns', []))
+        return None if unlogged else 1
+
+    def _write_round_limit_proposal(self, held: dict) -> None:
+        """At a PLAN or EXEC round-limit or stop-rule HOLD: what is open, a follow-up work item and the choices. `held` is the
+        saved record of the HOLD, which keeps the path. No model call."""
+        phase, rows = held['phase'], self.blocking_open_findings()
+        path = self.evidence / f"round-limit-proposal-{self.state['sequence']:03d}.md"
+        followup = self.evidence / f"round-limit-followup-{self.state['sequence']:03d}.md"
+        # withdrawing a failing configured test waives nothing: the same failure would come back, so it is fixed here
+        refused = [row for row in rows if row['source'] == 'test-failure' or self._withdraw_refusal(row)]
+        movable = [row for row in rows if row not in refused]
+        lines = ['# Round limit: what is open and what you can do', '', f"Stopped: {held['hold_reason']}", '', '## Still open']
+        for row in rows:
+            where = (row.get('file') or '(no file)') + (f":{row['line_start']}" if row.get('line_start') else '')
+            effect = ' '.join(str(row.get('failure_scenario') or row.get('body') or 'not stated').split())
+            since = self._since_round(row)
+            lines += [f"- {row['id']} [{row['severity']}] since {f'round {since}' if since else 'an unknown round'}"
+                      + (' — has to be fixed in this run' if row in refused else ''),
+                      f"  - Wrong: {' '.join(str(row['summary']).split())}", f'  - Where: {where}', f'  - Effect: {effect}']
+        if not rows:
+            lines.append('- no open blocking finding')
+        draft = self._followup_draft(rows) if rows else ''
+        if draft:
+            atomic_text(followup, draft)
+            lines += ['', f'## Draft follow-up work item (also saved as {followup})', '', draft.rstrip()]
+        lines += ['', '## Choices']
+        if way_on := held.get('way_on'):   # not a round-limit HOLD: no added round and no withdrawal here
+            choices = [(f'Continue this run: {way_on}, then resume',
+                        [*([self._operator_command('note', '--text', '<what the author should change>')] if 'note' in way_on else []),
+                         self._operator_command('resume')]),
+                       ('Change the scope (withdraw-findings takes nothing at this stop, so a split goes this way)',
+                        [self._operator_command('note', '--scope-change', '--text', '<new requirements>')]),
+                       ('Abort', [self._operator_command('abort')])]
+            return self._finish_proposal(held, path, lines, choices)
+        more = ('One more round', [self._operator_command('resume', '--add-rounds', '1')])
+        split, drop_some = [], []
+        if movable:
+            stop_rule = held['hold_reason'].startswith(STOP_RULE_REASONS)
+            limit = self.plan_round_limit() if phase == 'PLAN' else self.exec_round_limit()
+            need = stop_rule or bool(refused) or self.state[f'{phase.lower()}_rounds'] > limit
+            find = [value for row in movable for value in ('--finding', row['id'])]
+            split = [self._operator_command('withdraw-findings', *find, '--reason', 'moved to a follow-up work item', '--intent-only'),
+                     'then run the command it prints (with --expect), and then:',
+                     self._operator_command('resume', *(('--add-rounds', '1') if need else ()))]
+            drop_some = split
+            if not need and len(rows) > 1:   # dropping only some leaves blockers: the author needs one more round for them
+                drop_some = [*split[:-1], split[-1], 'or, while a blocking finding stays open:',
+                             self._operator_command('resume', '--add-rounds', '1')]
+        new_run = self._operator_command('run', fresh={'--workitem': str(followup),
+                                                       '--run-dir': str(self.run_dir.with_name(self.run_dir.name + '-followup'))})
+        after = ['after this run is accepted, start the rest:', new_run]
+        if phase == 'PLAN':
+            choices = [*([('Take a finding out (name only the ones to drop; the first resume is for dropping all of them)', drop_some),
+                          ('Split', [*split, *after])] if split else []), more]
+        else:
+            choices = [more, *([('Split: take the listed findings out here and do them in a new run', [*split, *after])] if split else []),
+                       ('Change the scope', [self._operator_command('note', '--scope-change', '--text', '<new requirements>')]),
+                       ('Abort', [self._operator_command('abort')])]
+        self._finish_proposal(held, path, lines, choices)
+
+    def _finish_proposal(self, held: dict, path: Path, lines: list, choices: list) -> None:
+        for number, (title, steps) in enumerate(choices, 1):
+            lines += [f'{number}. {title}', *(f'       {step}' for step in steps)]
+        atomic_text(path, '\n'.join(lines) + '\n')
+        held['proposal'] = str(path)
+        self.save()
+        print(f'PROPOSAL: {path}')
+        print('CHOICES: ' + '; '.join(title for title, _ in choices))
 
     def _round_rule(self, reason: str) -> str:
         """WI-GATE1 S4: the round rule behind a round-limit HOLD reason."""
@@ -6119,7 +6342,7 @@ class Coordinator:
     def next_intent_command(self, digest: str, action: str) -> str:
         raw = getattr(self.args, 'raw_argv', None) or [action, '--workspace', str(self.workspace), '--workitem',
                                                         str(self.workitem), '--run-dir', str(self.run_dir)]
-        return next_intent_command(raw, digest)
+        return next_intent_command(raw, digest, self.evidence)
     def rejected_tree(self, digest: Optional[str] = None) -> bool:
         return (git_snapshot(self.workspace)[0] if digest is None else digest) in self.state['rejected_digests']
     def refuse_rejected_tree(self, stale_done: bool = False, allow_author: bool = False) -> None:
@@ -6169,13 +6392,19 @@ class Coordinator:
             if evidence_hold and row['source'] != 'test-failure':
                 raise ValueError(f'finding {finding_id} cannot be withdrawn here: withdraw-findings takes only test-failure rows at '
                                  'the test-evidence HOLD')
-            severity, owner = row['severity'].upper(), row.get('owner_role', '')
-            if (((row.get('security') or owner == 'security-reviewer') and blocks_by_severity(row)) or severity == 'SECURITY' or
-                    (owner.startswith('specialist:') and not self._polish_withdraw_hold()) or row['source'] == 'secret-scan' or
-                    (row['source'] == 'adversarial-gate' and severity in ('CRITICAL', 'HIGH'))):   # v3.8.1: MINOR/LOW security rows may go
-                raise ValueError(f'finding {finding_id} cannot be withdrawn by withdraw-findings: CRITICAL/MAJOR/SECURITY security rows, specialist ownership (except at a POLISH-Q fix HOLD), secret-scan, and gate CRITICAL/HIGH rows are excluded')
+            if refusal := self._withdraw_refusal(row):
+                raise ValueError(refusal)
             rows.append(row)
         return rows
+
+    def _withdraw_refusal(self, row: dict) -> Optional[str]:
+        """Why withdraw-findings never takes this ledger row, or None."""
+        severity, owner = row['severity'].upper(), row.get('owner_role', '')
+        if (((row.get('security') or owner == 'security-reviewer') and blocks_by_severity(row)) or severity == 'SECURITY' or
+                (owner.startswith('specialist:') and not self._polish_withdraw_hold()) or row['source'] == 'secret-scan' or
+                (row['source'] == 'adversarial-gate' and severity in ('CRITICAL', 'HIGH'))):   # v3.8.1: MINOR/LOW security rows may go
+            return f"finding {row['id']} cannot be withdrawn by withdraw-findings: CRITICAL/MAJOR/SECURITY security rows, specialist ownership (except at a POLISH-Q fix HOLD), secret-scan, and gate CRITICAL/HIGH rows are excluded"
+        return None
 
     def withdraw_findings(self) -> str:
         rows = self._withdrawal_rows()
@@ -6200,6 +6429,9 @@ class Coordinator:
             self._progress_finding(row)
         if self._polish_withdraw_hold() and not self.blocking_open_findings():
             self._polish_withdrawn_replay()
+        if (self.at_round_limit_hold() and self.state['round_limit_hold'].get('phase') == 'EXEC'
+                and self.state.get('next') == 'author' and not self.blocking_open_findings()):
+            self.state.update(next='reviewer', delivered_review='')   # nothing is left for the author to repair
         self.save()
         self.write_ledger()
         self.write_open_findings()
@@ -6553,7 +6785,7 @@ class Coordinator:
     def start_polish_or_done(self) -> str:
         if worktree_lifecycle.is_worktree(self.state):   # EXEC converged: FINISH next, bound to the reviewed tree
             if blocking := self.blocking_open_findings():   # repair round: author fix, then the reviewer (the gate ran once)
-                if self.state['exec_rounds'] >= self.exec_round_limit():
+                if self._exec_limit_stops():
                     return self.round_limit_hold(self._exec_limit_reason())
                 self.state.update(next='author', phase='EXEC',
                                   delivered_review=worktree_lifecycle.delivered_findings('convergence', blocking))
@@ -7703,7 +7935,25 @@ class Coordinator:
                                         + (':\n' + tail if tail else ''))}
         index = sum(row['source'] == 'test-failure' and row['origin_round'] == sequence
                     for row in self.state['finding_ledger'])
-        return self.record_findings('test-failure', 'EXEC', sequence, [finding], [index])
+        return self._record_test_failure(finding, sequence, index)
+
+    def _record_test_failure(self, finding: dict, sequence: int, index: int, replaced: tuple = ()) -> list[dict]:
+        """Record a failing configured test. The same command failing again is not a new blocker: the row keeps the first
+        sequence of the rows it replaces and of test failures withdrawn on this same tree (a withdrawal waives nothing)."""
+        tree = git_snapshot(self.workspace)[0]
+        dropped = {finding_id for ruling in self.state.get('operator_rulings', [])
+                   if (ruling.get('intent') or {}).get('tree_sha256') == tree for finding_id in ruling.get('finding_ids', [])}
+        earlier = [*replaced, *(row for row in self.state['finding_ledger'] if row['id'] in dropped
+                                and row['source'] == 'test-failure' and row['status'] == 'withdrawn')]
+        first = min(map(self._blocker_since, earlier), default=None)
+        recorded = self.record_findings('test-failure', 'EXEC', sequence, [finding], [index])
+        if first is not None:
+            ids = {row['id'] for row in recorded}
+            for row in self.state['finding_ledger']:
+                if row['id'] in ids:
+                    row['first_origin_round'] = first
+            self.write_ledger()
+        return recorded
 
     def _secret_scan_findings(self, phase: str, sequence: int) -> list[dict]:
         """V312-S (owner 2026-10-10): a hardcoded credential on a line the run's change adds is a blocking program finding
@@ -9260,6 +9510,7 @@ class Coordinator:
         return False
 
     def author_turn(self) -> None:
+        self._round_barred = False
         if self.state.get('acceptance_state') == 'PENDING': self.state['acceptance_state'] = 'IN_PROGRESS'
         phase = self.state['phase']
         reduced = phase == 'PLAN' and self._reduced_plan_status() == 'author'
@@ -9296,8 +9547,11 @@ class Coordinator:
         correction = self.state.get('exec_history_reword')
         if phase == 'EXEC' and correction and correction['status'] == 'requested':
             correction.update(status='written', author_sequence=result['sequence'])
-        elif not rewriting and self.state.get('next') not in ('polish-fix', 'security-fix'): self.state[key] += 1   # R5: a POLISH-Q fix
+        elif not rewriting and self.state.get('next') not in ('polish-fix', 'security-fix'):
+            self.state[key] += 1   # R5: a POLISH-Q fix
         # or (WI-POSTGATE E) a narrow SECURITY loop fix uses no EXEC round
+            self.state.setdefault('author_rounds', []).append(
+                {'phase': phase, 'round': self.state[key], 'sequence': result['sequence']})
         if phase == 'PLAN':
             atomic_text(self.run_dir / 'plan.md', answer['body'].rstrip() + '\n')
             atomic_text(self.run_dir / ('plan-rewrite.md' if rewriting else f"plan-{self.state[key]:02d}.md"), answer['body'].rstrip() + '\n')
@@ -10230,8 +10484,9 @@ class Coordinator:
         if phase not in ('POLISH-Q', 'DOCS', 'SECURITY') or not worktree_lifecycle.is_worktree(self.state): return
         rows = [row for row in [*self.state['turns'], *self.state.get('spawn_failures', [])] if row.get('phase') == phase]
         used = sum(row.get('invocation_budget_counted') is not False for row in rows) if phase == 'POLISH-Q' else self._stage_calls(phase)
-        if used + 1 > self._worktree_run_cap(phase):
-            raise RuntimeError(f'{phase} budget has no room to re-dispatch the void turn ({voided}); abort') from voided
+        if used + 1 > self._worktree_run_cap(phase) and not (phase == 'SECURITY' and self._security_review_fits()):
+            way_out = 'change the workspace and resume (one more SECURITY review), or abort' if phase == 'SECURITY' else 'abort'
+            raise RuntimeError(f'{phase} budget has no room to re-dispatch the void turn ({voided}); {way_out}') from voided
 
     def _stage_calls(self, phase: str) -> int:
         """DOCS/SECURITY calls against the stage cap: every row of the phase except a provider rate-limit rejection, which is
@@ -10341,7 +10596,7 @@ class Coordinator:
                                         + record['log_evidence'] + known_failures.undeclared_text(text, self.known_failures)
                                         + (':\n' + tail if tail else ''))}
         index = sum(row['source'] == 'test-failure' and row['origin_round'] == sequence for row in self.state['finding_ledger'])
-        return self.record_findings('test-failure', 'EXEC', sequence, [finding], [index])
+        return self._record_test_failure(finding, sequence, index, tuple(opened))
 
     def _route_host_failure(self, rows: list, sequence: int):
         """H2: a failed host run outside the reviewer's own verdict goes to the author in the ordinary round."""
@@ -10351,8 +10606,10 @@ class Coordinator:
             'source': 'test-failure', 'status': 'REVISE',
             'findings': [{key: row.get(key, '') for key in ('id', 'severity', 'file', 'summary', 'failure_scenario')}
                          for row in rows]}, ensure_ascii=False))
-        if self.state['exec_rounds'] >= self.exec_round_limit():
-            return self.round_limit_hold(self._exec_limit_reason())
+        if self.state['exec_rounds'] >= self.exec_round_limit():   # an extra round repairs every open finding, not the test alone
+            self._deliver_open_findings_to_author('test-failure', 'EXEC')
+            if self._exec_limit_stops():
+                return self.round_limit_hold(self._exec_limit_reason())
         self.save()
 
     def _run_host_test(self, tree: str, stop_prefix: str) -> dict:
@@ -10632,8 +10889,7 @@ class Coordinator:
         request = worktree_lifecycle.stage_request(life, 'security')
         tree = git_snapshot(self.workspace)[0]
         if tree != life['candidate_oid']:   # the operator's fix after a SECURITY HOLD: the narrow loop (WI-POSTGATE E)
-            if spent := self._security_budget_spent():   # no SECURITY review left to recheck it: HOLD before any call
-                raise RuntimeError("the operator's change cannot be rechecked: " + spent)
+            self._grant_security_review(tree)
             return self._enter_security_fix('operator', life['candidate_oid'], self._last_security_request(), request, tree)
         if (head := self._head_commit()) != life['parent']:   # W writers never move HEAD; DONE would only HOLD at accept
             raise RuntimeError(f'HEAD moved since the run started ({life["parent"][:12]} -> {str(head)[:12]}); restore it and '
@@ -10753,9 +11009,26 @@ class Coordinator:
         return None
 
     def _security_budget_spent(self) -> Optional[str]:
-        """None while one more SECURITY review fits the stage budget, else the HOLD wording (abort is the only exit)."""
+        """None while one more SECURITY review may run, else the HOLD wording."""
         used, cap = self._stage_calls('SECURITY'), self._worktree_run_cap('SECURITY')
-        return None if used + 1 <= cap else f'the SECURITY budget is spent ({used} of {cap} reviews): abort'
+        return None if self._security_review_fits() else (f'the SECURITY budget is spent ({used} of {cap} reviews): change the '
+                                                          'workspace and resume (one more SECURITY review), or abort')
+
+    def _security_review_fits(self) -> bool:
+        """The stage budget, or an open extra review for a change the operator made."""
+        return (self._stage_calls('SECURITY') + 1 <= self._worktree_run_cap('SECURITY')
+                or any(row['open'] for row in self.state['lifecycle'].get('security_extra_reviews', [])))
+
+    def _grant_security_review(self, tree: str) -> None:
+        """An operator change always gets a SECURITY review: record an extra one when the budget is used up. It stays open
+        until a review ends with a verdict, so a discarded or void turn does not use it up."""
+        if not self._security_budget_spent():
+            return
+        self.state['lifecycle'].setdefault('security_extra_reviews', []).append(
+            {'tree': tree, 'open': True, 'timestamp': datetime.now().astimezone().isoformat()})
+        self.save()
+        print("NOTE: the SECURITY budget is used up; the operator's change gets one more SECURITY review")
+        self.progress('security-extra-review', by='operator change')
 
     def _security_hold_text(self, held: list[str], why: str) -> str:
         return (', '.join(held) + f'; {why}; ' + (self._security_budget_spent()
@@ -11139,8 +11412,9 @@ class Coordinator:
                               '\nReturn only JSON matching the supplied schema.' + opv.prompt_block(self, tree, atomic_json) +
                               self.operator_rulings_prompt('fresh'))
                 used = self._stage_calls('SECURITY')
-                if used + 1 > self._worktree_run_cap('SECURITY'):
-                    raise RuntimeError(f'SECURITY budget exhausted ({used} security reviews in this run); abort')
+                if not self._security_review_fits():
+                    raise RuntimeError(f'SECURITY budget exhausted ({used} security reviews in this run); change the workspace '
+                                       'and resume (one more SECURITY review), or abort')
                 result = self.invoke('reviewer', 'SECURITY', prompt, review_schema(scoped=bool(self._usage_context())), fresh=True)
                 turn = next(row for row in self.state['turns'] if row['sequence'] == result['sequence'])
                 life['security_turn'] = {'request_id': request_id, 'sequence': turn['sequence']}
@@ -11182,6 +11456,8 @@ class Coordinator:
                              'resume (narrow security loop), or abort') if blocking_ids else None}   # v3.8.1: MINOR/LOW do not stop it
         life['security_hold_tree'] = tree if blocking_ids else None   # only a review that wrote the ledger moves it
         life['security_review'] = {'request_id': request_id, 'review': review}
+        for row in life.get('security_extra_reviews', []):
+            row['open'] = False
         self.save()
         return review
 
@@ -11768,7 +12044,7 @@ class Coordinator:
             life['candidate_oid'] = None
             self.state.update(pending_reviewer_result_sequence=None)
             self.set_effective_verdict('REVISE')
-            if self.state['exec_rounds'] >= self.exec_round_limit():
+            if self._exec_limit_stops():
                 self.round_limit_hold(self._exec_limit_reason())
                 return True
             self.state.update(next='author', delivered_review=self._writer_repair_review(retained))
@@ -12150,6 +12426,60 @@ class Coordinator:
             return GATE_SPLIT_REASON
         return HARD_CAP_REASON if rule == 'R3' else 'EXEC round limit reached'
 
+    @staticmethod
+    def _blocker_since(row: dict) -> int:
+        """The sequence a blocker first appeared at; a test failure replaced by a later host run keeps its first one."""
+        return row.get('first_origin_round') or row.get('origin_round') or 0
+
+    def _auto_rounds_added(self) -> int:
+        return sum(row['n'] for row in self.state.get('round_extensions', []) if row.get('by') == 'coordinator')
+
+    def _auto_round_due(self) -> bool:
+        """The last EXEC author turn made progress and a coordinator round is left: every open blocker appeared after that
+        turn and none is an earlier one opened again. Auto split, when on, decides the initial EXEC by itself."""
+        if (self.state['phase'] != 'EXEC' or self.state['config'].get('review_report') or self._automatic_initial_exec()
+                or self._auto_rounds_added() >= self.state['config'].get('auto_exec_rounds', 0)):
+            return False
+        turn = next((row for row in reversed(self.state.get('author_rounds', [])) if row['phase'] == 'EXEC'), None)
+        return bool(turn) and not any(self._blocker_since(row) < turn['sequence'] or row.get('regressed_finding_id')
+                                      for row in self.blocking_open_findings())
+
+    # set for the reviewer verdict being routed when it forbids an added round (ruling, secret, stop rule, repeated class,
+    # reviewer HOLD), so a writer rollback or a split route cannot add one either; every author or review turn clears it
+    _round_barred = False
+
+    def _exec_limit_stops(self, may_add: bool = True) -> bool:
+        """True when the EXEC round limit stops the next author turn. At the limit the coordinator first adds one round of its
+        own when it is due; `may_add` is False where another rule already stops the run."""
+        if self.state['exec_rounds'] < self.exec_round_limit():
+            return False
+        if (not may_add or self._round_barred or self.state['exec_rounds'] > self.exec_round_limit()
+                or not self._auto_round_due()):
+            return True
+        number = self._auto_rounds_added() + 1
+        self.state.setdefault('round_extensions', []).append({
+            'phase': 'EXEC', 'n': 1, 'by': 'coordinator', 'sequence': self.state['sequence'],
+            'timestamp': datetime.now().astimezone().isoformat()})
+        self._automatic_allowance(f'auto EXEC round {number}', 4 if self.args.shadow == 'on' else 2)
+        limit = self.exec_round_limit()
+        self.progress('auto-round', added=f"by the coordinator ({number} of {self.state['config']['auto_exec_rounds']})",
+                      exec_round_limit=f'EXEC limit {limit}')
+        print(f"NOTE: the last author turn closed every earlier blocker; the coordinator adds EXEC round {number} of "
+              f"{self.state['config']['auto_exec_rounds']} (limit now {limit})")
+        return self.state['exec_rounds'] >= limit
+
+    def _stop_rule_would_fire(self, sequence: int, answer: dict, blocking: list) -> bool:
+        """Whether a stop rule would hold on this verdict, without recording anything."""
+        had, saved = 'stop_rules' in self.state, copy.deepcopy(self.state.get('stop_rules'))
+        try:
+            if self._update_stop_rules(sequence, answer, 'REVISE'):
+                return True
+        finally:
+            if had: self.state['stop_rules'] = saved
+            else: self.state.pop('stop_rules', None)
+        events = self.state.get('block_class_events', [])
+        return bool(blocking) and bool(self._structural_match([*events, self._structural_event('reviewer', sequence, blocking)]))
+
     def at_round_limit_hold(self) -> bool:   # L100: the current HOLD is the one round_limit_hold recorded (writer passes too)
         return self.state.get('status') == 'HOLD' and (self.state.get('round_limit_hold') or {}).get('hold_reason') == self.state.get('hold_reason')
 
@@ -12180,7 +12510,9 @@ class Coordinator:
                                                                'timestamp': datetime.now().astimezone().isoformat()})
         if self.state.get('stop_rules'):   # WI-GATE1 R4: the streaks start again after the operator's extension
             self.state['stop_rules'].update(still_open=[], new_blocking_streak=0)
-        if held['hold_reason'] in REVIEW_LIMIT_REASONS and self.state['next'] in ('reviewer', 'gate'):
+        withdrawn = {row['id'] for row in self.state['finding_ledger'] if row['status'] == 'withdrawn'}
+        if (held['hold_reason'] in REVIEW_LIMIT_REASONS and self.state['next'] in ('reviewer', 'gate') or
+                self.state['next'] == 'author' and withdrawn.intersection(held.get('open_ids', ()))):   # not the withdrawn rows
             self._deliver_open_findings_to_author('round-limit-extension', held['phase'])
 
     def _deliver_open_findings_to_author(self, source: str, phase: str) -> None:
@@ -12452,6 +12784,7 @@ class Coordinator:
         self._render_round_splits()
 
     def reviewer_turn(self) -> None:
+        self._round_barred = False
         phase = self.state['phase']
         reduced = phase == 'PLAN' and self._reduced_plan_status() == 'reviewer'
         if reduced:
@@ -12628,8 +12961,15 @@ class Coordinator:
             shadow_snapshot, _ = git_snapshot(self.workspace)
             if converge and result['snapshot'] != shadow_snapshot:
                 return self._rereview_stale_exec_approval(shadow_snapshot, 'stale EXEC review before shadow')
+            last_limit = limit
+            if (converge and reviewer_raw_verdict == 'REVISE' and not ruling and not secrets
+                    and self.state['exec_rounds'] == limit and self._auto_round_due()
+                    and (open_blockers := self.blocking_open_findings())
+                    and not self._stop_rule_would_fire(result['sequence'], answer,
+                                                       [row for row in answer['full_review'] if blocks_by_severity(row)])):
+                last_limit = limit + 1   # an added round follows this review, so it is not the last one
             shadow_reason = self._shadow_decision(
-                result, shadow_snapshot, limit, self._advisory_review(answer, reviewer_findings_advisory), ruling
+                result, shadow_snapshot, last_limit, self._advisory_review(answer, reviewer_findings_advisory), ruling
             ) if converge else 'legacy'
         if shadow_reason and shadow_reason != 'middle-round':
             self.materialize_review_context()
@@ -12778,6 +13118,7 @@ class Coordinator:
                      if phase == 'EXEC' and not awaiting_confirmation and not self.state['config'].get('review_report') else None)
         structural = (self._structural_block_hold('reviewer', result['sequence'], new_blocking)   # FIELD-5: only NEW blockers form a BLOCK
                       if phase == 'EXEC' and answer['status'] == 'REVISE' and new_blocking else None)
+        self._round_barred = bool(ruling or secrets or stop_rule or structural or answer['status'] == 'HOLD')
         if phase == 'EXEC':
             comparison = self._record_exec_comparison(result['sequence'], effective_verdict,
                                                       persistent_verdict, persistent_findings)
@@ -12852,13 +13193,17 @@ class Coordinator:
             reword_only = (phase == 'EXEC' and rounds == limit and leak and reviewer_raw_verdict == 'APPROVE'
                     and not (self.state.get('exec_history_reword') or ruling or stop_rule or structural or failures or secrets)
                     and all(row['source'] == 'independence-scan' for row in blocking))
+            if (phase == 'EXEC' and rounds >= limit and not (reword_only or secrets or ruling or stop_rule or structural)
+                    and not self._exec_limit_stops()):
+                limit = self.exec_round_limit()   # the coordinator added a round
             if reword_only:
                 self.state['exec_history_reword'] = {'sequence': result['sequence'], 'round': rounds, 'status': 'requested'}
             elif leak and not secrets and rounds >= limit:
                 # A failed independence check still needs a clean tree. A round-limit HOLD would allow an override.
                 self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
-                self.hold('fresh review independence check rejected history in context/delta.patch: ' + leak[0]['summary']
-                          + '; reword the listed lines in the workspace, then resume for review')
+                self._stop_hold('fresh review independence check rejected history in context/delta.patch: ' + leak[0]['summary']
+                                + '; reword the listed lines in the workspace, then resume for review',
+                                'reword the listed lines in the workspace')
                 return
             split_rows = self._exec_split_rows() if auto_exec and not ruling and not structural else []
             if split_rows:
@@ -12892,7 +13237,7 @@ class Coordinator:
             if rounds >= limit and not auto_plan and not reword_only and (secrets or not stop_rule):   # a stop rule (R4) names the cause better than the cap
                 self.state['pending_reviewer_result_sequence'] = None
                 if secrets:
-                    self.hold(self._secret_scan_hold_reason())
+                    self._stop_hold(self._secret_scan_hold_reason(), 'remove the listed secret from the workspace')
                     return
                 if ruling:
                     print(self._ruling_question('NOTE: the reviewer also requests an operator ruling', new_blocking[:1]))
@@ -13488,7 +13833,7 @@ class Coordinator:
         if secrets and not self.state['config'].get('review_report'):   # the gate is not invoked: it stays pending
             self.set_effective_verdict('REVISE')
             if self.state['exec_rounds'] >= self.exec_round_limit():
-                self.hold(self._secret_scan_hold_reason())
+                self._stop_hold(self._secret_scan_hold_reason(), 'remove the listed secret from the workspace')
                 return
             self.state['delivered_review'] = json.dumps({
                 'source': 'secret-scan', 'status': 'REVISE',
@@ -13625,7 +13970,7 @@ class Coordinator:
         if not self.state.get('gate_fail_round'):
             self.state['gate_fail_round'] = {'round': self.state['exec_rounds'], 'extra': self._exec_round_extra(),
                                              'sequence': sequence}
-        if self.state['exec_rounds'] >= self.exec_round_limit():
+        if self._exec_limit_stops(may_add=not structural):
             self.round_limit_hold(self._exec_limit_reason())
             return
         advisory = self.nonblocking_open_findings()
@@ -13650,16 +13995,26 @@ class Coordinator:
         blockers are only counted, never HOLD. No text similarity; the ledger is untouched."""
         events = self.state.setdefault('block_class_events', [])
         if not any(event['sequence'] == sequence for event in events):   # a replayed verdict is recorded once
-            classes, unlabeled = {}, 0
-            for row in blocking:
-                if match := CLASS_LABEL_RE.match(str(row.get('summary') or row.get('body') or '')):
-                    classes.setdefault(match.group(1), []).append(row['id'])
-                else:
-                    unlabeled += 1
-            events.append({'sequence': sequence, 'source': source, 'block': bool(blocking), 'classes': classes, 'unlabeled': unlabeled})
+            event = self._structural_event(source, sequence, blocking)
+            events.append(event)
+            unlabeled = event['unlabeled']
             self.state['unlabeled_blocking_findings'] = self.state.get('unlabeled_blocking_findings', 0) + unlabeled
             for receipt in self.state['turns']:
                 if receipt.get('sequence') == sequence: receipt['unlabeled_blocking_findings'] = unlabeled
+        return self._structural_match(events)
+
+    @staticmethod
+    def _structural_event(source: str, sequence: int, blocking: list) -> dict:
+        classes, unlabeled = {}, 0
+        for row in blocking:
+            if match := CLASS_LABEL_RE.match(str(row.get('summary') or row.get('body') or '')):
+                classes.setdefault(match.group(1), []).append(row['id'])
+            else:
+                unlabeled += 1
+        return {'sequence': sequence, 'source': source, 'block': bool(blocking), 'classes': classes, 'unlabeled': unlabeled}
+
+    @staticmethod
+    def _structural_match(events: list) -> Optional[dict]:
         tail = []
         for event in reversed(events):
             if not event['block'] or len(tail) == STRUCTURAL_BLOCK_STREAK: break
@@ -13672,9 +14027,10 @@ class Coordinator:
                             ', '.join(i for name in found['classes'] for i in event['classes'][name]) for event in found['events'])
         self.state.setdefault('structural_holds', []).append({**found, 'time': datetime.now().astimezone().isoformat()})
         self.state['block_class_events'].append({'sequence': None, 'source': 'structural-hold', 'block': False, 'classes': {}, 'unlabeled': 0})
-        return self.hold(f"structural fix / re-scope needed: finding class {', '.join(found['classes'])} blocked "
-                         f'{STRUCTURAL_BLOCK_STREAK} consecutive reviews ({history}); all blockers stay open; '
-                         'note a structural plan and resume, note --scope-change, or abort')
+        return self._stop_hold(f"structural fix / re-scope needed: finding class {', '.join(found['classes'])} blocked "
+                               f'{STRUCTURAL_BLOCK_STREAK} consecutive reviews ({history}); all blockers stay open; '
+                               'note a structural plan and resume, note --scope-change, or abort',
+                               'queue a structural plan with note')
 
     def drive(self) -> str:
         refuse_removed_options(self.args)
@@ -13804,9 +14160,7 @@ class Coordinator:
         elif (life.get('stage') == 'EXEC' and self.state['next'] == 'reviewer' and receipts
               and receipts[-1]['stage'] == 'SECURITY' and receipts[-1].get('route') == 'EXEC'
               and receipts[-1]['epoch'] == life['epoch'] - 1):
-            if spent := self._security_budget_spent():   # the same dead end as a new operator fix: HOLD before any call
-                self.hold("the operator's change cannot be rechecked: " + spent)
-                return True
+            self._grant_security_review(git_snapshot(self.workspace)[0])
             self._open_security_fix('operator', receipts[-1]['candidate_oid'],
                                     next((row['request_id'] for row in reversed(receipts[:-1]) if row['stage'] == 'SECURITY'), None))
             record = {'from': 'security-exec', 'to': 'SECURITY-FIX', 'by': 'operator'}
@@ -14390,7 +14744,12 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--max-plan-rounds', type=int, default=3)
     p.set_defaults(auto_split_rounds_explicit=False)
     p.add_argument('--auto-split-rounds', type=config_bool, default=None, action=StoreExplicit,
-                   help='automatically continue and split delivery rounds (default true for new delivery runs)')
+                   help='automatically continue PLAN rounds and split delivery rounds; it delivers with open problems '
+                        '(default false; fixed with the run)')
+    p.set_defaults(auto_exec_rounds_explicit=False)
+    p.add_argument('--auto-exec-rounds', type=int, choices=range(0, MAX_AUTO_EXEC_ROUNDS + 1), default=None, action=StoreExplicit,
+                   metavar='N', help=f'EXEC rounds (0-{MAX_AUTO_EXEC_ROUNDS}) the coordinator adds by itself at a round limit while '
+                   f'the last author turn closed every earlier blocker (default {DEFAULT_AUTO_EXEC_ROUNDS}; fixed with the run)')
     p.set_defaults(max_exec_rounds_explicit=False)
     p.add_argument('--max-exec-rounds', type=int, default=3, action=StoreExplicit)   # WI-GATE1 R1
     p.set_defaults(max_invocations_explicit=False)
@@ -14490,7 +14849,7 @@ CONFIGURABLE_DESTS = {
     'reviewer_command', 'codex_bin', 'claude_bin', 'gemini_bin', 'author_subagents',
     'lifecycle_mode', 'docs_file', 'docs_allowlist', 'skip_quality_polish', 'auto_commit', 'external_delivery',
     'safety_mode', 'quality_writers', 'advisory_fix_round', 'review_focus', 'review_style', 'quality_focus',
-    'extra_writable_roots', 'auto_split_rounds', 'usage_context', 'host_tests', 'host_test_max_load',
+    'extra_writable_roots', 'auto_split_rounds', 'auto_exec_rounds', 'usage_context', 'host_tests', 'host_test_max_load',
 }
 
 
@@ -15034,6 +15393,19 @@ def waiver_summary_lines(state: dict) -> list[str]:
     return lines
 
 
+def round_status_lines(state: dict) -> list[str]:
+    """The rounds the coordinator added and, at a round-limit HOLD, its proposal file."""
+    if not isinstance(state, dict):
+        return []
+    added = sum(row['n'] for row in state.get('round_extensions') or [] if row.get('by') == 'coordinator')
+    lines = [f'Rounds added by the coordinator: EXEC +{added}'] if added else []
+    for held in (state.get('round_limit_hold') or {}, state.get('stop_proposal') or {}):
+        if state.get('status') == 'HOLD' and held.get('hold_reason') == state.get('hold_reason') and held.get('proposal'):
+            lines.append(f"Round-limit proposal: {held['proposal']}")
+            break
+    return lines
+
+
 def status_brief(run_dir: Path, count: int) -> int:
     """PL: the last `count` progress events as readable lines; read-only, so it works while a run holds the lease."""
     try:
@@ -15055,7 +15427,8 @@ def status_brief(run_dir: Path, count: int) -> int:
     written = state.get('ignored_config_written')
     if written:   # F3
         print('WARNING: ignored executable-config files written by the author: ' + ', '.join(written))
-    for summary in (pending_note_summary(state), gate_queue.summary(run_dir, state), *waiver_summary_lines(state)):
+    for summary in (pending_note_summary(state), gate_queue.summary(run_dir, state), *waiver_summary_lines(state),
+                    *round_status_lines(state)):
         if summary: print(summary)
     return 0
 
@@ -15091,7 +15464,8 @@ def _execute_locked(args: argparse.Namespace) -> int:
         print(saved)
         try: state = json.loads(saved)
         except ValueError: state = {}
-        for summary in (pending_note_summary(state), gate_queue.summary(Path(args.run_dir), state), *waiver_summary_lines(state)):
+        for summary in (pending_note_summary(state), gate_queue.summary(Path(args.run_dir), state), *waiver_summary_lines(state),
+                        *round_status_lines(state)):
             if summary: print(summary, file=sys.stderr)
         if isinstance(state, dict) and (decision := state.get('fast_plan')):
             print(f"Fast PLAN: {decision['outcome']} ({decision['reason']})", file=sys.stderr)

@@ -247,10 +247,9 @@ repairs them in a narrow loop: the author fixes them without using an EXEC round
 delta (no shadow; the gate verdict stands), FINISH runs, a docs writer updates the docs the fix affects (no docs review;
 the delivery report lists it), and SECURITY runs again. The author gets at most two such fixes per run, each only while
 the SECURITY budget (3 reviews) and the invocations leave room. Scan hits, an author HOLD, an invocation shortage, and a
-cap HOLD that still has SECURITY budget stay with you: fix it outside the run and resume, and your change takes the same
-narrow chain. With the default caps the loop cap and the SECURITY budget run out together: after two failed author
-loops, the third SECURITY failure HOLDs with the SECURITY budget spent, and the only exit is `abort`. A fix-and-resume
-then HOLDs at once without spending calls. After an author HOLD where you change nothing, `resume` runs the delta reviewer
+cap HOLD stay with you: fix it outside the run and resume, and your change takes the same
+narrow chain. With the default caps the loop cap and the SECURITY budget run out together after two failed author
+loops; a change you make then still gets one more SECURITY review, which is recorded. After an author HOLD where you change nothing, `resume` runs the delta reviewer
 and FINISH, then starts the next author loop, which counts toward the cap.
 A review of existing code (`run --review-only`) has no PLAN: its EXEC review of the change is round 1.
 
@@ -335,7 +334,9 @@ The coordinator prints one progress line per event (the role, its verdict and th
   `resume --to-author`: the EXEC author runs first with the note in the next EXEC round, and its tree is reviewed
   and gated as usual (at a round-limit HOLD add `--add-rounds N`; at DONE use `reject`);
 - to resume after a HOLD, once you have answered or fixed what it names; at a PLAN or EXEC round-limit HOLD,
-  `resume --add-rounds N` (1-10) continues the same run with N more rounds of that phase;
+  `resume --add-rounds N` (1-10) continues the same run with N more rounds of that phase (the run prints a proposal
+  file with the open findings and the choices; at an EXEC limit it first adds up to two rounds by itself while each
+  round closes the earlier blockers, see [round rules](paired_session/README.md#rounds-the-coordinator-adds-by-itself-v3310));
 - to clarify a requirement for the plan author at a PLAN round-limit HOLD, queue it with `note --text` (or `--file`):
   `resume --add-rounds N` delivers it with the open findings in the next PLAN author turn. If the plan is approved
   another way, the first EXEC author turn gets it;
@@ -450,7 +451,7 @@ Show the usage guide — how it works, commands, configuration, and key features
 Project review settings live in `.review-loop/config.md` (every field optional; the table below). Operator
 settings live in the operator profile (the one you name, else `~/.config/review-loop/paired-session.json`):
 roles, vendors, models and efforts, the test command, `auto_commit` for the main pipeline,
-`quality_writers`, `advisory_fix_round`, `auto_split_rounds`, `max_invocations` and timeouts.
+`quality_writers`, `advisory_fix_round`, `auto_exec_rounds`, `auto_split_rounds`, `max_invocations` and timeouts.
 The CLI option `--lifecycle-mode on|off` defaults to `on`; the JSON profile key
 `lifecycle_mode` may select `off` in an operator or workspace profile. With off,
 DONE follows EXEC convergence and `accept --auto-commit false` returns the uncommitted tree. The values in
@@ -470,8 +471,8 @@ tree. A repeat stale approval on the same tree HOLDs. A completed gate verdict s
 | Key | Default | Description |
 |-----|---------|-------------|
 | `entry` | absent = `paired-session` | `paired-session` (exact value); `legacy` is refused since v2.13.0; anything else is warned about and treated as absent |
-| `soft_limit_plan` | `3` | `--max-plan-rounds`: ordinary PLAN cap, with operator grants and up to two automatic rounds in delivery mode |
-| `soft_limit_exec` | `3` | `--max-exec-rounds`: legacy pre-gate cap. The default initial delivery route uses round five regardless of this setting |
+| `soft_limit_plan` | `3` | `--max-plan-rounds`: PLAN cap, with operator grants (and up to two automatic rounds with `auto_split_rounds` on) |
+| `soft_limit_exec` | `3` | `--max-exec-rounds`: pre-gate EXEC cap, plus operator grants and up to two coordinator rounds (`auto_exec_rounds`) |
 | `auto_commit` | `false` | Not applied on the main pipeline: paired-session reads `auto_commit` from the operator profile and prints a warning when `auto_commit: true` is set here. Review-only runs (`/review-loop` on existing code, code-quality-loop) default to `true`: one local commit at `accept` with lifecycle on, never a push; lifecycle off returns the uncommitted tree; both honour an explicit `auto_commit: false` here |
 | `docs_file` | `CHANGELOG.md` | File to append delivery summary; `""` to skip |
 | `handsfree` | `false` | Nobody answers questions: a stage A question fails the entry, and `accept` / `reject` / `withdraw-findings` are never run |
@@ -481,12 +482,12 @@ tree. A repeat stale approval on the same tree HOLDs. A completed gate verdict s
 | `review_style` | `""` | Tone and rules for all reviews (free text); paired-session: `--review-style` (L105), frozen at run start, for every review role |
 | `skip_quality_polish` | `false` | With lifecycle on, `true` skips the POLISH-Q specialists and the quality writers; docs and security still run |
 
-New delivery runs use automatic PLAN continuation and round-cap splits by default in both lifecycle modes.
-Set `--auto-split-rounds false` or `"auto_split_rounds": false` in the JSON profile to use the legacy rules.
-The run freezes this setting at creation. An enabled run can cut PLAN after round three when rounds two and
-three introduce new blockers. Initial EXEC can deliver with unresolved reviewer blockers or a gate FAIL at
-round five, with a follow-up in the run backlog and delivery report. Acceptance carries the follow-up to the
-repository backlog. See [round limits and acceptance](paired_session/README.md#acceptance-rejection-and-round-limits).
+At an EXEC round limit the coordinator adds up to two rounds by itself while the last author turn closed every
+earlier blocker (`auto_exec_rounds` 0-2, default 2). PLAN gets no round this way.
+`auto_split_rounds` is off by default for new runs. Switched on, it delivers with open problems: PLAN can be cut into a
+reduced plan and the initial EXEC can deliver at round five, with a follow-up in the run backlog and delivery report
+that acceptance carries to the repository backlog. Both settings are frozen at creation. See
+[round limits and acceptance](paired_session/README.md#acceptance-rejection-and-round-limits).
 
 `reviewer_model` and `executor_model` are not applied: set to anything other than empty or `inherit`, they
 print a warning; models come from the operator profile. The legacy-only keys `reviewer`, `judgment_model`,
@@ -620,13 +621,12 @@ included. `--older-than-days N` takes only runs that ended at least N times 24 h
 `--older-than-days 14` for two weeks. A more recent run, and a finished run without a usable recorded end time, is
 skipped and left unchanged. Details: [key logs and slimming](paired_session/README.md#key-logs-and-slimming-finished-runs).
 
-**Round Caps** — Delivery PLAN defaults to 3 ordinary rounds and can add up to two automatic rounds.
-Two consecutive reviews with new blockers can trigger a cut at the ordinary cap. Initial delivery EXEC uses
-round five for unresolved eligible blockers and converges earlier on approval. The gate runs once, including on
-round five when it is still pending. The initial route can continue through repeated blockers and consecutive
-new blockers after approval. With the automatic rule off, pre-gate EXEC defaults to 3, a gate FAIL gets up
-to two fix rounds, and R4 can stop the run early. `resume --add-rounds N` continues at an eligible round-limit
-HOLD. FINISH, POLISH-Q, DOCS and SECURITY writes, writer replay and rollback, and failed or timed-out
+**Round Caps** — PLAN defaults to 3 rounds. Pre-gate EXEC defaults to 3, a gate FAIL gets up
+to two fix rounds, the total is at most 5, and R4 can stop the run early. At an EXEC limit the coordinator adds up to
+two rounds by itself while each author turn closes the earlier blockers
+([rules](paired_session/README.md#rounds-the-coordinator-adds-by-itself-v3310)). At a round-limit HOLD the run writes a
+proposal file, and `resume --add-rounds N` continues. With `auto_split_rounds` on (off by default) the run delivers
+with open problems instead: the initial EXEC ships at round five with a follow-up. FINISH, POLISH-Q, DOCS and SECURITY writes, writer replay and rollback, and failed or timed-out
 CLI turns use no EXEC round. Review findings block at CRITICAL, MAJOR or SECURITY
 severity in correctness, data-loss, security or money. Findings carry a reachability statement. An empty
 statement leaves an otherwise blocking finding blocking. With only non-blocking rows left and valid

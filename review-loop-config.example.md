@@ -33,10 +33,11 @@
 # For work about tool-state directories, declare the applicable subjects in the work item:
 # history-scan-subject: claude codex gemini
 
-# soft_limit_plan: 3            # Maps to --max-plan-rounds. Default delivery adds up to two PLAN rounds or cuts early
-# soft_limit_exec: 3            # Maps to --max-exec-rounds for the legacy pre-gate cap. Default initial delivery EXEC uses round five.
-# Delivery round policy is frozen at creation. Opt out with --auto-split-rounds false
-# or set "auto_split_rounds": false in the paired-session JSON profile.
+# soft_limit_plan: 3            # Maps to --max-plan-rounds
+# soft_limit_exec: 3            # Maps to --max-exec-rounds, the pre-gate cap
+# At an EXEC limit the coordinator adds up to two rounds while each closes the earlier blockers (--auto-exec-rounds 0-2,
+# "auto_exec_rounds" in the paired-session JSON profile; default 2, frozen at creation). auto_split_rounds is off by
+# default; switched on, the run delivers with open problems.
 # See paired_session/README.md, Acceptance, rejection and round limits.
 # auto_commit: false            # review-only runs (/review-loop on existing code, code-quality-loop): false keeps the
                                 # accepted change uncommitted (with lifecycle on: normally one local commit at accept, never a push);

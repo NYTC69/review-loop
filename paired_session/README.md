@@ -937,16 +937,19 @@ section is created before `## Done` (at the end when there is none).
 - Limits: the author fixes at most `SECURITY_FIX_LOOPS` (2) times per run, scaled by counted rejections like the stage
   caps, and only while one more SECURITY review fits `BUDGET_CAPS['SECURITY']` (3 reviews per run) and the invocations
   cover the loop (4, or 5 with a docs path). Otherwise the HOLD names the reason and ends with "fix them outside the run
-  and resume (narrow security loop), or abort", or with "the SECURITY budget is spent (…): abort".
+  and resume (narrow security loop), or abort", or with "the SECURITY budget is spent (…): change the workspace and
+  resume (one more SECURITY review), or abort".
 - With the default caps the loop cap (2) and the SECURITY budget (3) run out together: after two failed author loops, the
-  third SECURITY failure HOLDs with the SECURITY budget spent, and the only exit is `abort`. A cap HOLD with budget left
+  third SECURITY failure HOLDs with the SECURITY budget spent. A change you make then still gets one more SECURITY
+  review (below). A cap HOLD with budget left
   happens only when a loop ended without a SECURITY review (for example an unchanged-tree pass).
 - The operator variant: fix-and-resume applies to a scan HOLD (sensitive paths, preflight, `.gitignore`), an author HOLD
-  answer, an invocation shortage, and a cap HOLD that still has SECURITY budget. Every SECURITY HOLD on an unchanged tree
+  answer, an invocation shortage, and a cap HOLD. Every SECURITY HOLD on an unchanged tree
   records `lifecycle.security_hold` (tree, mirror, manifest). A resume on a changed tree enters the loop `by: operator`
-  and goes straight to the EXEC delta review, then FINISH, the touch-up and SECURITY. When no SECURITY review is left for
-  the recheck, that resume HOLDs at once ("the operator's change cannot be rechecked: the SECURITY budget is spent (…):
-  abort") and spends no calls; so does a migrated v3.16.x operator route. A resume on the held tree starts the author
+  and goes straight to the EXEC delta review, then FINISH, the touch-up and SECURITY. Your change always gets a SECURITY
+  review: when the stage budget is used up, one extra review is recorded (`lifecycle.security_extra_reviews`, and in the
+  delivery report); it stays open until a review ends with a verdict. The same holds for a migrated v3.16.x operator
+  route. The author's automatic repair keeps its budget. The FINISH and DOCS budgets are unchanged. A resume on the held tree starts the author
   loop when the limits allow it, and otherwise refuses ("security findings need a fix on a new tree").
 - After an author HOLD where the operator changes nothing, `resume` runs the delta reviewer and FINISH, then starts the
   next author loop on the same tree; it counts toward the cap.
@@ -1095,10 +1098,47 @@ persistent reviewer. `--shadow off` disables shadow. A run saved before v3.22 ke
 Only a shadow recorded in an earlier EXEC comparison counts toward the late-shadow threshold, even
 when it recorded zero findings. An interrupted shadow receipt can still be reused for the same review.
 
-Automatic continuation and splitting default to on for newly created delivery runs in both lifecycle modes.
-Pass `--auto-split-rounds false` or set `"auto_split_rounds": false` in the JSON profile for the legacy rules.
-Resume uses the frozen value and refuses an explicit conflicting value. Runs saved without the key and
-review-only, code-quality-loop and report routes retain their original round rules.
+### Rounds the coordinator adds by itself (v3.31.0)
+
+Where an EXEC limit (before the gate, after a gate FAIL, or the total of all rounds) would stop the run before an
+author turn, the coordinator adds one round by itself if the last author turn made progress: every blocking finding
+that was open when that turn started is closed in the review after it. Blocking findings that appeared after that turn
+do not count against it. At most two rounds are added in one run. `--auto-exec-rounds N` or the profile key
+`auto_exec_rounds` sets the number (0-2, default 2), frozen with the run; 0 stops at the limit, and a run saved without
+the key behaves as 0. This holds for delivery, review-only and code-quality-loop runs, never in report mode.
+
+An added round is an ordinary round on top of every limit, like a round granted by the operator: the author gets the
+open findings, the review follows, and the invocation limit rises by the calls the round needs (2, or 4 with shadow).
+The streaks of the stop rules go on, and a review followed by an added round gets no final shadow. `round_extensions`
+records the round with `by: coordinator`; the progress log, `status` and the delivery report say so.
+
+No round is added, and the run stops, when a blocker from before the last author turn is still open or was opened
+again, when a stop rule applies (the same blocker open twice, new blockers after an approval twice, the same class of
+blocker again and again), for a secret, when the reviewer asks the operator for a ruling, and when two rounds have been
+added. A configured test that still fails after the author turn is the same blocker, whatever the host run's id. An
+open blocking finding never counts as passed. PLAN never gets a round this way.
+
+At every PLAN or EXEC round-limit HOLD, stop rules included (the repeated class of blocker also below the limit, and a
+secret or independence stop at the limit), the coordinator writes
+`evidence/round-limit-proposal-NNN.md`, prints its path and the choices, and `status` names the file while the run is
+held there. No model call is made for it. It lists each open blocking finding (what is wrong, where, its effect, since
+which round), a draft follow-up work item (also saved as `round-limit-followup-NNN.md`, ready to start a new run) and
+the choices with their commands: one more round; split (`withdraw-findings` for the listed findings, `resume`, then the
+draft in a new run); change the scope; abort. A finding that `withdraw-findings` does not take, and a failing configured
+test (withdrawing it waives nothing), is marked as one that has to be fixed in this run. A PLAN stop offers: take a
+finding out, split, or one more round. A stop that `--add-rounds` does not continue offers its own way on instead,
+then change the scope or abort. The commands for the stopped run leave out the options the run has saved and restores
+(the test command among them). On Windows the printed commands start with the Python launcher; a command with an argument
+PowerShell cannot pass unchanged, as a rule only the follow-up start with a double quote in the test command, runs from a
+small script in `evidence/`.
+
+### Automatic split rounds (off by default)
+
+`auto_split_rounds` is off for new runs. Switched on (`--auto-split-rounds true` or `"auto_split_rounds": true` in the
+JSON profile), it delivers with open problems: what is still open at its last round goes into a follow-up. It then
+decides the initial delivery EXEC by itself, so the coordinator adds no round there. Resume uses the frozen value and
+refuses an explicit conflicting value. A saved run keeps its value; a run saved without the key, and review-only,
+code-quality-loop and report routes, have no automatic split. The next two paragraphs apply only with it on.
 
 PLAN uses the configured cap plus granted rounds and up to two automatic repair rounds for transferable
 blockers. Two consecutive reviews with new blocking IDs cut at the first eligible boundary. With the default
@@ -1110,7 +1150,7 @@ keeps the HOLD and an ordinary note is saved without dispatch. `--add-rounds` is
 round-limit HOLDs. At the core HOLD, `note --scope-change` starts a successor run using the printed command.
 A scope-change successor must `abort` and start a new run.
 
-Initial delivery EXEC uses a fixed round-five boundary while the rule is enabled, regardless of
+Initial delivery EXEC uses a fixed round-five boundary while `auto_split_rounds` is on, regardless of
 `--max-exec-rounds`. Earlier convergence advances as usual. Generic R4b/R4c streaks allow continuation
 with eligible blockers. The once-only gate can run on round five, or its scoped repair can continue through
 that round. Unresolved reviewer blockers and a valid gate FAIL can ship at round five when tree, test,
@@ -1164,8 +1204,8 @@ For a gate repair, confirm only regressions of that repair. Mark a valid unconfi
 withdraw an incorrect finding. Use `non_blocking` only for a row marked "shadow finding to confirm" and use
 `still_open` for other rows that remain open. The coordinator records an inapplicable `non_blocking` as `still_open`
 and prints a NOTE listing the affected IDs. The confirmation uses the same tree and no author round. The automatic hard cap is
-5 EXEC rounds whatever `--max-exec-rounds` says. Explicit extensions, counted rejections and the opt-in advisory fix
-round add their own allowance. Later FINISH and writer re-reviews use the ordinary threshold. Outside the initial automatic route, R4 asks the owner when
+5 EXEC rounds whatever `--max-exec-rounds` says. Explicit extensions, coordinator-added rounds, counted rejections and
+the opt-in advisory fix round add their own allowance. Later FINISH and writer re-reviews use the ordinary threshold. Outside the initial automatic route, R4 asks the owner when
 the same non-gate blocker is marked `still_open` in two consecutive reviews, and recommends a split when two consecutive
 reviews after an approval each add new blockers. `resume --add-rounds N` resets both streaks. R5 excludes lifecycle
 writes, writer replay and rollback, CLI failures and timeouts, and an approval held for host test evidence. A

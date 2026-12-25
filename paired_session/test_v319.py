@@ -128,7 +128,7 @@ class LoginPreflightTests(unittest.TestCase):
         self.assertEqual({call['vendor'] for call in self.logged_calls(log)}, {'claude'})
 
     def test_resume_and_reject_are_refused_without_a_state_change_and_status_note_intent_are_not_checked(self):
-        held = self.run_coordinator('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--exercise-revisions')
+        held = self.run_coordinator('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--exercise-revisions')
         self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: EXEC round limit reached', held.stdout + held.stderr)
         before, progress = self.state_bytes(), (self.run_dir / 'progress.jsonl').read_bytes()
         refused = self.run_operator_action('resume', '--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--exercise-revisions',
@@ -170,7 +170,7 @@ class LoginPreflightTests(unittest.TestCase):
         self.assertEqual(outcomes[0], outcomes[1])   # the binding keeps its own outcome; the login answer changes nothing
 
     def test_a_refused_resume_saves_no_reviewer_command_change_first(self):   # review R1 #3: lifecycle off re-freezes on load
-        flags = ('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--exercise-revisions')
+        flags = ('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--exercise-revisions')
         held = self.run_coordinator(*flags)
         self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: EXEC round limit reached', held.stdout + held.stderr)
         self.workitem.write_text(self.workitem.read_text() + '\n```reviewer-commands\npython3 -m unittest\n```\n')
@@ -184,7 +184,7 @@ class LoginPreflightTests(unittest.TestCase):
         self.assertEqual(json.loads(self.state_bytes())['config']['workitem_reviewer_commands'], ['python3 -m unittest'])
 
     def test_resume_checks_the_bound_codex_program_not_a_cwd_relative_path(self):   # review R1 #2
-        flags = ('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--exercise-revisions')
+        flags = ('--max-exec-rounds', '1', '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--exercise-revisions')
         relative = os.path.relpath(self.fake_codex_cli(), self.workspace)   # ../fake-codex, bound against the workspace
         def command(action, *extra):
             argv = self.command(*flags, *extra); argv[2] = action
@@ -411,7 +411,7 @@ class ToAuthorTests(unittest.TestCase):
 
     def test_to_author_at_the_round_cap_needs_add_rounds_and_combines_with_it(self):   # AC4 + AC3
         flags = ('--max-exec-rounds', '1')
-        held = self.run_coordinator('--exercise-revisions', '--auto-split-rounds', 'false', *flags)
+        held = self.run_coordinator('--exercise-revisions', '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', *flags)
         self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: EXEC round limit reached', held.stdout + held.stderr)
         self.note(*flags)
         before = self.state()

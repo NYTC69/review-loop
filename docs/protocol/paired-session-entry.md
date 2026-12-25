@@ -86,13 +86,17 @@ When a role would approve a tree without passing test evidence, the coordinator 
 command itself on the host, outside the role sandboxes and with the operator's environment (`host_tests`: `auto` by
 default, `only` or `off`; `--host-tests` or the profile key; paired_session/README.md "Host test runs"). Do not ask
 the operator to run and attach a test that the coordinator can run.
-New delivery runs freeze automatic PLAN continuation and round-cap splits on by default.
-The JSON profile can set `"auto_split_rounds": false`, or the CLI can set `--auto-split-rounds false`.
-PLAN uses the configured cap, grants and up to two automatic rounds, with an early cut at the cap after two reviews
+At an EXEC round limit the coordinator adds up to two rounds by itself while the last author turn closed every earlier
+blocker (`auto_exec_rounds` 0-2, default 2, `--auto-exec-rounds`; 0 stops at the limit). At a round-limit HOLD it prints
+the path of a proposal file with the open findings, a follow-up draft and the choices: relay it and let the user choose.
+The rules are in the [operator reference](../../paired_session/README.md#rounds-the-coordinator-adds-by-itself-v3310).
+`auto_split_rounds` is off by default; switched on (`--auto-split-rounds true` or the profile key), the run delivers with
+open problems.
+With it on, PLAN uses the configured cap, grants and up to two automatic rounds, with an early cut at the cap after two reviews
 with new blockers. The reduced PLAN gets one review. If the retained core remains blocked, plain resume
 keeps the HOLD and ordinary notes are saved without dispatch. `note --scope-change` starts a successor run. For changed requirements or a moved baseline on a parked delivery run, use `note --replan --text "<requirements>"` and resume the same run for a fresh PLAN and approval. Pass `--include-path <file>` only for existing changed files the operator explicitly includes.
 A scope-change successor must `abort` and start a new run.
-Initial delivery EXEC uses round five regardless of `--max-exec-rounds`.
+With it on, the initial delivery EXEC uses round five regardless of `--max-exec-rounds`.
 Models are operator-set (ADR-9); a role without one gets its vendor's default
 (`claude-opus-5-5` for Claude; `gpt-6.1-sol` for Codex), and the gate defaults
 to the author's vendor (ADR-10).
@@ -142,7 +146,8 @@ on those observations can become PASS with every criterion met and passing proof
 EXEC approval that relied on host verification HOLDs for `attach-verification` if the current tree has
 no associated record. An earlier shadow counts toward the late-shadow threshold once it appears in an EXEC comparison.
 After FAIL, the EXEC reviewer checks the open items and regressions introduced by
-the repair. The automatic budget is one repair round and at most one more, within the 5-round hard cap.
+the repair. The automatic budget is one repair round and at most one more, within the 5-round hard cap; coordinator-added
+rounds go on top.
 Open gate items at the repair limit trigger a split recommendation. The
 [operator reference](../../paired_session/README.md#acceptance-rejection-and-round-limits)
 covers R1–R6, and its [finding rules](../../paired_session/README.md#minor-only-review-revisions)
@@ -470,7 +475,8 @@ acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
   `Test waiver` line and tell the user that the test is unverified on that tree. When reporting DONE, run `status --brief`
   and relay its current `Test waiver` line: it says either that the test is still unverified on that tree, or that the
   tree now has passing evidence and which. Do not repeat the earlier statement from memory.
-- At a round-limit HOLD, use `resume --add-rounds N` on the user's instruction; acceptance requires DONE.
+- At a round-limit HOLD, relay the proposal file the run names; use `resume --add-rounds N` (or the split commands in
+  that file) on the user's instruction; acceptance requires DONE.
 - When the user wants to clarify a requirement for the plan author at a PLAN round-limit HOLD, queue it with
   `note --text "<clarification>"` before that `resume --add-rounds N`; the next PLAN author turn gets it.
 - When the user wants another gate provider or model before the gate has run, run `queue-gate --gate-vendor VENDOR

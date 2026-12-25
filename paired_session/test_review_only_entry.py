@@ -153,7 +153,7 @@ class ReviewOnlyEntryTests(unittest.TestCase):
             with self.subTest(rounds=rounds):
                 self.run_dir = self.root / f'rounds-{rounds}'
                 self.change()
-                held = self.run_coordinator('--review-only', '--max-exec-rounds', str(rounds), '--adversarial-gate', 'off',
+                held = self.run_coordinator('--review-only', '--max-exec-rounds', str(rounds), '--auto-exec-rounds', '0', '--adversarial-gate', 'off',
                                             env={'FAKE_EXEC_MIXED_REVISE': '1'})
                 self.assertIn('EXEC round limit reached', held.stdout, held.stdout + held.stderr)
                 state = self.state()
@@ -286,7 +286,7 @@ class ReviewOnlyEntryTests(unittest.TestCase):
 
     def test_every_role_gets_the_review_scope_wording(self):
         self.change()
-        held = self.run_coordinator('--review-only', '--max-exec-rounds', '2', env={'FAKE_EXEC_MIXED_REVISE': '1'})
+        held = self.run_coordinator('--review-only', '--max-exec-rounds', '2', '--auto-exec-rounds', '0', env={'FAKE_EXEC_MIXED_REVISE': '1'})
         self.assertIn('EXEC round limit reached', held.stdout, held.stdout + held.stderr)
         state = self.state()
         self.assertEqual(state['turns'][0]['role'], 'reviewer')   # the first dispatch is the EXEC reviewer

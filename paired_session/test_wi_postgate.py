@@ -679,20 +679,21 @@ class SecurityLoopTests(unittest.TestCase):
         again = self.run_operator_action('resume', *ON)
         self.assertIn('HOLD: security findings need a fix on a new tree, not a re-review', again.stdout, again.stdout + again.stderr)
 
-    def test_an_operator_fix_after_the_security_budget_is_spent_holds_without_a_dispatch(self):
+    def test_an_operator_fix_after_the_security_budget_is_spent_gets_one_more_security_review(self):
         held = self.run_coordinator(*ON, env=SECURITY_ALWAYS)
         before = self.state()
         self.assertEqual(before['status'], 'HOLD', held.stdout + held.stderr)
-        self.assertIn('the SECURITY budget is spent (3 of 3 reviews): abort', before['hold_reason'])
+        self.assertIn('the SECURITY budget is spent (3 of 3 reviews): change the workspace and resume', before['hold_reason'])
         module = self.workspace / 'sum_ints.py'
         module.write_text(module.read_text() + '# operator security fix\n')
         again = self.run_operator_action('resume', *ON)
         state = self.state()
-        self.assertEqual(state['status'], 'HOLD', again.stdout + again.stderr)
-        self.assertIn('the SECURITY budget is spent (3 of 3 reviews): abort', state['hold_reason'])
-        self.assertEqual((state['sequence'], len(state['turns'])), (before['sequence'], len(before['turns'])))   # no dispatch
-        self.assertEqual((state['lifecycle']['stage'], state['lifecycle'].get('security_fix')), ('SECURITY', None))
-        self.assertEqual(state['lifecycle']['security_fix_history'], before['lifecycle']['security_fix_history'])
+        self.assert_done(again)
+        self.assertEqual(self.after(state, before['sequence']),
+                         [('reviewer', 'EXEC'), ('author', 'FINISH'), ('author', 'DOCS'), ('reviewer', 'SECURITY')])
+        [extra] = state['lifecycle']['security_extra_reviews']
+        self.assertFalse(extra['open'])
+        self.assertEqual(state['lifecycle']['security_fix_history'][-1]['by'], 'operator')
 
     # --- AC5: the operator variant ------------------------------------------------------------------------------------------
     def test_the_operator_fix_takes_the_narrow_chain(self):
@@ -822,15 +823,14 @@ class SecurityLoopTests(unittest.TestCase):
         prompt = self.prompt(self.loop_review(state, saved['sequence'])['sequence'])
         self.assertIn('sum_ints.py', prompt.split('## Narrow security loop', 1)[1])   # no mirror: the changed paths
 
-    def test_the_v316_security_operator_route_holds_without_a_dispatch_when_the_security_budget_is_spent(self):
+    def test_the_v316_security_operator_route_gets_one_more_review_when_the_security_budget_is_spent(self):
         self.legacy_security_operator_route()
         saved = self.state()
-        status, reason, out = self.drive(action='resume', _worktree_run_cap=lambda co, stage: 1)   # 1 review used of 1
-        self.assertEqual(status, 'HOLD', out)
-        self.assertEqual(reason, "the operator's change cannot be rechecked: the SECURITY budget is spent (1 of 1 reviews): abort")
+        status, reason, out = self.drive(action='resume', _worktree_run_cap=lambda co, stage: 1 if stage == 'SECURITY' else 4)
+        self.assertEqual(status, 'DONE', reason + out)
         state = self.state()
-        self.assertEqual((state['sequence'], len(state['turns'])), (saved['sequence'], len(saved['turns'])))   # no dispatch
-        self.assertNotIn('security_fix', state['lifecycle'])
+        self.assertEqual(self.after(state, saved['sequence'])[-1], ('reviewer', 'SECURITY'))
+        self.assertEqual([row['open'] for row in state['lifecycle']['security_extra_reviews']], [False])
 
 
 if __name__ == '__main__':

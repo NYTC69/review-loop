@@ -400,7 +400,7 @@ class WaiverTests(unittest.TestCase):
                 with self.subTest(role=role, waive=waive):
                     self.run_dir = self.root / f'split-{role}-{waive}'
                     trc.subprocess.run(['git', 'clean', '-qfd'], cwd=self.workspace, check=True)
-                    co = rc.Coordinator(rc.parser().parse_args(self.command('--lifecycle-mode', 'off', *flags)[2:]))
+                    co = rc.Coordinator(rc.parser().parse_args(self.command('--lifecycle-mode', 'off', '--auto-split-rounds', 'true', *flags)[2:]))
                     invoke = co.invoke
 
                     def last_round(name, phase, *args, **kwargs):

@@ -479,6 +479,41 @@ class WindowsEndToEndTests(unittest.TestCase):
         self.assertTrue(all(row['in_job'] for row in tests))
         return records
 
+    def powershell(self, line, expected=0):
+        """One printed command line, unchanged, in Windows PowerShell."""
+        return self.run_process(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', line], expected=expected,
+                                cap=360)
+
+    def test_round_limit_proposal_commands_run_in_powershell(self):
+        """The withdrawal, its confirmation, the resume and the follow-up start, with spaces in the paths and a test
+        command that holds double quotes."""
+        self.run_dir = self.root / 'spaced run dir'
+        script = self.root / 'reviews.txt'
+        script.write_text('correctness:the total is wrong\n', encoding='utf-8')
+        self.env['FAKE_WI_EXEC_REVIEWS'] = str(script)
+        self.run_process(self.command('run', '--test-command', 'python "run_w7_tests.py"', '--max-exec-rounds', '1',
+                                      '--auto-exec-rounds', '0'), expected=2, cap=360)
+        held = self.state()
+        self.assertEqual(held['hold_reason'], 'EXEC round limit reached', self.diagnostics())
+        proposal = Path(held['round_limit_hold']['proposal']).read_text(encoding='utf-8')
+        split = proposal.split('. Split:', 1)[1].splitlines()
+        withdraw, resume, follow_up = [line.strip() for line in split if ' -X utf8 ' in line][:3]
+        for line in (withdraw, resume):   # the saved test command is left out, so these stay readable and editable
+            self.assertNotIn('operator-command-', line)
+        self.assertIn('operator-command-', follow_up, 'a new run needs the quoted test command: a launcher script')
+        issued = json.loads(self.powershell(withdraw).stdout)
+        self.assertIn('WITHDRAWN', self.powershell(issued['next_command']).stdout)
+        self.powershell(resume)
+        self.assertEqual(self.state()['status'], 'DONE', self.diagnostics())
+        started = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', follow_up], cwd=self.outside,
+                                 env=self.env, capture_output=True, text=True, encoding='utf-8', errors='replace',
+                                 timeout=self.remaining(360))
+        followup = self.run_dir.with_name(self.run_dir.name + '-followup') / 'state.json'
+        self.assertTrue(followup.is_file(), started.stdout + started.stderr)
+        state = json.loads(followup.read_text(encoding='utf-8'))
+        self.assertEqual(state['config']['test_command'], 'python "run_w7_tests.py"')
+        self.assertGreater(state['invocations_used'], 0, started.stdout + started.stderr)
+
     def test_full_lifecycle_interrupt_resume_done_and_auto_commit_accepted(self):
         self.load_entry_bundle()
         self.env.update(W7_PAUSE_LOCAL='1', W7_PAUSE_PROVIDER='1')

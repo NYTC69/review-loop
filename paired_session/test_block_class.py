@@ -36,7 +36,7 @@ class BlockClassTests(unittest.TestCase):
         self.assertEqual(state.get('unlabeled_blocking_findings'), 0)
 
     def test_unlabeled_blockers_are_counted_and_never_hold(self):
-        held = self.run_coordinator(*FLAGS, '--auto-split-rounds', 'false', '--max-exec-rounds', '4', env={'FAKE_EXEC_MIXED_REVISE': '1'})
+        held = self.run_coordinator(*FLAGS, '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--max-exec-rounds', '4', env={'FAKE_EXEC_MIXED_REVISE': '1'})
         self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
         state = self.state()
         self.assertEqual(state['hold_reason'], 'EXEC round limit reached')

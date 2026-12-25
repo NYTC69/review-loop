@@ -97,7 +97,7 @@ class ThresholdRunTests(unittest.TestCase):
 
     def test_r2f1_a_blocking_category_with_an_empty_reachability_still_blocks(self):
         env = {'FAKE_EXEC_MIXED_REVISE': '1', **fields(**{'major behavior issue': {'category': 'correctness', 'reachability': ''}})}
-        result = self.run_coordinator(*OFF, '--adversarial-gate', 'off', '--auto-split-rounds', 'false', '--max-exec-rounds', '1', env=env)
+        result = self.run_coordinator(*OFF, '--adversarial-gate', 'off', '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--max-exec-rounds', '1', env=env)
         self.assertIn('HOLD: EXEC round limit reached', result.stdout, result.stdout + result.stderr)
         row = next(r for r in self.state()['finding_ledger'] if r['summary'] == 'major behavior issue')
         self.assertEqual((row['category'], row['status']), ('correctness', 'open'))
@@ -265,7 +265,7 @@ class ThresholdRunTests(unittest.TestCase):
 
     # --- S4 ---------------------------------------------------------------------------------------------------------------
     def test_r1_three_exec_review_rounds_by_default_then_hold(self):
-        result = self.run_coordinator(*OFF, '--auto-split-rounds', 'false', '--adversarial-gate', 'off', env={'FAKE_EXEC_MIXED_REVISE': '1'})
+        result = self.run_coordinator(*OFF, '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--adversarial-gate', 'off', env={'FAKE_EXEC_MIXED_REVISE': '1'})
         self.assertIn('HOLD: EXEC round limit reached', result.stdout, result.stdout + result.stderr)
         self.assertIn('NOTE: round rule R1 stopped the run', result.stdout)
         state = self.state()
@@ -274,7 +274,7 @@ class ThresholdRunTests(unittest.TestCase):
     def test_r1_a_resume_without_the_flag_keeps_the_saved_cap_of_a_run_made_under_the_old_default(self):
         flags = (*OFF, '--adversarial-gate', 'off')
         env = {'FAKE_EXEC_MIXED_REVISE': '1'}
-        held = self.run_coordinator(*flags, '--auto-split-rounds', 'false', '--max-exec-rounds', '4', env=env)   # v3.8.x saved its default 4
+        held = self.run_coordinator(*flags, '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--max-exec-rounds', '4', env=env)   # v3.8.x saved its default 4
         self.assertIn('HOLD: EXEC round limit reached', held.stdout, held.stdout + held.stderr)
         self.assertEqual(self.state()['exec_rounds'], 4)
         resumed = self.run_operator_action('resume', *flags, env=env)
@@ -559,7 +559,7 @@ class ThresholdRunTests(unittest.TestCase):
         co.state.update(exec_rounds=4, gate_fail_round={'round': 4, 'extra': 0, 'sequence': 9})   # a gate FAIL in round 4
         self.assertEqual(co._exec_limits(), (5, 'R3'))
         self.run_dir = self.root / 'cap7'
-        result = self.run_coordinator(*OFF, '--adversarial-gate', 'off', '--auto-split-rounds', 'false', '--max-exec-rounds', '7',
+        result = self.run_coordinator(*OFF, '--adversarial-gate', 'off', '--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--max-exec-rounds', '7',
                                       env={'FAKE_EXEC_MIXED_REVISE': '1'})
         self.assertIn('HOLD: ' + rc.HARD_CAP_REASON, result.stdout, result.stdout + result.stderr)
         self.assertIn('NOTE: round rule R3 stopped the run', result.stdout)

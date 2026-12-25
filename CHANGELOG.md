@@ -1,5 +1,19 @@
 # Changelog
 
+### v3.31.0：EXEC 回合上限处，只要每一轮都修掉了旧问题，run 自己再修最多两轮
+
+- 问题：三次 EXEC 评审后 run 停下要更多回合（现场 1,163 次停止中有 207 次），操作者每次都同意；`auto_split_rounds` 默认开启，把“多给回合”和“带着未关闭阻塞项交付”混在一起。
+- 新行为：EXEC 上限（gate 前、gate FAIL 后、总回合上限）即将在作者回合前停下时，如果上一个作者回合开始时打开的阻塞发现在其后的评审里全部关闭，协调器自己加一轮，每个 run 最多两轮。之后才出现的阻塞发现不算。旧阻塞项仍打开或被重新打开、命中停止规则、secret、评审者要求操作者裁决时照旧停下。新设置 `--auto-exec-rounds` / `auto_exec_rounds`（0–2，默认 2，随 run 冻结；旧 run 按 0）。进度日志、`status`、交付报告注明由协调器追加。PLAN 不自动加轮。
+- `auto_split_rounds` 新 run 默认关闭。打开后行为同 3.30.0：它会带着未解决的问题交付。
+- 每次 PLAN/EXEC 回合上限 HOLD 都写出 `evidence/round-limit-proposal-NNN.md`（未关闭的问题、后续工作项草稿、可选做法与命令）并打印路径；不调用模型。
+- 针对当前 run 的打印命令不带 run 已保存并会自动恢复的选项（测试命令等）。Windows：打印的操作者命令以 Python 启动器开头；参数无法原样通过 PowerShell 时（通常只有后续工作项的启动命令，例如测试命令里有双引号），命令写进 `evidence/operator-command-<摘要>.py`，打印的一行只运行这个脚本。`test_winend2end.py` 新增在 PowerShell 里执行这些打印行的用例（只在原生 Windows 上运行）。
+- SECURITY 预算用完后，操作者自己的改动总能再得到一次 SECURITY 复核（记录在案）；作者的自动修复预算不变。停止文字不再把 `abort` 作为唯一出路。
+- 主机测试在上限处失败时，作者拿到全部打开的发现，而不只是测试失败。
+- 有意改变的测试（旧 → 新）。默认值改变：断言不变，只在 setup 里设置旧值。
+    - 设 `--auto-exec-rounds 0`：`test_rounds_threshold`（`test_r1_three_exec_review_rounds_by_default_then_hold`、`test_r1_a_resume_without_the_flag_keeps_the_saved_cap_of_a_run_made_under_the_old_default`、`test_r2f1_a_blocking_category_with_an_empty_reachability_still_blocks`、`test_r2f6_the_hard_cap_is_five_whatever_the_pre_gate_cap_says`）、`test_block_class`（`test_unlabeled_blockers_are_counted_and_never_hold`）、`test_l100`（`AddRoundsTests` 的 `held`、`w_hold_then_continue` 及用到它的 `test_a_w_gate_hold_goes_to_the_fix_author_and_the_gate_does_not_run_again`、`test_a_gate_hold_goes_to_the_author_and_a_write_hold_keeps_its_review`、`test_the_limits_count_an_extension_once_and_a_writer_replay_not_at_all`）、`test_history_scan_subject`（`test_last_exec_reword_still_holds_without_subject`、`test_subject_is_frozen_across_resume_and_scope_change`）、`test_review_only_entry`（`test_max_exec_rounds_counts_reviews_of_the_existing_change`、`test_every_role_gets_the_review_scope_wording`）、`test_v317fc`（两个 `test_equal_limit_plain_resume_reviews_manual_repair_*`）、`test_v317msg`（`round_limit` 的两个提示测试）、`test_v319`（`test_resume_and_reject_are_refused_without_a_state_change_and_status_note_intent_are_not_checked`、`test_resume_checks_the_bound_codex_program_not_a_cwd_relative_path`、`test_to_author_at_the_round_cap_needs_add_rounds_and_combines_with_it`、`test_a_refused_resume_saves_no_reviewer_command_change_first`）、`test_v325_note`（`test_a_note_at_the_exec_round_limit_hold_is_queued_and_delivered_after_add_rounds`）、`test_wi_deadline`（`test_a_round_limit_hold_past_the_deadline_keeps_its_owner_override`）、`test_wi_round_split`（`test_legacy_round_limit_contract_is_preserved`）、`test_real_coordinator`（`test_shadow_critical_prevents_minor_advisory_exit`）
+    - 设 `--auto-split-rounds true`：`test_wi_round_split`（`RoundSplitTests` 的 setup）、`test_tewithdraw`（`test_split_accepts_the_waiver`）、`test_host_tests`（`test_unchanged_author_stops`、`test_automatic_split_runs_on_host`）、`test_wi_converge`（`test_effective_exec_cap_schedules_shadow_for_split`、`test_reduced_plan_uses_the_original_context`）
+    - SECURITY 预算规则改变（旧：停下，只能 `abort`；新：操作者改动再复核一次），`test_wi_postgate`：`test_an_operator_fix_after_the_security_budget_is_spent_holds_without_a_dispatch` → `test_an_operator_fix_after_the_security_budget_is_spent_gets_one_more_security_review`；`test_the_v316_security_operator_route_holds_without_a_dispatch_when_the_security_budget_is_spent` → `test_the_v316_security_operator_route_gets_one_more_review_when_the_security_budget_is_spent`
+
 ### v3.30.1：并行的 run 不再共用 Claude 角色的临时目录
 
 - 修复：在 macOS 上，Claude 角色的命令看到的 `$TMPDIR` 一直是整台机器共用的 `/tmp/claude-<uid>`。两个同时跑的 run 会读到对方的测试日志，把别的代码的结果当成自己的（poker-tools 和本 repo 都碰到了）。现在每个 run 的作者和评审者各有一个目录 `/tmp/rl-<uid>/<run>-<角色>`；一次性的角色每个回合一个，回合结束就删。其余的在 run 结束时删除。建不了目录时照旧运行，并打印一行 NOTE。

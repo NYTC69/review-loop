@@ -172,7 +172,7 @@ class ConvergeTests(TestCase):
         self.scope()
         rows = [finding(f'Plan path {i} must retain its entry', file='plan.md') for i in range(3)]
         env = self.script(reviewer_PLAN=[review(row) for row in rows])
-        self.assert_done(self.run_coordinator('--lifecycle-mode', 'off', env=env))
+        self.assert_done(self.run_coordinator('--lifecycle-mode', 'off', '--auto-split-rounds', 'true', env=env))
         [reduced] = [turn for turn in self.role_turns('reviewer', 'PLAN')
                      if 'Reduced PLAN review.' in self.prompt(turn)]
         self.assertIn(f'Declared usage context (task data): "{CONTEXT}"', self.prompt(reduced))
@@ -430,7 +430,7 @@ class ConvergeTests(TestCase):
     def test_effective_exec_cap_schedules_shadow_for_split(self):
         rows = [finding(f'Supported input path {i} loses entries', 'data-loss', assessment=None) for i in range(5)]
         env = self.script(reviewer_EXEC=[review(row) for row in rows])
-        self.assert_done(self.run_coordinator('--lifecycle-mode', 'off', env=env))
+        self.assert_done(self.run_coordinator('--lifecycle-mode', 'off', '--auto-split-rounds', 'true', env=env))
         self.assert_shadow_rounds([1, 5])
         state = self.state()
         self.assertEqual(state['round_splits']['EXEC']['trigger'], 'round cap')

@@ -5,7 +5,7 @@
   },
   "metadata": {
     "description": "AI-driven code review with independent adversarial review, automated quality polish, and multi-language static analysis",
-    "version": "3.30.1"
+    "version": "3.31.0"
   },
   "plugins": [
     {
@@ -15,7 +15,7 @@
         "url": "https://github.com/NYTC69/review-loop.git"
       },
       "description": "Take a change from plan to your acceptance: an independent reviewer checks the plan and the code, an adversarial gate tests the result, then quality polish, docs and a security review. Also reviews PRs and existing code.",
-      "version": "3.30.1",
+      "version": "3.31.0",
       "author": {
         "name": "NYTC69"
       },

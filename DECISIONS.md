@@ -565,3 +565,32 @@ in effect.
 the per-convergence re-gate rules in V319-HOLD R2/R3 ([v3.1.9](CHANGELOG.md#v319没过-gate-的代码不会再交出去长命令留出作答时间失败原因更好读))
 and V3110-GATE ([v3.1.10](CHANGELOG.md#v3110旧版本存下的-gate-打回后修复中的-run-也要再过-gate环境变量变化的-hold-写明怎么恢复两步-reject-不再因重复豁免失效)). Clarifies the gate and lifecycle behavior
 referenced by ADR-11. ADR-10 still permits both vendor pairings.
+
+## ADR-23: the run adds EXEC rounds by itself while they make progress; automatic split off by default (owner 2026-12-25)
+
+**Date** 2026-12-25. **Status** Accepted by Yuan.
+
+**Context**
+
+Stops asking for more rounds after three EXEC reviews were 207 of 1,163 stops in the field. The operator granted every
+extra round found in the records; one more EXEC round led to approval in 20 of 46 cases, two in 22 of 29. One more PLAN
+round led to approval in 4 of 20. `auto_split_rounds`, on by default, mixed more rounds with a delivery that has open
+blockers. The owner does not want the second.
+
+**Options considered**
+
+Keep every limit a stop; keep automatic split on; or let the run repair further by itself, at most two rounds, only
+while each round closes the earlier problems.
+
+**Decision**
+
+1. At an EXEC limit, before an author turn, the coordinator adds one round when every blocking finding open at the start
+   of the last author turn is closed by the review after it. At most two per run (`auto_exec_rounds`, 0-2, default 2,
+   frozen with the run; a saved run without it behaves as 0). The stop rules, secrets and a requested ruling still stop.
+   An open blocking finding never counts as passed. PLAN gets no automatic round this way.
+2. `auto_split_rounds` is off by default for new runs. Switched on, it works as before and delivers with open problems.
+3. Every PLAN or EXEC round-limit HOLD writes a proposal file, with no model call.
+4. A change the operator makes after a SECURITY stop always gets one more SECURITY review.
+
+This replaces, in ADR-22, the rule that only an operator grant goes past the EXEC round limits (R1-R3), and the
+default of `auto_split_rounds` (on for new delivery runs). The older entries stay as written.

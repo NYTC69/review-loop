@@ -239,9 +239,14 @@ def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str
                          + (f'该树之后已有通过证据（{proof}）' if proof else '该树上的配置测试未经验证')
                          + ('；该树就是最终批准的树。' if final else '；最终批准的树与该树不同，该决定不适用于最终批准的树。'))
     verdicts = [f'- {who}：{verdict}' for who, verdict in _verdicts(state) if verdict] or ['- 无']
-    added = '，'.join(f"{row['phase']} +{row['n']}" for row in state.get('round_extensions', []))   # L100
+    added = '，'.join(f"{row['phase']} +{row['n']}" for row in state.get('round_extensions', [])
+                     if row.get('by') != 'coordinator')   # L100
+    auto = sum(row['n'] for row in state.get('round_extensions', []) if row.get('by') == 'coordinator')
+    extra_security = len((state.get('lifecycle') or {}).get('security_extra_reviews', []))
     lines += ['', '## 轮次', f"- PLAN {state.get('plan_rounds', 0)} 轮，EXEC {state.get('exec_rounds', 0)} 轮"
-              + (f'；操作员追加轮次（resume --add-rounds）：{added}' if added else ''),
+              + (f'；操作员追加轮次（resume --add-rounds）：{added}' if added else '')
+              + (f'；协调器自动追加轮次：EXEC +{auto}' if auto else ''),
+              *([f'- 操作员改动后额外增加的 SECURITY 复核：{extra_security} 次'] if extra_security else []),
               '', '## 判定（最后一轮）', *verdicts, '', '## Token 用量（按供应商，明细见 usage.md）']
     vendors = {}
     for turn in state.get('turns', []):

@@ -4235,6 +4235,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
     def test_shadow_critical_prevents_minor_advisory_exit(self):
         result = self.run_coordinator('--shadow', 'on', '--adversarial-gate', 'off',
                                       '--polish-round', 'off', '--auto-split-rounds', 'false', '--max-exec-rounds', '1',
+                                      '--auto-exec-rounds', '0',
                                       env={'FAKE_EXEC_MINOR_REVISE': '1',
                                            'FAKE_SHADOW_CRITICAL': '1'})
         self.assertEqual(result.returncode, 2)

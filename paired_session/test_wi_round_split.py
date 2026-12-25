@@ -16,6 +16,11 @@ class RoundSplitTests(unittest.TestCase):
                      for name in (*lifecycle._HELPERS, 'setUp', 'args')})
     state, clean = gate.GateOnceTests.state, gate.GateOnceTests.clean
 
+    split_flags = ('--auto-split-rounds', 'true')   # these tests pin the automatic rounds and splits, off by default
+
+    def command(self, *extra):
+        return lifecycle.WorktreeLifecycleActivationTests.command(self, *self.split_flags, *extra)
+
     def test_plan_cap_continues_then_approves_or_cuts(self):
         result = self.run_coordinator(*gate.OFF, '--adversarial-gate', 'off',
                                       env={'FAKE_PLAN_APPROVE_SECURITY': 'always', 'FAKE_PLAN_STILL_OPEN': '1'})
@@ -615,7 +620,8 @@ class RoundSplitTests(unittest.TestCase):
         self.assertTrue(self.state()['config']['auto_split_rounds'])
 
     def test_legacy_round_limit_contract_is_preserved(self):
-        flags = (*gate.OFF, '--adversarial-gate', 'off')
+        self.split_flags = ()   # this one opts out through the profile
+        flags = (*gate.OFF, '--adversarial-gate', 'off', '--auto-exec-rounds', '0')
         profile = self.root / 'legacy.json'
         profile.write_text('{"auto_split_rounds": false}')
         env = {'FAKE_EXEC_MIXED_REVISE': '1'}

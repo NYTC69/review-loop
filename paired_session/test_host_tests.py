@@ -166,10 +166,11 @@ class HostTests(HostHarness, unittest.TestCase):
 
     def test_unchanged_author_stops(self):
         self.control(fail=True)
-        held = self.run_coordinator(*FLAGS, env=NO_SANDBOX)
+        flags = (*FLAGS, '--auto-split-rounds', 'true')
+        held = self.run_coordinator(*flags, env=NO_SANDBOX)
         self.assertIn('the author changed nothing; log: ', held.stdout, held.stdout + held.stderr)
         calls = self.calls()
-        again = self.run_operator_action('resume', *FLAGS, env=NO_SANDBOX)
+        again = self.run_operator_action('resume', *flags, env=NO_SANDBOX)
         self.assertIn('the author changed nothing', again.stdout, again.stdout + again.stderr)
         self.assertEqual(self.calls(), calls)
         self.assertEqual(self.turns('shadow') + self.turns('gate'), [])
@@ -635,7 +636,7 @@ class HostDocsTests(HostHarness, unittest.TestCase):
         self.assertNotIn('host_tests', self.saved()['config'])
 
     def test_automatic_split_runs_on_host(self):
-        flags = (*tgo.OFF, '--host-tests', 'only')   # no sandbox result counts, so the split needs the host run
+        flags = (*tgo.OFF, '--host-tests', 'only', '--auto-split-rounds', 'true')   # no sandbox result counts, so the split needs the host run
         for name, control in (('pass', {}), ('fail', {'fail': True})):
             with self.subTest(name=name):
                 self.run_dir = self.root / name
