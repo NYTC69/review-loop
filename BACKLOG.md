@@ -1,10 +1,38 @@
-**Last updated**: 2026-12-24
+**Last updated**: 2026-12-25
 
 ## P0 — blocker / must-do-now
 
 ## P1 — high priority
 
+Year-end review 2026-12-25, approved by the owner; built one after another in this order. Evidence: `.compass/results/2026-12-25_yearend-feedback/` (local).
+
+- WI-HOST-TESTS — the coordinator runs the configured test itself, outside the role sandbox, when a role is about to approve. (added 2026-12-25)
+  - Once per tree; every role gets the result, a failure goes to the author with its log, and only a run that cannot finish stops. Missing test evidence was 68 of 230 stops in December.
+- WI-NO-FALSE-STOPS — a check that only saw another process's change becomes a note, and limits and texts follow the owner's rules. (added 2026-12-25)
+  - Notes instead of stops: global config of every vendor, added environment names, hard links inside the scratch folder, writes during PLAN, missing .gitignore patterns.
+  - Call cap 45 by default. Entry text: accept after reviewer and gate, raise the cap and create worktrees without asking; production, database, user-asset and payment exceptions stay.
+  - Delete `evidence_guard.py`, `author_write_guard.py` and the dead ignored-file branch with their tests (about 1,600 lines).
+- WI-WORD-SCAN — the search for review-history words never stops a run or costs a round. (added 2026-12-25)
+  - Mask this run's own finding ids in what a fresh role receives and print a note; drop the scan of the code, the rewrite-only PLAN turn, `--fresh-for` and `history-scan-subject`. One of 69 findings was real.
+- WI-ROUND-LIMIT — after three EXEC reviews go on by itself for at most two rounds while each round closes the old blockers. (added 2026-12-25)
+  - Then stop with a split proposal; open problems never count as passed. Separate this from shipping with open blockers. No automatic extra PLAN round: its stop offers withdraw, split or one more round.
+  - Every stop has an exit besides abort: a changed tree gets one more SECURITY review.
+
 ## P2 — normal
+
+Same review; after the P1 items.
+
+- WI-GATE-RECHECK — after a gate FAIL the gate's model checks once whether the items it failed now hold and whether the repair broke something. (added 2026-12-25)
+- WI-LATE-STAGES — drop pr-test-analyzer, python-reviewer and the docs review from the default stages; leftovers stay in the report instead of the repository's BACKLOG.md. (added 2026-12-25)
+  - Blocking categories are reported whatever their severity. A changelog is written only where one exists. SECURITY stays.
+- WI-WAITING-LIST — one read-only command over all repositories: what waits for the owner, what stopped (why, since when, who acts), what runs. (added 2026-12-25)
+  - Shared with research-rc and compass: review-loop supplies the data, the hub shows it. Includes accepted trees that are not on main.
+- WI-PLAN-QUESTIONS — PLAN review asks for a simpler design and for the source of each unusual requirement; at most one question to the operator, no extra round. (added 2026-12-25)
+  - First a two-week trial through `review_focus` in two repositories, without code.
+- WI-ONE-COMMAND — after `run`, later commands need only `--run-dir`; `wait` returns at a decision with at most ten lines; accept in one step. (added 2026-12-25)
+  - A repository's own role profile wins over the global one, and the first line names the roles. Per-turn vendor, model, effort and cache-write tokens in usage.json.
+- WI-PLAIN-REPORT — the delivery report says what was built, what the reviews caught and fixed, what is left and what the owner has to do. (added 2026-12-25)
+  - One line per gate item with how it ended. Problems found after delivery are recorded with the stage that missed them.
 
 ## P3 — nice to have / someday
 
