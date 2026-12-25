@@ -78,8 +78,8 @@ class GeminiAuthorTests(unittest.TestCase):
             self.assertEqual((Path(call['cwd']).resolve(), call['TMPDIR']), (co.workspace.resolve(), str(co.author_temp_dir)))
         self.assertIn('ints only', (co.workspace / 'sum_ints.py').read_text())   # the EXEC author wrote its change
         receipt = self.receipt(co, 2, 'EXEC')
-        self.assertEqual((receipt['vendor'], list(receipt['global_gemini_before']), receipt['global_config_changes']['status']),
-                         ('gemini', ['gemini_settings'], 'PASS'))
+        self.assertEqual((receipt['vendor'], list(receipt['global_gemini_before']), receipt['global_config_changes']['changed']),
+                         ('gemini', ['gemini_settings'], []))
         self.assertNotIn('--conversation', co.command('author', schema, True, co.workspace))   # a fresh writer never resumes
 
     def test_a_denied_or_failed_author_turn_fails_closed(self):
@@ -109,9 +109,9 @@ class GeminiAuthorTests(unittest.TestCase):
         source = self.h.root / 'agy-settings.json'
         source.write_text(json.dumps({'colorScheme': 'light'}))
         co = self.coordinator()
-        with patch.dict(os.environ, {'FAKE_GEMINI_SETTINGS_WRITE': str(source)}), \
-                self.assertRaisesRegex(RuntimeError, 'gemini turn changed global config: gemini_settings'):
+        with patch.dict(os.environ, {'FAKE_GEMINI_SETTINGS_WRITE': str(source)}):
             co.invoke('author', 'EXEC', EXEC_PROMPT, rc.author_schema())
+        self.assertEqual(co.state['turns'][-1]['global_config_changes']['changed'], ['gemini_settings'])
 
     def test_a_gemini_author_that_changes_git_config_or_a_run_dir_file_is_caught(self):
         co = self.coordinator(agy=self.wrapped_agy('subprocess.run(["git", "config", "--local", "gem2.stray", "1"], check=True)'))

@@ -672,34 +672,18 @@ class GeminiParityTests(unittest.TestCase):
         before = rc.global_config_snapshot(home, gemini=True)
         self.assertEqual(before['gemini_settings']['path'], str(home / '.gemini' / 'antigravity-cli' / 'settings.json'))
         self.assertNotIn('secret', json.dumps(before))
-        for document, expected in (({'colorScheme': 'dark', 'model': 'gemini-3.8-pro', 'trustedWorkspaces': ['/a', '/b']},
-                                     [{'file': 'gemini_settings', 'change': 'agy-preference', 'keys': ['model', 'trustedWorkspaces']}]),
-                                    ({'colorScheme': 'light', 'model': 'gemini-3.8-flash', 'trustedWorkspaces': ['/a']}, None)):
-            with self.subTest(document=document):
-                self.settings(document)
-                changes = rc.attribute_global_config_changes(before, rc.global_config_snapshot(home, gemini=True))
-                if expected:
-                    self.assertEqual((changes['status'], changes['expected_changes']), ('PASS', expected))
-                else:
-                    self.assertEqual(changes['findings'], [{'file': 'gemini_settings', 'reason': 'unexpected-content-change'}])
 
-    def test_a_gemini_turn_keeps_an_agy_preference_change_and_holds_on_any_other(self):
+    def test_a_gemini_turn_keeps_a_settings_change_and_notes_it(self):
         self.settings({'colorScheme': 'dark', 'model': 'gemini-3.8-flash', 'trustedWorkspaces': []})
         source = self.h.root / 'agy-settings.json'
-        source.write_text(json.dumps({'colorScheme': 'dark', 'model': 'gemini-3.8-pro', 'trustedWorkspaces': [str(self.h.workspace)]}))
+        source.write_text(json.dumps({'colorScheme': 'light'}))
         co, out = self.coordinator(), io.StringIO()
         with patch.dict(os.environ, {'FAKE_GEMINI_SETTINGS_WRITE': str(source)}), contextlib.redirect_stdout(out):
             co._invoke_once('reviewer', 'PLAN', PLAN_REVIEW, rc.review_schema())
         receipt = self.receipt(co, 1, 'PLAN', 'reviewer')
         self.assertEqual(list(receipt['global_gemini_before']), ['gemini_settings'])
-        self.assertEqual(receipt['global_config_changes']['expected_changes'],
-                         [{'file': 'gemini_settings', 'change': 'agy-preference', 'keys': ['model', 'trustedWorkspaces']}])
-        self.assertIn('NOTE: agy updated its own settings (model, trustedWorkspaces) during the reviewer turn', out.getvalue())
-        source.write_text(json.dumps({'colorScheme': 'light'}))
-        Path(str(source) + '.done').unlink()
-        with patch.dict(os.environ, {'FAKE_GEMINI_SETTINGS_WRITE': str(source)}), \
-                self.assertRaisesRegex(RuntimeError, 'gemini turn changed global config: gemini_settings'):
-            co._invoke_once('reviewer', 'PLAN', PLAN_REVIEW, rc.review_schema())
+        self.assertEqual(receipt['global_config_changes']['changed'], ['gemini_settings'])
+        self.assertIn('NOTE: global config changed during the reviewer turn: gemini_settings', out.getvalue())
 
     def test_a_claude_reviewer_turn_records_no_gemini_label(self):
         self.settings({'model': 'gemini-3.8-flash'})
@@ -773,26 +757,16 @@ class GeminiParityTests(unittest.TestCase):
         row = co.state['abandoned_turns'][-1]
         self.assertEqual((row['usage_requests'], row['provider_usage']),
                          ([{'input': 100, 'cached': 30, 'output': 20, 'source': 'result-stream'}], 'reported'))
-        self.assertEqual(list(row['global_gemini_after']), ['gemini_settings'])
-        self.assertIn('NOTE: agy settings changed during the uncertain gemini turn (gemini_settings)', out.getvalue())
+        self.assertEqual(row['global_config_changes']['changed'], ['gemini_settings'])
+        self.assertIn('NOTE: global config changed during the uncertain gemini turn: gemini_settings', out.getvalue())
 
-    def test_an_agy_read_file_step_is_a_typed_read_for_the_evidence_guard(self):
+    def test_an_agy_read_file_step_is_an_observed_tool_call(self):
         co = self.coordinator()
         with patch.dict(os.environ, {'FAKE_GEMINI_READ_FILE': str(self.h.workspace / 'tracked.txt')}):
             co._invoke_once('reviewer', 'PLAN', PLAN_REVIEW, rc.review_schema())
         receipt = self.receipt(co, 1, 'PLAN', 'reviewer')
         self.assertIn({'tool': 'read_file', 'input': {'Path': str(self.h.workspace / 'tracked.txt')}, 'error': False},
                       receipt['observed_tool_calls'])
-        self.assertEqual(receipt['evidence_guard']['fallbacks'], 0)
-        evidence = co.evidence / '001-plan-reviewer.receipt.json'
-        for tool in ('read_file', 'write_file'):
-            with self.subTest(tool=tool):
-                self.assertEqual(rc.sensitive_access([{'tool': tool, 'input': {'Path': str(evidence)}}], 'reviewer', co.evidence,
-                                                     co.rounds, self.h.workspace), 'evidence directory')
-        fallbacks = []   # a tool step agy names otherwise is recorded through the fallback guard, never a crash
-        self.assertIsNone(rc.sensitive_access([{'tool': 'view_file', 'input': {'Path': 'missing.txt'}}], 'reviewer', co.evidence,
-                                              co.rounds, self.h.workspace, fallbacks=fallbacks))
-        self.assertEqual(fallbacks, ['unknown tool view_file'])
 
 
 class GeminiStageReviewTests(unittest.TestCase):

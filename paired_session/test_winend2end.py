@@ -454,7 +454,6 @@ class WindowsEndToEndTests(unittest.TestCase):
         self.assertEqual(observed['exit_code'], 0)
         self.assertIn('powershell.exe', observed['raw_command'])
         self.assertIn('W7_REAL_UNITTEST_OK', observed['output'])
-        self.assertGreater(reviewer['evidence_guard']['codex_cwd_proven'], 0)
         records = [json.loads(path.read_text(encoding='utf-8')) for path in self.telemetry.glob('*.command.json')]
         self.assertTrue(records)
         for record in records:

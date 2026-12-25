@@ -8,7 +8,6 @@ import unittest
 
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
 from paired_session import coordinator as rc
-from paired_session import evidence_guard as eg
 from paired_session import test_operator_roles as tor
 from paired_session import test_real_coordinator as trc
 from paired_session.test_readonly_scratch import CODEX_ROLES
@@ -65,15 +64,6 @@ class ObservedEventTests(unittest.TestCase):
         self.assertTrue(rc.command_not_completed({'exit_code': None, 'source': '/x/rollout.jsonl:3'}))
         self.assertFalse(rc.command_not_completed({'exit_code': 1, 'source': 'command_execution'}))
         self.assertFalse(rc.command_not_completed({'exit_code': -1, 'source': 'Bash tool_use/tool_result'}))   # a Claude error
-
-
-class PollCellTests(unittest.TestCase):
-    def test_only_an_input_free_literal_poll_cell_is_recognised(self):
-        good = 'const r = await tools.write_stdin({"session_id":20075,"chars":"","yield_time_ms":30000}); text(JSON.stringify(r));'
-        self.assertTrue(eg.code_mode_poll(good))
-        for bad in (good.replace('"chars":""', '"chars":"y\\n"'), good.replace('20075', '"20075"'),
-                    good + ' other();', good.replace('write_stdin', 'exec_command'), None):
-            self.assertFalse(eg.code_mode_poll(bad), bad)
 
 
 if __name__ == '__main__':

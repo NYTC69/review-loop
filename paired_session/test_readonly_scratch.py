@@ -71,22 +71,21 @@ class ScratchRootTests(unittest.TestCase):
         self.assertTrue(all(row['TMPDIR'] not in roots for row in rows if row['vendor'] == 'codex' and 'implementer' in row['prompt']))
         self.assertEqual(list((scratch_base / 'role-tmp').iterdir()), [])                   # each one removed after its turn
 
-    def test_the_scratch_is_removed_after_a_failing_and_an_uncertain_turn_and_a_hard_link_there_fails_the_turn(self):
+    def test_the_scratch_is_removed_after_a_failing_and_an_uncertain_turn_and_after_a_hard_link_there(self):
         co = self.coordinator(*CODEX_ROLES, '--quiet-progress', '--max-rate-limit-wait', '0')
         co.state['config']['workitem_reviewer_commands'] = []
         with patch.dict(os.environ, {'FAKE_RATE_LIMIT': '1'}), self.assertRaisesRegex(RuntimeError, 'rate_limited'):
             co.invoke('reviewer', 'PLAN', 'Role: reviewer, persistent. Phase: PLAN.', rc.review_schema())
         self.assertEqual(list((co.scratch_base / 'role-tmp').iterdir()), [])
         target = co.context / 'workitem.md'
-        with patch.dict(os.environ, {'FAKE_CODEX_SCRATCH_HARDLINK': str(target)}), self.assertRaisesRegex(RuntimeError, 'left a hard link in its scratch'):
+        with patch.dict(os.environ, {'FAKE_CODEX_SCRATCH_HARDLINK': str(target)}):   # a hard link left behind fails nothing
             co.invoke('reviewer', 'PLAN', 'Role: reviewer, persistent. Phase: PLAN.', rc.review_schema())
         self.assertEqual((list((co.scratch_base / 'role-tmp').iterdir()), target.stat().st_nlink), ([], 1))
-        evidence = co.evidence / 'operator-note-N001.txt'                                   # the same-volume residual: link, write the same bytes, unlink
+        evidence = co.evidence / 'operator-note-N001.txt'                                   # the same bytes written through a link
         evidence.write_text('operator note\n')
         (co.internal / 'kept.txt').write_text('kept\n')
         for target in (evidence, co.internal / 'kept.txt'):
-            with self.subTest(target=target.name), patch.dict(os.environ, {'FAKE_CODEX_LINK_WRITE_UNLINK': str(target)}), \
-                    self.assertRaisesRegex(RuntimeError, 'changed run-dir files during its turn .*' + target.name):
+            with self.subTest(target=target.name), patch.dict(os.environ, {'FAKE_CODEX_LINK_WRITE_UNLINK': str(target)}):
                 co.invoke('reviewer', 'PLAN', 'Role: reviewer, persistent. Phase: PLAN.', rc.review_schema())
             self.assertEqual(target.stat().st_nlink, 1)
         roots = [turn['environment_overrides']['TMPDIR'] for turn in co.state['turns'] if turn['role'] == 'reviewer']
@@ -218,14 +217,13 @@ class NoFollowCleanupTests(unittest.TestCase):                                  
         self.assert_untouched(target)
         self.assertEqual(stat.S_IMODE((target / 'keep').stat().st_mode), 0o755)
 
-    def test_a_missing_role_tmp_needs_no_cleanup_and_a_chmod_of_the_scratch_root_fails_the_turn(self):   # R1 LOW-1, LOW-2
+    def test_a_missing_role_tmp_needs_no_cleanup_and_a_chmod_of_the_scratch_root_is_cleaned_up(self):   # R1 LOW-1, LOW-2
         use_lifecycle_on(self, self)
         co = self.coordinator(*CODEX_ROLES)
         co._drop_scratch(co.scratch_base / 'role-tmp' / '001-reviewer')                            # nothing to remove, no error
         scratch = co._scratch_root('reviewer')
         os.chmod(scratch, 0o500)
-        with self.assertRaisesRegex(ValueError, 'scratch temp root mode changed'):
-            rc.scratch_listing(scratch)
+        self.assertEqual(rc.scratch_listing(scratch), ([], []))
         co._drop_scratch(scratch)
         self.assertFalse(scratch.exists())
 
@@ -302,16 +300,6 @@ class NoFollowCleanupTests(unittest.TestCase):                                  
                 self.assertFalse(scratch.exists())
                 self.assertEqual(os.listdir(scratch.parent), [fresh.name])
                 co._drop_scratch(fresh)
-
-    def test_the_ctime_exemption_is_exactly_state_json_and_progress_jsonl(self):
-        use_lifecycle_on(self, self)
-        co = self.coordinator(*CODEX_ROLES)
-        for name in ('state.json', 'progress.jsonl', 'state.json.backup', 'progress.jsonl.1'):
-            (co.run_dir / name).write_text('x')
-        seen = {Path(path).name for path in rc.run_dir_inodes(co.run_dir, set(), co.evidence / '001-exec-reviewer')}
-        self.assertTrue({'state.json.backup', 'progress.jsonl.1'} <= seen)
-        self.assertFalse({'state.json', 'progress.jsonl'} & seen)
-
 
 class ExecProfileSelectionTests(unittest.TestCase):                                          # b296-f1e
 

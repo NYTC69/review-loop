@@ -7,6 +7,7 @@ Fake CLIs only: these tests prove the coordinator's argv, flags, config and guar
 import json
 import os
 import subprocess
+import sys
 import types
 import unittest
 from pathlib import Path
@@ -14,6 +15,7 @@ from types import SimpleNamespace
 from unittest import mock
 from unittest.mock import patch
 
+from paired_session import released_modules
 from paired_session import test_real_coordinator as trc
 from paired_session import test_worktree_lifecycle as twl
 from paired_session import timeout_scale as tsc
@@ -248,7 +250,8 @@ class ReleasedV353UpgradeTests(unittest.TestCase):
             return   # a shallow checkout without the tag: only these tests skip
         cls.released = types.ModuleType('v353_released_coordinator')
         cls.released.__file__ = str(trc.MODULE_PATH)
-        exec(compile(source, str(trc.MODULE_PATH), 'exec'), cls.released.__dict__)
+        with patch.dict(sys.modules, released_modules.modules(released_modules.sources('v3.5.3'))):
+            exec(compile(source, str(trc.MODULE_PATH), 'exec'), cls.released.__dict__)
 
     def start_released(self, env=None):
         if self.released is None:
@@ -295,16 +298,33 @@ class ReleasedV353UpgradeTests(unittest.TestCase):
             co._verify_frozen_role_dispatch()
         self.assertEqual(co.state['role_dispatch_manifest']['role_flags']['author']['model'], 'another-model')
 
-    def test_a_v353_run_with_changed_secret_env_names_keeps_the_restore_hint(self):
+    def test_a_v353_manifest_with_a_real_drift_beside_a_name_change_still_holds(self):
+        saved = self.start_released(env={self.TOKEN: 'value-never-printed'})
+        os.environ.pop(self.TOKEN, None)
+        saved['role_dispatch_manifest']['role_flags']['author']['model'] = 'another-model'
+        manifest = saved['role_dispatch_manifest']
+        manifest['role_flags_sha256'] = self.digest(manifest['role_flags'])
+        saved['role_dispatch_manifest_sha256'] = self.digest(manifest)
+        (self.run_dir / 'state.json').write_text(json.dumps(saved))
+        co = self.resumed()
+        with patch('builtins.print') as printed, \
+                self.assertRaisesRegex(RuntimeError, 'frozen role dispatch changed; abort or start a new run'):
+            co._verify_frozen_role_dispatch()
+        printed.assert_not_called()
+        self.assertEqual(co.state['role_dispatch_manifest'], manifest)
+
+    def test_a_v353_run_with_changed_secret_env_names_is_rebound_with_a_note(self):
         self.start_released(env={self.TOKEN: 'value-never-printed'})
         os.environ.pop(self.TOKEN, None)
         co = self.resumed()
-        with self.assertRaisesRegex(RuntimeError, 'restore the environment') as raised:
+        with patch('builtins.print') as printed:
             co._verify_frozen_role_dispatch()
-        self.assertIn('removed: ' + self.TOKEN, str(raised.exception))
-        self.assertNotIn('value-never-printed', str(raised.exception))
-        with patch.dict(os.environ, {self.TOKEN: 'value-never-printed'}), patch('builtins.print'):
-            self.resumed()._verify_frozen_role_dispatch()   # the environment restored: accepted and re-frozen
+        notes = [str(call.args[0]) for call in printed.call_args_list]
+        [note] = [note for note in notes if 'credential env-var names changed' in note]
+        self.assertIn('removed: ' + self.TOKEN, note)
+        self.assertNotIn('value-never-printed', ' '.join(notes))
+        self.assertEqual(co.state['role_dispatch_manifest'], co._role_dispatch_manifest())
+        self.assertEqual(co.state['role_dispatch_manifest_sha256'], self.digest(co.state['role_dispatch_manifest']))
 
 
 if __name__ == '__main__':

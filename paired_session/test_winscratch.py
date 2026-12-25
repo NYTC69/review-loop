@@ -180,14 +180,16 @@ class WindowsBranchTests(ScratchTest):
         self.co._drop_scratch(scratch)
         self.assertFalse(os.path.lexists(scratch))
 
-    def test_run_dir_marks_use_mtime_and_link_count(self):
+    def test_run_dir_files_are_compared_by_content(self):
         own = self.run_dir / 'evidence' / '001-exec-reviewer'
-        (self.run_dir / 'note.txt').write_bytes(b'n')
-        info = os.lstat(self.run_dir / 'note.txt')
-        marks = rc.run_dir_inodes(self.run_dir, set(), own)
-        self.assertEqual(marks[str(self.run_dir / 'note.txt')], (info.st_ino, info.st_mtime_ns, info.st_nlink))
-        os.utime(self.run_dir / 'note.txt', ns=(info.st_atime_ns, info.st_mtime_ns + 10 ** 9))   # a write shows as a new mtime
-        self.assertNotEqual(rc.run_dir_inodes(self.run_dir, set(), own), marks)
+        (self.run_dir / 'evidence').mkdir(exist_ok=True)
+        note = self.run_dir / 'evidence' / 'note.txt'
+        note.write_bytes(b'n')
+        marks = rc.run_dir_digests(self.run_dir, own)
+        os.utime(note, ns=(0, 10 ** 9))
+        self.assertEqual(rc.run_dir_digests(self.run_dir, own), marks)
+        note.write_bytes(b'm')
+        self.assertNotEqual(rc.run_dir_digests(self.run_dir, own), marks)
 
 
 class TempEnvTests(ScratchTest):
@@ -251,16 +253,13 @@ class PosixPinTests(ScratchTest):
         self.assertEqual(winplat.temp_env('/x/author-tmp'), {'TMPDIR': '/x/author-tmp'})
         self.assertEqual(self.co._author_environment(), {**os.environ, 'TMPDIR': str(self.co.author_temp_dir)})
 
-    def test_posix_marks_are_inode_and_ctime_and_the_scratch_stays_0700(self):
+    def test_posix_run_dir_files_are_compared_by_content_and_the_scratch_is_0700(self):
         (self.run_dir / 'note.txt').write_bytes(b'n')
-        info = os.lstat(self.run_dir / 'note.txt')
-        self.assertEqual(rc.run_dir_inodes(self.run_dir, set(), self.run_dir / 'x')[str(self.run_dir / 'note.txt')],
-                         (info.st_ino, info.st_ctime_ns))
+        self.assertNotIn(str(self.run_dir / 'note.txt'), rc.run_dir_digests(self.run_dir, self.run_dir / 'x'))
         scratch = self.co._scratch_root('reviewer')
         self.assertEqual((stat.S_IMODE(os.lstat(scratch).st_mode), stat.S_IMODE(os.lstat(scratch.parent).st_mode)), (0o700, 0o700))
         os.chmod(scratch, 0o500)
-        with self.assertRaisesRegex(ValueError, 'scratch temp root mode changed'):
-            rc.scratch_listing(scratch)
+        self.assertEqual(rc.scratch_listing(scratch), ([], []))
         with patch.object(winplat, 'remove_tree') as windows_remove:
             self.co._drop_scratch(scratch)
         windows_remove.assert_not_called()

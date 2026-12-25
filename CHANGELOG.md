@@ -1,5 +1,39 @@
 # Changelog
 
+### v3.32.0：只看到别的进程改动的检查，改为提示
+
+- 问题：几项检查比较回合前后的机器状态，把所有差异都算到角色头上。776 次实际运行里停了 49 次，没有一次是角色真的越界；改动来自别的会话、操作者或项目自己的测试。
+- 全局配置（Codex、Claude 配置、Claude settings、插件注册表、agy settings）在回合中变化：回合有效，一条 NOTE 写明文件，receipt 保留前后哈希，下一回合从新内容开始；恢复不确定回合时同样。归因代码删除。`--acknowledge-codex-trust` 仍接受，只打印 NOTE。旧版本保存的相关 HOLD 改为提示 `resume --retry-uncertain`。
+    - 保留：每次派发 Codex 前读取当前 `config.toml` 的能力检查（拒绝 `mcp_servers`、`notify`、profile、permissions），它仍会拒绝派发。
+- 运行中新出现的凭据类环境变量名：和其它变量一样对角色隐藏，保存的派发清单更新，一条 NOTE 列出增减的名字，不停止。原生 Windows 没有能屏蔽变量的沙箱，该变量不传给角色。
+- 角色临时目录里的硬链接、读不了的条目、改过的权限不再让回合失败；目录照旧清空，不跟随链接。
+- PLAN 作者回合改了工作区：计划有效，一条 NOTE 列出文件，不回退；这些文件进入交付时，交付报告再写一次。
+- run 目录：只按内容比较协调器自己的文件和评审上下文；别人写入的其它文件不再导致停止。
+- SECURITY：缺少的 `.gitignore` 模式只是报告里的一行；敏感文件、交付里的命中、扫描本身跑不了时照旧停止。
+- `--max-invocations` 默认 45（已保存的 run 保持原上限）。
+- PLAN 评审和 PLAN shadow 的提示不再要求运行配置的测试，改为说明测试在 EXEC 运行；两者也不带主机测试段落，PLAN shadow 改为检查计划里的场景矩阵，而不是查实现和通过证据。
+- 入口规则：评审通过且 gate 通过后，驱动会话自己 accept 并报告，handsfree 下也一样；例外仍是生产环境、生产数据库数据、用户资产、支付，以及明确要求人工签收。因此 `auto_commit` 为 true 的 run 在 accept 时做本地提交，不再另行等待提交授权。会话可以不询问就提高调用上限、创建专用 worktree，并报告。
+- 删除死代码：`evidence_guard.py`、`author_write_guard.py`、不可达的忽略文件报错分支。仍在用的一处（配置命令指向 run 的 evidence 或 rounds 目录时开始即拒绝）换成几行文字匹配；`cd .. && cat run/rounds/x` 这类间接写法不再识别。
+- 只靠沙箱、事后提示的保护项见 `paired_session/docs/efficient-mode.md`。
+- 有意改变或删除的测试（旧 → 新 / 删除原因）：
+    - `test_evidence_guard.py`、`test_evidence_guard_wiring.py`、`test_author_write_guard.py`：删除（模块已删）；拒绝配置命令的用例移到 `test_no_false_stops.py`。
+    - `test_field21.py`、`test_field22.py`、`test_p0_default_home_trust.py`、`test_v325_cfg.py`、`test_f7_recovery_toctou.py`：删除（归因、并发 run 查找、恢复基线 HOLD 的函数和停止已删）。
+    - `test_cg_fixes`（`TrustAttributionTests`）、`test_rf_fixes`（TOML、插件版本提示用例）：删除（函数已删）。
+    - `test_v304`（`EvidenceFallbackTests`）、`test_field20_long_commands`（`PollCellTests`）、`test_winevidence`（rollout cwd、guard 调用、Windows 路径用例）：删除（函数已删）。
+    - `test_winplat_locks`（`WindowsDiscoveryTests`）：删除（并发 run 查找已删）。
+    - `test_pr1_fixes`、`test_run_root_in_repo`：只去掉用到 `author_write_guard` 的断言；`test_winend2end`：去掉 guard 字段断言；`test_tmproot`：去掉已删模块里的用例。
+    - `test_real_coordinator`：归因、trust 确认、guard 用例删除；全局配置 HOLD → NOTE；PLAN 改工作区 HOLD → NOTE；失败回合用例改用模型不符来触发。
+    - `test_gemini_vendor`、`test_gemini_author`、`test_efficient_mode`：全局配置 HOLD → NOTE；guard 断言删除。
+    - `test_readonly_scratch`、`test_winscratch`、`test_opqueue`：硬链接、权限、同字节改写、inode/ctime 比较 → 按内容比较。
+    - `test_v317fb`、`test_wi_switch`：变量名变化 HOLD/拒绝 → 重新绑定并 NOTE；另有其它漂移时照旧停止。
+    - `test_worktree_lifecycle`：缺 `.gitignore` 的 SECURITY HOLD → 报告行。
+    - `test_wi_round_split`：默认上限 25 → 45。
+    - `test_winroles`：固定摘要的 fixture 改用新的取变量名函数，摘要值不变。
+    - `test_progress`：默认上限 25 → 45。
+    - `test_gate_once`、`test_v319hold`、`test_rvw`、`test_v318cap`：运行旧版本协调器源码的用例，从同一旧版本读取已删模块（新增测试辅助 `released_modules.py`），只提供给旧版本源码；断言不变。
+    - `test_rvw` 的 v3.5.3 升级用例：变量名变化时 HOLD 并提示恢复环境 → 重新绑定并 NOTE（`..._keeps_the_restore_hint` → `..._is_rebound_with_a_note`）。
+    - `test_host_tests::test_prompts_tell_every_role`：PLAN 评审提示原来也带主机测试段落 → 不带，改为说明测试在 EXEC 运行。
+
 ### v3.31.0：EXEC 回合上限处，只要每一轮都修掉了旧问题，run 自己再修最多两轮
 
 - 问题：三次 EXEC 评审后 run 停下要更多回合（现场 1,163 次停止中有 207 次），操作者每次都同意；`auto_split_rounds` 默认开启，把“多给回合”和“带着未关闭阻塞项交付”混在一起。

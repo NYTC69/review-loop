@@ -166,7 +166,7 @@ class OperatorRecoveryTests(unittest.TestCase):
         return names
 
     def test_credential_env_names_change_is_rebound_with_a_note(self):
-        # WI-V3183 C (AC9): only the denied env-var names drifted; resume rebinds to the names present now and continues
+        # only the denied env-var names drifted, added or removed; resume rebinds to the names present now and continues
         added, removed = 'V3110_ADDED_TOKEN', 'V3110_REMOVED_TOKEN'
         value = 'v3110-private-value-never-print'
         for case in ('removed', 'added'):
@@ -179,26 +179,17 @@ class OperatorRecoveryTests(unittest.TestCase):
                 if case == 'removed':
                     self.assertIn(removed, frozen)
                     del os.environ[removed]
-                    expected, note = frozen - {removed}, '(removed: ' + removed + ')'
+                    expected, note = frozen - {removed}, 'added: none; removed: ' + removed
                 else:
                     self.assertNotIn(added, frozen)
                     os.environ[added] = value
                     expected, note = frozen | {added}, 'added: ' + added + '; removed: none'
                 resumed = self.run_operator_action('resume', *ON)
-                if case == 'added':   # Sol R2: an added name keeps the restore HOLD (no Claude Bash sandbox on native Windows)
-                    self.assertIn('credential env-var names ' + note + '; restore the environment (unset ' + added + ')',
-                                  resumed.stdout, resumed.stdout + resumed.stderr)
-                    self.assertNotIn('NOTE: denied credential', resumed.stdout)
-                    self.assertEqual(self.denied_names(self.state()['role_dispatch_manifest']), frozen)
-                    self.assertNotIn(value, resumed.stdout)
-                    os.environ.pop(added, None)
-                    continue
                 self.assertIn(twl.DONE, resumed.stdout, resumed.stdout + resumed.stderr)
                 notes = [line for line in resumed.stdout.splitlines() if 'credential env-var names' in line]
                 self.assertEqual(len(notes), 1, resumed.stdout)
                 self.assertTrue(notes[0].startswith('NOTE: '), notes)
                 self.assertIn(note, notes[0])
-                self.assertIn('a removed name cannot reach a role', notes[0])
                 state = self.state()
                 self.assertEqual(self.denied_names(state['role_dispatch_manifest']), expected)
                 self.assertEqual(state['role_dispatch_manifest_sha256'], rc.hashlib.sha256(json.dumps(
@@ -227,7 +218,7 @@ class OperatorRecoveryTests(unittest.TestCase):
             held = self.run_operator_action('resume', *ON)
             self.assertEqual(held.returncode, 2, held.stdout + held.stderr)
             self.assertIn('frozen role dispatch changed; abort or start a new run', held.stdout)
-            self.assertNotIn('NOTE: credential env-var names', held.stdout)
+            self.assertNotIn('NOTE: denied credential env-var names', held.stdout)
             self.assertEqual(self.state()['role_dispatch_manifest'], manifest)
 
     def test_off_allowlist_change_is_recorded_with_a_note(self):   # v3.7.0: no probe to ask for; the new block is recorded

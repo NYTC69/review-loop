@@ -73,8 +73,7 @@ profile, and that profile replaces the workspace file. The plugin
 ships `paired_session/paired-session-config.example.json` for that profile.
 
 **One safety mode (D-EFF, v3.7.0).** Every role runs with the OS sandboxes (on native Windows the Claude roles have
-no Claude Code Bash sandbox). No permission probe is needed before dispatch, and the evidence guard only records
-what it would have held. `permission-probe` and strict mode were removed in v3.7.0: `permission-probe` is refused,
+no Claude Code Bash sandbox). No permission probe is needed before dispatch. `permission-probe` and strict mode were removed in v3.7.0: `permission-probe` is refused,
 and `--strict` or `"safety_mode": "strict"` in a profile only prints a NOTE (a run saved strict resumes in the
 default mode). A reviewer turn that changes HEAD, the branch, the index, a tracked file or a non-ignored
 untracked file is voided. A verified restore allows one automatic re-dispatch. A second change or a failed
@@ -238,7 +237,8 @@ SECURITY with the docs findings still open. The findings for your decision head 
 
 SECURITY stops the run for sensitive-looking paths or content hits in files the run added or changed, including
 additions left in the index after a rename or deletion, for added or changed files over 8 MiB, for content scans over
-256 MiB, for a `.gitignore` coverage gap, and for any blocking security reviewer finding. The same hits in files that were already
+256 MiB, and for any blocking security reviewer finding, and when the scan itself cannot run. A `.gitignore`
+coverage gap is a NOTE and a line in the delivery report. The same hits in files that were already
 committed and left unchanged are printed once as a NOTE and recorded in the SECURITY receipt; a path the run removed
 and that is still in the index is also named in a NOTE. Such a file over 8 MiB is not content-scanned and is named in the NOTE.
 A file that passes through a Git filter, for example Git LFS, or an end-of-line conversion counts as changed.
@@ -309,9 +309,10 @@ A review-pr run follows EXEC review, shadow, GATE, POLISH-Q and SECURITY to REPO
 ## Ending a run
 
 A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and says why). Nothing is delivered at DONE:
-- **accept** — at DONE, the agent accepts routine skill- or documentation-only changes when the EXEC reviewer approved and every gate item passed.
-  It waits for your decision for other changes, including high-impact work or anything affecting production, production database data, user assets or payments.
-  You can request manual sign-off. A local commit still needs your authorization. Lifecycle on requires SECURITY to pass; lifecycle off stops after the gate. It shows the delivery
+- **accept** — at DONE, after the EXEC reviewer's approval and the gate's pass, the agent accepts by itself and reports it.
+  It waits for your decision on anything affecting production, production database data, user assets or payments,
+  and when you asked for manual sign-off. It may raise the call cap and create a dedicated worktree without asking,
+  and reports both. Lifecycle on requires SECURITY to pass; lifecycle off stops after the gate. It shows the delivery
   report it writes, `delivery-report.md` in the run directory (in Chinese: the stages, the commit, the finding counts
   by severity and final status with the ids still open, the rounds, the verdicts and the token totals). A review-only run (`/review-loop`
   on existing code, code-quality-loop) with lifecycle on makes one local commit by default when its commit checks pass (otherwise the
@@ -320,7 +321,7 @@ A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and say
   `auto_commit` and lifecycle is on. Lifecycle off always returns the uncommitted tree. Nothing is ever pushed.
 - **reject** — with your note, the run reopens EXEC and the author works on it.
 - **withdraw-findings** — overrule eligible open findings only on the user's explicit decision naming the findings and reason, never in handsfree mode; use `--finding`, `--reason`, then intent/`--expect` (see [operator commands](paired_session/README.md#acceptance-rejection-and-round-limits)). At a stop for missing test evidence (the test-evidence HOLD, or an EXEC or DOCS approval without an observed passing run) it takes only the open `test-failure` row, or `--reason` alone when no such row is open: `resume` then reviews the same tree again, and the run reports the configured test as [unverified on that tree](paired_session/README.md#waiving-the-configured-test-on-one-tree) until that tree has passing evidence.
-- Under `handsfree` the agent never accepts, rejects or withdraws findings.
+- Under `handsfree` the agent accepts by the DONE rule above and never rejects or withdraws findings.
 
 ## Run control
 
@@ -385,7 +386,7 @@ per route, a deviation from the approved plan; the author fixes it, and the revi
 `pr-test-analyzer` notes a missing test for the 429 response; the author adds it, and EXEC review checks the updated tree. DOCS adds the run’s entry to `CHANGELOG.md`. SECURITY
 finds no secret and confirms full `.gitignore` coverage.
 
-**DONE** — You accept; the agent shows the delivery report. The change stays uncommitted unless the operator profile
+**DONE** — The agent accepts and shows the delivery report (see Ending a run for the exceptions). The change stays uncommitted unless the operator profile
 sets `auto_commit`.
 
 ## Standalone Tools
@@ -475,7 +476,7 @@ tree. A repeat stale approval on the same tree HOLDs. A completed gate verdict s
 | `soft_limit_exec` | `3` | `--max-exec-rounds`: pre-gate EXEC cap, plus operator grants and up to two coordinator rounds (`auto_exec_rounds`) |
 | `auto_commit` | `false` | Not applied on the main pipeline: paired-session reads `auto_commit` from the operator profile and prints a warning when `auto_commit: true` is set here. Review-only runs (`/review-loop` on existing code, code-quality-loop) default to `true`: one local commit at `accept` with lifecycle on, never a push; lifecycle off returns the uncommitted tree; both honour an explicit `auto_commit: false` here |
 | `docs_file` | `CHANGELOG.md` | File to append delivery summary; `""` to skip |
-| `handsfree` | `false` | Nobody answers questions: a stage A question fails the entry, and `accept` / `reject` / `withdraw-findings` are never run |
+| `handsfree` | `false` | Nobody answers questions: a stage A question fails the entry, `accept` follows the DONE rule, and `reject` / `withdraw-findings` are never run |
 | `review_focus` | `""` | Project-specific review priorities (free text); paired-session: `--review-focus` (L105), frozen at run start, for the reviewer, shadow and gate |
 | `usage_context` | absent | Paired-session reviewer scope, e.g. `"usage_context": "single-user local tool"`. A `usage-context:` work-item header takes precedence. The coordinator freezes the selected value at run creation. |
 | `quality_focus` | `""` | Paired-session: `--quality-focus` (L105), frozen at run start, for the POLISH-Q specialists |
@@ -522,12 +523,11 @@ only where the operator profile or the CLI flags name it:
   over a socket; record those with `attach-verification`.
 - Author: agy runs with `--sandbox` and settings that allow file writes in the workspace only (never the run
   directory), file reads and shell commands, and deny URLs and MCP; it gets the post-turn checks of a Claude author
-  (git HEAD and control files, plus refs and the index for the lifecycle writers; global config and the coordinator context), plus a check of the run directory's files, and the
+  (git HEAD and control files, plus refs and the index for the lifecycle writers; the coordinator context), plus a check of the coordinator's own files in the run directory, and the
   author's own `TMPDIR`, as a Codex author.
-- agy's `~/.gemini/antigravity-cli/settings.json` is snapshotted around each gemini turn like the other vendors'
-  global config: after a completed gemini turn, a change of only `trustedWorkspaces` or `model` (agy writes these
-  itself) is a NOTE and any other change holds; in the recovery of an uncertain (abandoned) gemini turn any change is
-  recorded as a NOTE. A changed `agy --version` between turns is a NOTE (agy updates itself).
+- agy's `~/.gemini/antigravity-cli/settings.json` is hashed around each gemini turn like the other vendors'
+  global config: a change is a NOTE and the turn counts. A changed `agy --version` between turns is a NOTE (agy
+  updates itself).
 - Scratch: each read-only gemini turn gets its own `TMPDIR` under the run's external scratch root, as the Codex
   reviewer-type roles do.
 - Windows: gemini is macOS-only. On Windows a gemini role (new or saved run) is refused before any state write;

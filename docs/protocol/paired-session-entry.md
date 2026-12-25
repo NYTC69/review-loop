@@ -52,8 +52,8 @@ On Windows the coordinator refuses `--detach`, so never choose it there, and rep
 for Windows (its Git Bash) is required, and the run directory and the workspace
 must not be in a OneDrive-synced folder.
 Identify the intended Git worktree. Use a dedicated task worktree; preserve
-unrelated user changes and do not switch away from a dirty checkout. If a
-dedicated worktree is unavailable, ask before creating one. Determine the
+unrelated user changes and do not switch away from a dirty checkout. If no
+dedicated worktree exists, create one without asking and report its path. Determine the
 project's test command from its docs/manifests and ask only if it cannot be
 established safely. When a Claude role (reviewer or gate) runs it, the command
 must be one exact command without `$(`, backticks, `|`, `;`, `&&`, redirection
@@ -205,7 +205,7 @@ base, `HEAD` by default (the uncommitted work). Add `--base <ref>` only when the
 user names a base (a branch review, for example `--base main`); it must be an
 ancestor of `HEAD`. Do not stage, commit or stash anything to shape the change.
 The workspace is the worktree that holds the change (normally the current checkout). Do not
-create or switch to a dedicated worktree, and skip the Stage A dedicated-worktree question.
+create or switch to a dedicated worktree for it.
 - Stage A: list the change (`git status --porcelain --untracked-files=all`, and
   with `--base` also `git diff --name-status <ref>`). Route only a task-related
   change: if a path is unrelated to the request, ask whether to review it too (a
@@ -246,9 +246,8 @@ and refusals). code-quality-loop takes no base, so no `--base` is passed.
 - Test command: as for any review-only run (profile `test_command`, else the verified project command).
   Pass it as `--test-command`: the quality writers need an explicit one (`skipped:no-test-command`).
 - Quality writers: the review-only default `both`; do not pass `--quality-writers` (a profile value wins).
-- Budget: pass `--max-invocations 45` unless the operator profile sets `max_invocations` (under the
-  default 25 the writers are usually `skipped:budget`; 45 is a cap that leaves room for the non-blocking fix round
-  and the writers on a typical run). Rounds: a handed-over N wins over `soft_limit_exec`;
+- Budget: pass `--max-invocations 45` unless the operator profile sets `max_invocations` (45 is also the
+  coordinator's default; it leaves room for the non-blocking fix round and the writers on a typical run). Rounds: a handed-over N wins over `soft_limit_exec`;
   pass one `--max-exec-rounds` value to `run`.
 - Commit: `auto_commit: false` in `.review-loop/config.md` is handed over as `--auto-commit false`; pass
   it. Otherwise the review-only default applies (`auto_commit: true` unless the profile says false; no
@@ -318,8 +317,8 @@ change and writes a report; it never fixes, commits, pushes or posts on its own.
 - Failures: a failed stage A check refuses on every entry and for every input, and never falls back to
   legacy (removed in v2.13.0; Entry and failure handling).
 - Residual, stated: report mode does not narrow the Codex read root. Codex reviewer-type roles (the gate,
-  with the default roles) can read the whole filesystem, credential files included; the efficient
-  evidence guard only logs. A prompt injection in an untrusted PR could have a role quote such a file
+  with the default roles) can read the whole filesystem, credential files included; no check stops
+  such a read. A prompt injection in an untrusted PR could have a role quote such a file
   into a finding, which is why the post is scanned and confirmed. Narrowing it needs a verified Codex
   permissions profile (follow-up). An operator who wants the credential deny on every role uses Claude
   read-only roles (operator profile).
@@ -339,8 +338,8 @@ For an operator-requested uncommitted acceptance, pass `--auto-commit false` on 
 
 Use the enabled gate, and `resume --add-rounds N` or `note --scope-change` at HOLD.
 `--lifecycle-mode off` is the supported stop-after-gate route: PLAN -> EXEC -> GATE -> DONE (acceptance pending). The operator then handles FINISH, POLISH-Q, docs, security review and merging. Accept never commits on this route: it hands back the uncommitted tree. New runs default to `on` (the full lifecycle); CLI, operator/workspace profiles and Python entry points may select `off`, and saved off runs resume, accept, reject, note and abort normally.
-Every run uses one mode (`paired_session/docs/efficient-mode.md`): every sandbox applies, no permission probe is
-needed and the evidence guard only logs. `permission-probe` and strict mode were removed in v3.7.0: `permission-probe`
+Every run uses one mode (`paired_session/docs/efficient-mode.md`): every sandbox applies and no permission probe is
+needed. `permission-probe` and strict mode were removed in v3.7.0: `permission-probe`
 is refused, and `--strict` or `"safety_mode": "strict"` in a profile only prints a NOTE (on Windows the Claude roles
 run without the Claude Code Bash sandbox, which native Windows lacks). The first coordinator command is `run`. If
 `run` ends before `RUN_DIR/state.json` exists, report its output verbatim as a refusal (a host setup step's stage A
@@ -413,17 +412,10 @@ Add rounds only on the user's request, with the number they choose; never on
 your own initiative.
 
 A run start that prints `WARNING: the tracked .gitignore does not cover ...`
-will HOLD at SECURITY (`security preflight review-required`). Tell the user
-then: committing a covering `.gitignore` before the run avoids it. At that
-HOLD, the user adds the patterns to `.gitignore` in the worktree, neither
-committed nor staged, and resumes (EXEC review replay; the edit ships
-with the delivery). A commit moves HEAD and HOLDs: restore HEAD to the run's
-parent keeping the edit. A `.gitignore` already modified at the start does not
-count as the run's own coverage: restore it to HEAD if HEAD's version covers
-the categories, otherwise abort and start a new run after committing it. A
-review-only run is different: the reviewed change is the run's own (its
-baseline is the review base), so a covering `.gitignore` edit in that change
-counts at SECURITY; the start warning then needs no restore or abort.
+does not stop at SECURITY for that: the uncovered categories are a NOTE and one
+line of the delivery report. Tell the user; committing a covering `.gitignore`
+is worth doing. SECURITY still stops for a sensitive file or a finding in the
+delivery, and when its scan could not run.
 
 ## DONE and acceptance
 
@@ -437,16 +429,14 @@ for the tree, and whether the run's frozen `config.auto_commit` (the operator
 profile, the CLI or the review-only default) will make one local commit on
 acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
 
-- **Default for routine skill and documentation changes.** At DONE, check the actual delivery diff
-  against the approved scope. If it contains only routine skill instructions or documentation,
-  the latest EXEC reviewer verdict is APPROVE and the gate recorded PASS for every work item,
-  run `accept` without asking again. Judge the effect of the content, including commands a skill
-  instructs an agent to run. Mixed or uncertain scope, high-impact changes, and changes affecting
+- **Default acceptance.** At DONE, when the latest EXEC reviewer verdict is APPROVE and the gate recorded PASS for every work item,
+  run `accept` without asking again. Report that you accepted. First check the actual delivery diff for the
+  exceptions: changes affecting
   production, production database data, user assets or payments require the user's explicit decision.
-  Honor any request for manual sign-off. If acceptance would create a local commit, check that the
-  user's instructions authorize that commit. Without that authority, leave acceptance pending.
-- For other DONE changes, offer `accept` or `reject` and wait for the user's decision. Under
-  handsfree leave all DONE runs pending. Never reject or withdraw findings under handsfree.
+  Honor any request for manual sign-off. This holds under handsfree too. The frozen `config.auto_commit` decides
+  whether acceptance makes one local commit; acceptance never pushes.
+- For any other DONE run (an exception above, or no reviewer approval and gate PASS), offer `accept` or `reject`
+  and wait for the user's decision; under handsfree leave it pending. Never reject or withdraw findings under handsfree.
 - For default acceptance, give the reviewer and gate verdicts as the `--reason TEXT`. For explicit
   acceptance, use the user's reason if supplied. Run `accept --intent-only`, show the digest, then run
   `accept --expect <digest>` with the same reason arguments. Relay its `COMMIT:`
@@ -489,6 +479,6 @@ acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
 - A `REFUSED: login pre-flight:` line from `run`, `resume` or `reject` means a dispatched vendor's CLI is logged
   out in the named home; relay it, and rerun the same command after the user logs in there.
 
-Do not imply user acceptance or delivery authorization from DONE.
-Do not raise the invocation cap on your own: use `resume --max-invocations N`
-only when the user asks. After a raise, later commands pass the raised value.
+Report your own acceptance as yours; never present it as the user's.
+You may raise the invocation cap without asking: use `resume --max-invocations N`
+and say so in your report. After a raise, later commands pass the raised value.

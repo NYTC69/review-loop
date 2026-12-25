@@ -23,6 +23,8 @@ RELEASED = '31b6593'   # v3.1.8 rc2: the release before V319-HOLD
 LAUNCHER = """import sys
 sys.path[0] = {folder!r}   # as when the coordinator file runs itself: its sibling modules of this checkout
 sys.argv[0] = __file__ = {module!r}
+import released_modules   # the sibling modules that release imported and this checkout no longer ships
+sys.modules.update(released_modules.modules(released_modules.sources({revision!r})))
 exec(compile(open({source!r}).read(), __file__, 'exec'))
 """
 UNCLASSIFIABLE_EXIT = ('; rename or remove the unclassifiable path and resume (the narrow security loop: EXEC review of '
@@ -51,6 +53,7 @@ class HoldExitTests(unittest.TestCase):
         except subprocess.CalledProcessError:
             cls.released_source = None   # a shallow checkout: only the upgrade test skips
 
+    RELEASE = RELEASED
     released = None   # the launcher path while the released coordinator drives the run
 
     def command(self, *extra):
@@ -61,13 +64,14 @@ class HoldExitTests(unittest.TestCase):
 
     def released_launcher(self):
         if self.released_source is None:
-            self.skipTest(RELEASED + ' coordinator source unavailable (e.g. shallow checkout)')
+            self.skipTest(self.RELEASE + ' coordinator source unavailable (e.g. shallow checkout)')
         if not legacy_tmp_writable():
             self.skipTest('older coordinator release needs a writable /tmp')
         source, launcher = self.root / 'released-coordinator.txt', self.root / 'released-launcher.py'
         source.write_text(self.released_source)
         module = twl.trc.MODULE_PATH.resolve()
-        launcher.write_text(LAUNCHER.format(folder=str(module.parent), module=str(module), source=str(source)))
+        launcher.write_text(LAUNCHER.format(folder=str(module.parent), module=str(module), source=str(source),
+                                          revision=self.RELEASE))
         return launcher
 
     def state(self):

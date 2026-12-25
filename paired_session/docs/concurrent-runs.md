@@ -21,33 +21,18 @@ Keep each lane's home stable across its run and supported
 resume. Do not share that home with another active run or interactive Codex
 session that can change its configuration. The default home (`~/.codex`, used
 when `CODEX_HOME` is unset) counts as a shared home: while any lane runs with a
-non-default home, no lane and no interactive Codex session may use `~/.codex`,
-because every non-default-home run also watches `~/.codex/config.toml` and
-reports any change there, a trust block included, as unexpected (HOLD).
+non-default home, no lane and no interactive Codex session should use `~/.codex`.
+Every non-default-home run also hashes the default home's `config.toml`; since 3.32.0 a
+change there, or in any watched config file, is a NOTE and never a HOLD.
 Separate worktrees and run directories are still required; a separate Codex home
 does not replace either boundary.
 
 ## Why this matters
 
-A v2.9.4 field report described two concurrent runs sharing one Codex home. Each
-inserted a workspace trust block; the other run then saw a combined config change
-and entered HOLD. The report is operator-supplied, not native behavior reproduced
-by this document.
-
-The source explains the failure path: `coordinator.py` captures the selected
-Codex home's `config.toml`, then attributes only exact trust-block additions for
-the current expected workspace(s). A second workspace's addition can remain after
-that subtraction and be classified as `unexpected-content-change`. For a Codex
-author, the other lane's trust block also changes this lane's
-`author_flags_digest` (its `codex_config_sha256` removes only this lane's own
-trust blocks). This is a safety check, not permission to accept arbitrary
-concurrent changes.
-Since FIELD-22 a turn's check also accepts the exact trust block of another live
-paired-session run's workspace, named by its workspace lease (pid alive, state ACTIVE). Separate homes are still
-the recommendation: the author flags digest is unchanged.
-
-Source anchors: `global_config_snapshot`, `_only_codex_workspace_trust_append`,
-`attribute_global_config_changes`, and `_invoke_once` in `../coordinator.py`.
+Two runs that share one Codex home write their trust blocks into the same
+`config.toml`. Until 3.32.0 the other run could read that as an unexpected change
+and HOLD. It now notes the change and goes on. Separate homes are still the
+recommendation: one lane's configuration then cannot reach another's turns.
 
 ## Operator preparation, before either lane starts
 
@@ -79,13 +64,12 @@ is performed by reading this document.
 
 ## Residual shared state and limits
 
-- With a non-default Codex home, `global_config_snapshot` also records the default
-  `~/.codex/config.toml`. Other activity changing that file can still invalidate
-  applicable checks. Do not disable monitoring to suppress it.
+- With a non-default Codex home, `global_config_snapshot` also records the
+  default home's `config.toml`. Other activity changing that file is a NOTE that names
+  the file; it does not stop the run or invalidate a turn.
 - The coordinator still records user-level Claude settings and installed-plugin
-  metadata under the same OS home. `CODEX_HOME` does not isolate Claude. Per-vendor
-  turn attribution has its existing scope; do not assume every
-  captured file is handled identically in every phase.
+  metadata under the same OS home. `CODEX_HOME` does not isolate Claude. A change
+  to any of them during a turn is likewise noted, whoever made it.
 - Capability checks still inspect system/managed Codex policy and applicable
   workspace configuration. Separate homes do not override `/etc` policy or macOS
   managed preferences and do not make an unapproved permission profile safe.

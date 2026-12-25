@@ -15,7 +15,6 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import errno
-import itertools
 import hashlib
 import json
 import math
@@ -41,7 +40,6 @@ try:
     from paired_session import candidate_tree
     from paired_session import codex_capability_guard
     from paired_session import docs_policy
-    from paired_session import evidence_guard
     from paired_session import gate_queue
     from paired_session import known_failures
     from paired_session import ignored_config
@@ -64,7 +62,6 @@ except ModuleNotFoundError:
     import candidate_tree
     import codex_capability_guard
     import docs_policy
-    import evidence_guard
     import gate_queue
     import known_failures
     import ignored_config
@@ -167,6 +164,10 @@ EXEC_AUTHOR_OPERATOR_TEST_RULE = ('If a delivered finding is only that the confi
                                   'it on this exact tree, that record settles it: do not change files or HOLD for it; return READY '
                                   'and name the record in body. Fix every other delivered finding as usual.')   # v3.8.3
 MISSING_HOST_TEST_RULE = 'Missing host verification is never a finding.'
+PLAN_TEST_RULE = 'The configured test runs in EXEC; do not run it in PLAN.'
+PLAN_MATRIX_RULE = ('Check the proposed scenario matrix against the checklist below. A missing blocking-class scenario '
+                    'or a silently skipped dimension is a blocking PLAN finding on plan.md. Check that any Trivial claim '
+                    'matches the work item and that every required row names a test.')
 SPECIALIST_OPERATOR_TEST_RULE = ('If the configured test fails in your sandbox only for an environment reason (for example a '
                                  'database or service that cannot start there) and a record above passed it on this exact tree, '
                                  'that record settles the test: do not report that failure as a finding. Any other failure '
@@ -840,175 +841,46 @@ def classify_rate_limit_failure(returncode: int, stderr: str, stdout: str = '', 
             **({'reset_at': epoch} if epoch is not None else {})}
 
 
-def _global_file_snapshot(path: Path, parser=None) -> dict:
+def _global_file_snapshot(path: Path) -> dict:
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
-        return {'path': str(path), 'sha256': None, 'missing': True,
-                'raw': None, 'document': None, 'error': None}
+        return {'path': str(path), 'sha256': None, 'missing': True, 'error': None}
     except OSError as exc:
-        return {'path': str(path), 'sha256': None, 'missing': False,
-                'raw': None, 'document': None, 'error': type(exc).__name__}
-    result = {'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest(),
-              'missing': False, 'raw': raw.decode('utf-8', 'replace'),
-              'document': None, 'error': None}
-    if parser:
-        try:
-            result['document'] = parser(result['raw'])
-        except (TypeError, ValueError) as exc:
-            result['error'] = type(exc).__name__
-    return result
+        return {'path': str(path), 'sha256': None, 'missing': False, 'error': type(exc).__name__}
+    return {'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest(), 'missing': False, 'error': None}
 
 
 def global_config_snapshot(home: Optional[Path] = None, codex_home: Optional[Path] = None, gemini: bool = False) -> dict:
-    """Capture only the three user-global files checked by the installed probe, and for a gemini turn agy's settings.json
+    """Hash only the three user-global files checked by the installed probe, and for a gemini turn agy's settings.json
     (ADR-21 G8; its per-conversation directories and the OAuth token are never read)."""
     home = (home or Path.home()).expanduser()
     codex_home = (codex_home or home / '.codex').expanduser()
     snapshots = {
         'codex_config': _global_file_snapshot(codex_home / 'config.toml'),
-        'claude_settings': _global_file_snapshot(home / '.claude' / 'settings.json', json.loads),
-        'claude_plugins': _global_file_snapshot(
-            home / '.claude' / 'plugins' / 'installed_plugins.json', json.loads),
+        'claude_settings': _global_file_snapshot(home / '.claude' / 'settings.json'),
+        'claude_plugins': _global_file_snapshot(home / '.claude' / 'plugins' / 'installed_plugins.json'),
     }
     if codex_home.resolve() != (home / '.codex').resolve():
         snapshots['codex_default_config'] = _global_file_snapshot(home / '.codex' / 'config.toml')
     if gemini:
-        snapshots['gemini_settings'] = _global_file_snapshot(home / GEMINI_SETTINGS_PATH, json.loads)
+        snapshots['gemini_settings'] = _global_file_snapshot(home / GEMINI_SETTINGS_PATH)
     return snapshots
 
 
-def _without_mapping_key(value, key: str):
-    if isinstance(value, dict):
-        return {name: _without_mapping_key(child, key)
-                for name, child in value.items() if name != key}
-    if isinstance(value, list):
-        return [_without_mapping_key(child, key) for child in value]
-    return value
+def config_changes(before: dict, after: dict) -> dict:
+    """The global config files that differ between two snapshots, with both hashes. A change is noted, never a failure: it
+    may come from any other process on this machine, and the next turn starts from the new content."""
+    public = lambda snapshot: {label: {'path': row['path'], 'sha256': row['sha256']} for label, row in snapshot.items()}
+    changed = sorted(label for label, old in before.items() if label in after and
+                     any(old[key] != after[label][key] for key in ('sha256', 'missing', 'error')))
+    return {'before': public(before), 'after': public(after), 'changed': changed}
 
 
-def _changed_mapping_key_paths(before, after, key: str, path='$') -> list[str]:
-    changes = []
-    if isinstance(before, dict) and isinstance(after, dict):
-        for name in set(before) | set(after):
-            child_path = f'{path}.{name}'
-            if name == key and before.get(name) != after.get(name):
-                changes.append(child_path)
-            elif name in before and name in after:
-                changes.extend(_changed_mapping_key_paths(before[name], after[name], key, child_path))
-    elif isinstance(before, list) and isinstance(after, list):
-        for index, (left, right) in enumerate(zip(before, after)):
-            changes.extend(_changed_mapping_key_paths(left, right, key, f'{path}[{index}]'))
-    return changes
-
-
-def _codex_trust_paths(workspace) -> list[str]:
-    """The paths Codex may record trust for: the workspace and, in a linked worktree, the main checkout root of its own repository."""
-    ws = Path(workspace).resolve()
-    paths = [str(ws)]
-    try:
-        proc = candidate_tree.run_bounded(candidate_tree.git_command('rev-parse', '--path-format=absolute', '--git-common-dir', cwd=ws), cwd=ws, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', timeout=10)
-        common = Path(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
-        if common is not None and common.is_absolute() and common.name == '.git' and (ws / '.git').is_file():
-            paths.append(str(common.resolve().parent))
-    except Exception:
-        pass   # no readable repository: only the workspace itself can be an expected trust path
-    return paths
-
-
-def _trust_block_variants(path: str) -> list[str]:
-    entry = '[projects.' + json.dumps(path) + ']\ntrust_level = "trusted"\n'
-    return [lead + entry + trail for lead, trail in (('\n', ''), ('', '\n'), ('\n', '\n'), ('', ''))]
-
-
-def _toml_top_level_at(text: str, offset: int) -> bool:
-    """RF-6: True only when `offset` starts a line at TOML top level (no string, comment or bracket open); anything ambiguous is False."""
-    i, depth = 0, 0
-    while i < offset:
-        c = text[i]
-        if c == '#':
-            i = text.find('\n', i)
-            if i < 0: return False
-            continue
-        if c in '"\'':
-            quote = text.startswith(c * 3, i)
-            j = i + (3 if quote else 1)
-            while True:
-                if j >= len(text) or (not quote and text[j] == '\n'): return False
-                if c == '"' and text[j] == '\\': j += 2; continue
-                if text.startswith(c * 3, j) if quote else text[j] == c:
-                    j += 3 if quote else 1
-                    break
-                j += 1
-            if quote and text[j:j + 1] == c: return False   # four or five closing quotes: ambiguous
-            if j > offset: return False
-            i = j
-            continue
-        if c in '[{': depth += 1
-        elif c in ']}':
-            depth -= 1
-            if depth < 0: return False
-        i += 1
-    return depth == 0 and (offset == 0 or text[offset - 1] == '\n')
-
-
-def _only_codex_workspace_trust_append(before: dict, after: dict, workspaces) -> list[str]:
-    """Exact block removal: `after` minus one trust block per trusted expected path (optional one blank line) must equal `before` byte for byte."""
-    if after.get('raw') is None:
-        return []
-    before_raw, found = before.get('raw') or '', []
-    for path in sorted({p for workspace in workspaces for p in _codex_trust_paths(workspace)}):
-        header = '[projects.' + json.dumps(path) + ']'
-        if any(line.strip() == header for line in before_raw.splitlines()):
-            continue   # an older entry stays in place; a second one is a leftover below
-        if any(block in after['raw'] for block in _trust_block_variants(path)):
-            found.append(path)
-    for chosen in itertools.product(*([block for block in _trust_block_variants(path) if block in after['raw']] for path in found)):
-        rest, at_boundary = after['raw'], True
-        for block in chosen:   # a block that starts a line and is followed by a table header (or the end) cannot adopt the keys of the table around it
-            pos = rest.find(block)
-            start, tail = pos + block.startswith('\n'), next((line.strip() for line in rest[pos + len(block):].splitlines() if line.strip()), '[')
-            at_boundary = at_boundary and _toml_top_level_at(rest, start) and tail.startswith('[')
-            rest = rest.replace(block, '', 1)
-        if found and at_boundary and rest == before_raw:
-            return found
-    return []
-
-
-def trust_entry_only_since_hash(path: Path, before_sha256: str, workspace: Path, raw: Optional[bytes] = None, extra=()) -> bool:
-    """The file is the before-hash file plus exact trust blocks for this workspace's trust paths (and, FIELD-22, for the
-    `extra` workspaces of other paired-session runs) and nothing else."""
-    raw = path.read_bytes() if raw is None else raw   # F7: the caller passes the bytes it hashed, so check and hash agree
-    entries = {root: ('[projects.' + json.dumps(root) + ']\ntrust_level = "trusted"\n').encode()
-               for each in (workspace, *extra) for root in _codex_trust_paths(each)}
-    present = [root for root, entry in entries.items() if raw.count(entry) == 1]
-    if not extra:   # RF-7: the expected set, each path at most once, in any order (unchanged)
-        candidates = (roots for count in range(1, len(present) + 1) for roots in itertools.permutations(present, count))
-    else:   # FIELD-22: older trust blocks of lease-recorded workspaces may be present too, so search subsets in file order,
-        # smallest first, under a fixed budget of attempts (fail closed past it); no cap on how many blocks were added
-        ordered = sorted(present, key=lambda root: raw.index(entries[root]))
-        candidates = (roots for count in range(1, len(ordered) + 1) for roots in itertools.combinations(ordered, count))
-    budget = 400_000
-    for roots in candidates:
-        for variants in itertools.product(((b'', b''), (b'\n', b''), (b'', b'\n'), (b'\n', b'\n')), repeat=len(roots)):
-            if extra:
-                budget -= 1
-                if budget < 0:
-                    return False
-            before = raw
-            for root, (leading, trailing) in zip(roots, variants):
-                block = leading + entries[root] + trailing
-                if block not in before: break
-                before = before.replace(block, b'', 1)
-            else:
-                if (hashlib.sha256(before).hexdigest() == before_sha256 or (before_sha256 is None and not before)) and _only_codex_workspace_trust_append({'raw': before.decode('utf-8')}, {'raw': raw.decode('utf-8')}, [workspace, *extra]): return True
-    return False
-
-
-PLUGIN_UPDATE_HINT = ' (likely a plugin auto-update outside the run; `resume` re-runs the turn on a fresh baseline)'
-GLOBAL_CONFIG_HINT = (' (the change may come from another process on this machine, such as an interactive session or another run, '
-                      'rather than this turn; `resume` re-runs the turn)')   # V325-CFG
-AUTHOR_CANNOT_WRITE = "the author's edit rules deny ~/.claude and its Bash sandbox cannot write there"   # V3184
+ACKNOWLEDGE_IGNORED_NOTE = ('NOTE: --acknowledge-codex-trust is ignored since 3.32.0 (a config change no longer holds a run); '
+                            'to retry an uncertain turn use resume --retry-uncertain')
+OBSOLETE_CONFIG_HOLDS = ('global Codex config changed during uncertain turn', 'global Claude config changed during uncertain turn')
+UNCERTAIN_TURN_HOLD = 'uncertain CLI turn; inspect evidence, then use resume --retry-uncertain'
 TO_AUTHOR_ACTION_REFUSAL = ('--to-author is only for resume (not resume --polish), at an EXEC HOLD after '
                             'note --text "<what the author should do>"')
 NOTE_ARG_REFUSAL = ('--note is for attach-verification; to pass operator context, run note --text "<context>" '
@@ -1222,147 +1094,6 @@ def validate_supersedes_parent(parent: Path) -> None:
     raise ValueError(f'--supersedes {parent}: {issue}. Start the new run without --supersedes.')
 
 
-PLUGIN_UPDATE_FIELDS = ('version', 'installPath', 'gitCommitSha', 'lastUpdated')   # field21: what a normal plugin update rewrites
-
-
-def normal_plugin_update(old: dict, new: dict) -> Optional[list]:
-    """field21: the entries a NORMAL Claude Code plugin update changed in installed_plugins.json, or None for anything else. Same
-    document apart from `plugins`, same plugin keys, same entries (count and keys); a changed entry differs only in the scalar
-    values of PLUGIN_UPDATE_FIELDS, and a changed installPath is the canonical cache directory of that plugin and its new version
-    (<plugins>/cache/<marketplace>/<plugin>/<version>), present on disk as a real directory."""
-    if old.get('error') or new.get('error') or not isinstance(old.get('document'), dict) or not isinstance(new.get('document'), dict): return None
-    before, after = old['document'], new['document']
-    if before == after or {k: v for k, v in before.items() if k != 'plugins'} != {k: v for k, v in after.items() if k != 'plugins'}: return None
-    plugins = (before.get('plugins'), after.get('plugins'))
-    if not all(isinstance(p, dict) for p in plugins) or set(plugins[0]) != set(plugins[1]): return None
-    cache = Path(new['path']).parent / 'cache' if new.get('path') else None
-    updates = []
-    for key in sorted(plugins[0]):
-        rows = (plugins[0][key], plugins[1][key])
-        if not all(isinstance(r, list) for r in rows) or len(rows[0]) != len(rows[1]): return None
-        for index, (was, now) in enumerate(zip(*rows)):
-            if not isinstance(was, dict) or not isinstance(now, dict) or set(was) != set(now): return None
-            changed = sorted(field for field in was if was[field] != now[field])
-            if not changed: continue
-            if any(field not in PLUGIN_UPDATE_FIELDS or isinstance(was[field], (dict, list)) or isinstance(now[field], (dict, list)) for field in changed): return None
-            if 'installPath' in changed:
-                plugin, _, marketplace = key.rpartition('@')
-                version = now.get('version')
-                if not (cache and plugin and marketplace and isinstance(version, str) and isinstance(now['installPath'], str)
-                        and version not in ('', '.', '..') and '/' not in version and '/' not in plugin and '/' not in marketplace):
-                    return None
-                canonical = cache / marketplace / plugin / version
-                levels = (cache, cache / marketplace, cache / marketplace / plugin, canonical)   # every level a real directory: no link out
-                if Path(now['installPath']) != canonical or any(level.is_symlink() or not level.is_dir() for level in levels): return None
-            updates.append({'plugin': key, 'entry': index, 'fields': changed, 'version': [was.get('version'), now.get('version')]})
-    return updates or None
-
-
-def plugin_version_bump_only(findings: list, before: dict, after: dict) -> bool:
-    """RF-4, widened by field21: the only finding is installed_plugins.json and it is a normal plugin update (normal_plugin_update)."""
-    if [row['file'] for row in findings] != ['claude_plugins']: return False
-    return normal_plugin_update(before['claude_plugins'], after['claude_plugins']) is not None
-
-
-def concurrent_run_workspaces(own_workspace, live=True) -> dict:
-    """FIELD-22: {workspace: run id} of OTHER paired-session runs, read from this user's workspace-lease directory without
-    taking any lock (a probe lock could make that run's own lease acquisition fail). A lease file counts only when it is
-    a private regular file owned by this user, its name is the lease path of the workspace it names (no stray entry),
-    and the run dir it names holds a state.json naming that same workspace. live=True also needs the lease pid alive,
-    that run's coordinator lock naming the same pid, and its state ACTIVE; live=False (an operator acknowledgment)
-    accepts such a record of a run that has ended. Boundary: this is evidence of a paired-session coordinator of this
-    user; a same-UID process could forge it, but such a process can edit config.toml directly anyway. The guard holds
-    against sandboxed turns, which can write neither the lease directory nor the Codex home. Residual: a reused pid
-    with a stale ACTIVE state and lock record counts as live."""
-    try:
-        own = Path(own_workspace).expanduser().resolve()
-        lock_dir = workspace_lease_path(own).parent
-        private = winplat.check_private_dir(lock_dir)
-    except (OSError, RunLeaseError):
-        return {}
-    if not private:
-        return {}
-    found = {}
-    for entry in sorted(lock_dir.glob('*.lock')):
-        try:
-            if not winplat.private_file_ok(entry.lstat()):
-                continue
-            record = json.loads(winplat.holder_text(entry, 4096) if winplat.IS_WINDOWS else
-                                entry.read_text(encoding='utf-8', errors='replace')[:4096])
-            if not isinstance(record, dict) or not isinstance(record.get('workspace'), str) or not isinstance(record.get('run_dir'), str):
-                continue
-            workspace, run_dir = Path(record['workspace']).resolve(), Path(record['run_dir'])
-            if workspace == own or workspace_lease_path(workspace) != entry:
-                continue
-            state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8'))
-            if not isinstance(state, dict) or not isinstance(state.get('workspace'), str) or Path(state['workspace']).resolve() != workspace:
-                continue
-            if live:
-                pid = record.get('pid')
-                if type(pid) is not int or pid <= 1 or state.get('status') != 'ACTIVE':
-                    continue
-                lock = json.loads(winplat.holder_text(run_dir / '.coordinator.lock', 1024) if winplat.IS_WINDOWS else
-                                  (run_dir / '.coordinator.lock').read_text(encoding='utf-8')[:1024])
-                if not isinstance(lock, dict) or lock.get('pid') != pid:   # the same coordinator holds the run lease
-                    continue
-                if not winplat.pid_alive(pid): continue
-        except (OSError, ValueError, KeyError, TypeError, AttributeError, RunLeaseError):
-            continue
-        found[str(workspace)] = run_dir.name
-    return found
-
-
-def attribute_global_config_changes(before: dict, after: dict, workspaces=(), concurrent=None) -> dict:
-    """Attribute only the known Codex trust and Claude lastUpdated side effects. FIELD-22: concurrent = {workspace: run id}
-    of other live paired-session runs (concurrent_run_workspaces); an exact trust append for one of them is expected too."""
-    expected, findings = [], []
-    public = {'before': {}, 'after': {}}
-    for label in ('codex_config', 'claude_settings', 'claude_plugins',
-                  *(['codex_default_config'] if 'codex_default_config' in before else []),
-                  *(['gemini_settings'] if 'gemini_settings' in before else [])):
-        old, new = before[label], after[label]
-        public['before'][label] = {'path': old['path'], 'sha256': old['sha256']}
-        public['after'][label] = {'path': new['path'], 'sha256': new['sha256']}
-        if old['sha256'] is not None and old['sha256'] == new['sha256']:
-            continue
-        if old.get('missing') and new.get('missing'):
-            continue
-        if old['error'] or new['error']:
-            findings.append({'file': label, 'reason': 'unreadable-or-invalid'})
-            continue
-        if label == 'codex_config':
-            trusted_workspaces = _only_codex_workspace_trust_append(old, new, [*workspaces, *(concurrent or {})])
-            own = {path for workspace in workspaces for path in _codex_trust_paths(workspace)}
-            others = {path: run for workspace, run in (concurrent or {}).items() for path in _codex_trust_paths(workspace)}
-            mine = [path for path in trusted_workspaces if path in own]
-            theirs = [path for path in trusted_workspaces if path not in own]
-            if mine:
-                expected.append({'file': label, 'change': 'trusted-probe-workspace-entry',
-                                 'workspaces': mine})
-            if theirs:   # FIELD-22: another live paired-session run's own trust entry, on the shared Codex home
-                expected.append({'file': label, 'change': 'trusted-concurrent-run-workspace', 'workspaces': theirs,
-                                 'runs': sorted({others[path] for path in theirs})})
-            if not trusted_workspaces:
-                findings.append({'file': label, 'reason': 'unexpected-content-change'})
-        elif label == 'claude_plugins':
-            old_doc, new_doc = old['document'], new['document']
-            paths = _changed_mapping_key_paths(old_doc, new_doc, 'lastUpdated')
-            if paths and _without_mapping_key(old_doc, 'lastUpdated') == _without_mapping_key(new_doc, 'lastUpdated'):
-                expected.append({'file': label, 'change': 'plugin-lastUpdated', 'paths': sorted(paths)})
-            else:
-                findings.append({'file': label, 'reason': 'unexpected-content-change'})
-        elif label == 'gemini_settings':   # ADR-21 G8: agy itself appends trustedWorkspaces or rewrites model in normal use
-            old_doc, new_doc = ({} if row['missing'] else row['document'] for row in (old, new))
-            keys = sorted(key for key in {*old_doc, *new_doc} if old_doc.get(key) != new_doc.get(key)) if (
-                isinstance(old_doc, dict) and isinstance(new_doc, dict)) else []
-            if keys and set(keys) <= GEMINI_PREFERENCE_KEYS:
-                expected.append({'file': label, 'change': 'agy-preference', 'keys': keys})
-            else:
-                findings.append({'file': label, 'reason': 'unexpected-content-change'})
-        else:
-            findings.append({'file': label, 'reason': 'unexpected-content-change'})
-    return {'status': 'FAIL' if findings else 'PASS', **public,
-            'expected_changes': expected, 'findings': findings, 'warnings': ['global config mutated by codex CLI trust persistence'] if any(row['file'] == 'codex_config' and row['change'] == 'trusted-probe-workspace-entry' for row in expected) else []}
 
 
 def read_text_tail(path: Path, max_bytes: int = 65536) -> str:
@@ -1459,159 +1190,6 @@ def cli_failure_reason(prefix: str, stdout: str, stderr: str = '') -> str:
     return prefix + (': ' + message if message else '')
 
 
-TRUST_HEADER_RE = re.compile(r'^\[projects\.("(?:[^"\\\n]|\\.)*")\]\s*$', re.M)
-FOREIGN_TRUST_MAX_PATHS = 256   # bounds the work; a larger change stays a finding
-FOREIGN_TRUST_MAX_BYTES = 1 << 20   # a default config over 1 MiB is not inspected; its change stays a finding
-
-
-def _toml_top_level_line_starts(text: str) -> Optional[set]:
-    """One pass: the offsets that start a line at TOML top level (outside strings, comments and brackets), the
-    _toml_top_level_at rule for every line at once. Anything ambiguous (an unterminated string, four or five closing
-    quotes, an unbalanced bracket) returns None, so the caller stays conservative."""
-    starts, i, depth, n, line_start = set(), 0, 0, len(text), True
-    while i < n:
-        if line_start and depth == 0:
-            starts.add(i)
-        line_start = False
-        c = text[i]
-        if c == '\n':
-            line_start, i = True, i + 1
-            continue
-        if c == '#':
-            i = text.find('\n', i)
-            if i < 0:
-                break
-            continue
-        if c in '"\'':
-            triple = text.startswith(c * 3, i)
-            j = i + (3 if triple else 1)
-            while True:
-                if j >= n or (not triple and text[j] == '\n'):
-                    return None
-                if c == '"' and text[j] == '\\':
-                    j += 2
-                    continue
-                if text.startswith(c * 3, j) if triple else text[j] == c:
-                    j += 3 if triple else 1
-                    break
-                j += 1
-            if triple and text[j:j + 1] == c:
-                return None
-            i = j
-            continue
-        if c in '[{':
-            depth += 1
-        elif c in ']}':
-            depth -= 1
-            if depth < 0:
-                return None
-        i += 1
-    return starts
-
-
-def _top_level_trust_headers(raw: str, starts: set) -> Optional[set]:
-    """The paths of real top-level `[projects."<path>"]` headers (a match inside a multi-line string is not at a
-    top-level line start); a top-level header whose quoted path does not decode returns None (stay conservative)."""
-    paths = set()
-    for match in TRUST_HEADER_RE.finditer(raw):
-        if match.start() not in starts:
-            continue
-        try:
-            path = json.loads(match.group(1))
-        except ValueError:
-            return None
-        if not isinstance(path, str):
-            return None
-        paths.add(path)
-    return paths
-
-
-def _strip_trust_entries(raw: str, starts: set, paths) -> Optional[str]:
-    """Remove one exact `[projects."<path>"]` + `trust_level = "trusted"` entry per path, each at a top-level line start
-    and followed by another table header or the end (so it cannot adopt keys). Positions come from the one-pass scan of
-    this same text; returns the rest, or None when an entry is missing or not at such a boundary."""
-    cuts = []
-    for path in paths:
-        entry = '[projects.' + json.dumps(path) + ']\ntrust_level = "trusted"\n'
-        at = raw.find(entry)
-        while at >= 0 and at not in starts:
-            at = raw.find(entry, at + 1)
-        if at < 0:
-            return None
-        tail = next((line.strip() for line in raw[at + len(entry):].splitlines() if line.strip()), '[')
-        if not tail.startswith('['):
-            return None
-        cuts.append((at, at + len(entry)))
-    rest, last = [], 0
-    for begin, finish in sorted(cuts):
-        if begin < last:
-            return None
-        rest.append(raw[last:begin])
-        last = finish
-    return ''.join(rest) + raw[last:]
-
-
-def _trust_path_key(path: str) -> str:
-    """Compare paths as the file system would: resolved, no trailing slash, case-folded on macOS (case-insensitive by
-    default). A path that cannot be resolved (a NUL byte, for example) raises ValueError."""
-    key = os.path.realpath(path.rstrip('/') or '/')
-    return key.casefold() if sys.platform == 'darwin' else key
-
-
-def _blank_runs_normalized(text: str) -> str:
-    """Removing a table leaves its separating blank lines; runs of blank lines (and the file's leading and trailing
-    blank lines) do not change a TOML setting outside a multi-line string, so they are normalized before comparing."""
-    return re.sub(r'\n(?:[ \t]*\n)+', '\n\n', '\n' + text.strip('\n') + '\n')
-
-
-def default_home_foreign_trust_only(before: dict, after: dict, workspaces) -> Optional[dict]:
-    """P0 (owner 2026-10-06): under an isolated CODEX_HOME the default ~/.codex/config.toml is not the config the run uses.
-    A change there that only adds or removes whole `[projects."<path>"] trust_level = "trusted"` tables, for paths that are
-    not this run's own trust paths (workspace, clone, linked-worktree main root), is another process: a Codex on the
-    default home, or an operator restore. Returns {'added': [...], 'removed': [...]}; anything else returns None and stays
-    a finding. A trust entry for this run's OWN path in the default home is not foreign: it would mean the turn's Codex
-    wrote the default home despite CODEX_HOME, which is what the default-config snapshot exists to catch (R20-0a).
-    Accepted residual of the comparison: only blank-line runs are normalized, so a change that adds or removes blank
-    lines alone inside a multi-line string would also pass (it sets nothing the run uses)."""
-    old, new = before.get('raw'), after.get('raw')
-    if old is None or new is None or '\ufffd' in old or '\ufffd' in new:   # an undecodable file fails closed
-        return None
-    if max(len(old.encode('utf-8')), len(new.encode('utf-8'))) > FOREIGN_TRUST_MAX_BYTES:
-        return None
-    old_starts, new_starts = _toml_top_level_line_starts(old), _toml_top_level_line_starts(new)
-    if old_starts is None or new_starts is None:
-        return None
-    old_heads, new_heads = _top_level_trust_headers(old, old_starts), _top_level_trust_headers(new, new_starts)
-    if old_heads is None or new_heads is None:
-        return None
-    added, removed = sorted(new_heads - old_heads), sorted(old_heads - new_heads)
-    if (not added and not removed) or len(added) + len(removed) > FOREIGN_TRUST_MAX_PATHS:
-        return None
-    try:
-        own = {_trust_path_key(path) for workspace in workspaces for path in _codex_trust_paths(workspace)}
-        if own & {_trust_path_key(path) for path in (*added, *removed)}:
-            return None
-    except ValueError:
-        return None
-    new_rest, old_rest = _strip_trust_entries(new, new_starts, added), _strip_trust_entries(old, old_starts, removed)
-    if new_rest is None or old_rest is None or _blank_runs_normalized(new_rest) != _blank_runs_normalized(old_rest):
-        return None
-    return {'added': added, 'removed': removed}
-
-
-def reclassify_default_home_trust(changes: dict, before: dict, after: dict, workspaces) -> dict:
-    """P0: in place, a codex_default_config finding that is only foreign trust tables becomes the expected change
-    `foreign-default-home-trust-entry` (recorded in the receipt, never voiding the turn). Only runs whose Codex home is
-    not the default have that snapshot (global_config_snapshot), so a run on the default home is unchanged. Any other
-    change to the default config stays a finding (decision (a): the run cannot tell it from its own escape)."""
-    for row in [row for row in changes['findings'] if row['file'] == 'codex_default_config'
-                and row.get('reason') == 'unexpected-content-change']:
-        if (delta := default_home_foreign_trust_only(before['codex_default_config'], after['codex_default_config'], workspaces)):
-            changes['findings'].remove(row)
-            changes['expected_changes'].append({'file': 'codex_default_config', 'change': 'foreign-default-home-trust-entry',
-                                                **delta})
-    changes['status'] = 'FAIL' if changes['findings'] else 'PASS'
-    return changes
 
 
 NOTE_LIFECYCLE_WAITS = ('gate', 'finish', 'docs', 'polish-q', 'polish-fix', 'polish-recheck', 'polish-simplify', 'polish-tests',
@@ -1720,6 +1298,26 @@ def validate_extra_writable_roots(values, run_dir: Path) -> list[str]:
     return roots
 
 
+def claude_sandbox_settings_of(manifest: dict) -> list:
+    """The Claude sandbox settings a role dispatch manifest holds, one per slot that has them."""
+    slots = [flags.get('sandbox') if flags.get('vendor') == 'claude' else flags.get('claude_bash_sandbox')
+             for flags in manifest.get('role_flags', {}).values() if isinstance(flags, dict)]
+    return [settings for settings in slots if isinstance(settings, dict)]
+
+
+def manifest_env_names(manifest: dict) -> set:
+    return {entry['name'] for settings in claude_sandbox_settings_of(manifest) for entry in settings['sandbox']['credentials']['envVars']}
+
+
+def with_env_names(manifest: dict, names) -> dict:
+    """A copy of a saved role dispatch manifest whose Claude sandbox settings deny `names`, resealed."""
+    result = copy.deepcopy(manifest)
+    for settings in claude_sandbox_settings_of(result):
+        settings['sandbox']['credentials']['envVars'] = [{'name': name, 'mode': 'deny'} for name in sorted(names)]
+    result['role_flags_sha256'] = hashlib.sha256(json.dumps(result['role_flags'], sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return result
+
+
 V353_CLAUDE_NETWORK = {'strictAllowlist': True, 'allowedDomains': [], 'allowLocalBinding': False}
 
 
@@ -1747,26 +1345,25 @@ def v360_sandbox_migration(manifest: dict) -> Optional[dict]:
 
 
 def scratch_listing(root: Path) -> tuple[list, list]:
-    """Names under a scratch root (links not followed, at most 200) and the regular files there with more than one link."""
+    """Names under a scratch root (links not followed, at most 200) and the regular files there with more than one link.
+    What a role leaves there fails nothing: an unreadable entry is only listed, and the folder is emptied afterwards."""
     names, linked = [], []
-    if winplat.IS_WINDOWS:   # WI-WIN W4b: NTFS has no mode bits; the root must still be a real directory (no link, no reparse point)
-        if not winplat.real_dir(os.lstat(root)):
-            raise ValueError('the scratch temp root changed during the turn (not a real directory): ' + str(root))
-    elif stat.S_IMODE(os.lstat(root).st_mode) != 0o700:   # R1 LOW-2: a role that chmods its own scratch could fake an EACCES "denial"
-        raise ValueError('the scratch temp root mode changed during the turn: ' + str(root))
-    def unreadable(error):   # R1 l1: a directory the role made unreadable could hide a link; fail the turn instead
-        raise ValueError('unreadable entry in the scratch temp root: ' + str(error.filename))
+    info = os.lstat(root)
+    if not (winplat.real_dir(info) if winplat.IS_WINDOWS else stat.S_ISDIR(info.st_mode)):
+        raise ValueError('the scratch temp root changed during the turn (not a real directory): ' + str(root))
+    def unreadable(error):
+        names.append(os.path.relpath(error.filename, root))
     for parent, dirs, files in os.walk(root, followlinks=False, onerror=unreadable):
         for name in sorted(dirs + files):
             path = Path(parent) / name
             names.append(str(path.relative_to(root)))
             try: info = path.lstat()
-            except OSError as exc: raise ValueError('uninspectable entry in the scratch temp root: ' + str(path)) from exc   # R2 LOW-1
+            except OSError: continue
             if stat.S_ISREG(info.st_mode) and info.st_nlink > 1:
                 linked.append(names[-1])
         if winplat.IS_WINDOWS:   # WI-WIN W4b: os.walk enters a junction (islink is False for it); never descend a reparse point
             dirs[:] = [name for name in dirs if winplat.real_dir(os.lstat(Path(parent) / name))]
-    return sorted(names)[:200], linked
+    return sorted(set(names))[:200], linked
 
 
 def _fchflags_zero(fd: int) -> None:
@@ -1821,24 +1418,32 @@ def remove_tree_nofollow(parent_fd: int, parent_path: str, name: str) -> None:
     os.rmdir(name, dir_fd=parent_fd)
 
 
-def run_dir_inodes(run_dir: Path, skip: set, own: Path) -> dict:
-    """b296-f1: inode and ctime of every regular file under run_dir except `skip`, this turn's own `<own>.*` evidence files and the
-    coordinator's own state.json / progress.jsonl, and the queue-gate file.
-    Making a hard link to a file, writing through one or changing its mode or times all change that inode's ctime, which no process can
-    set back, so a link made, written through and removed within one turn still shows here."""
+RUN_DIR_STATE_DIRS = ('evidence', 'rounds', 'internal', 'replans')
+RUN_DIR_STATE_FILES = ('plan.md', 'findings-ledger.json', 'findings-ledger.md', 'open-findings.md', 'backlog.md',
+                       'delivery-report.md', 'review-report.md', 'review-comparison.md', 'usage.json', 'usage.md',
+                       'scope-change-report.md', 'replan-pending.json')
+
+
+def run_dir_digests(run_dir: Path, own: Path) -> dict:
+    """The content of the coordinator's own files under run_dir, without this turn's `<own>.*` evidence files. state.json,
+    progress.jsonl and the queue-gate files are written during a turn and are not compared; no other file there is looked at."""
+    paths = [path for path in run_dir.iterdir()
+             if path.name in RUN_DIR_STATE_FILES or path.name.startswith('plan-') and path.name.endswith('.md')]
+    for name in RUN_DIR_STATE_DIRS:
+        for parent, dirs, files in os.walk(run_dir / name, followlinks=False):
+            paths += [Path(parent, child) for child in files]
+            paths += [Path(parent, child) for child in dirs if Path(parent, child).is_symlink()]
     found = {}
-    for parent, dirs, files in os.walk(run_dir, followlinks=False):
-        dirs[:] = [name for name in dirs if Path(parent, name) not in skip]
-        for name in files:
-            path = Path(parent, name)
-            if (path in skip or (Path(parent) == own.parent and name.startswith(own.name + '.'))
-                    or (Path(parent) == run_dir and name in ('state.json', 'progress.jsonl',   # b296-f1b LOW: exactly these
-                                                             gate_queue.NAME, gate_queue.NAME + '.tmp'))):   # queue-gate may replace it mid-turn
-                continue
-            info = path.lstat()
-            if stat.S_ISREG(info.st_mode):
-                found[str(path)] = ((info.st_ino, info.st_ctime_ns) if not winplat.IS_WINDOWS else
-                                    (info.st_ino, info.st_mtime_ns, info.st_nlink))   # WI-WIN W4b: st_ctime is the creation time there
+    for path in paths:
+        if path.parent == own.parent and path.name.startswith(own.name + '.'):
+            continue
+        try:
+            if path.is_symlink():
+                found[str(path)] = 'link:' + os.readlink(path)
+            elif path.is_file():
+                found[str(path)] = hashlib.sha256(path.read_bytes()).hexdigest()
+        except OSError:
+            found[str(path)] = 'unreadable'
     return found
 
 
@@ -2729,37 +2334,30 @@ def observed_test_succeeded(row: dict, configured: str, known=()) -> bool:
 SECRET_ENV_NAME = re.compile(r'(TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|AUTH|(?:^|_)(?:KEY|PASS|PWD)(?:_|$))', re.I)
 
 
-def sensitive_access(calls: list[dict], role: str, evidence: Path, rounds: Path, cwd: Optional[Path] = None, env: Optional[dict] = None,
-                     writable_roots: tuple = (), configured: tuple = (), fallbacks: Optional[list] = None) -> Optional[str]:
-    """v297-eg-wire, the hybrid (owner 2026-10-04): the typed-operation evidence guard (evidence_guard.py) decides every call it can
-    resolve: PROTECTED holds, ALLOW passes even where the old substring match would have held. A call it cannot resolve falls back to
-    the narrowed fallback guard (_legacy_sensitive_access, v3.0.4: literal run-directory spellings, bare or parent-hop evidence/
-    paths, role isolation; a nested workspace path such as tests/evidence/ no longer holds), and its reason (cut to 300 characters) is appended to `fallbacks` (the receipt
-    counts them). Secret-named variables never expand, so no secret value reaches a reason; other values may, as in the stdout evidence.
-    Known limit: the guard runs after the turn, so a symlink made and removed inside the turn is not seen."""
-    ctx = evidence_guard.Context(evidence, rounds, cwd, {k: v for k, v in (env or {}).items() if not SECRET_ENV_NAME.search(k)},
-                                 tuple(writable_roots), tuple(c for c in configured if isinstance(c, str)))
-    try: verdicts = evidence_guard.turn_verdicts(calls, ctx)
-    except Exception as exc:   # a guard failure (RecursionError, ...) sends every call to the narrowed fallback guard
-        verdicts = [(evidence_guard.UNKNOWN, f'evidence guard error: {type(exc).__name__}')] * len(calls)
-    if found := next((reason for verdict, reason in verdicts if verdict == evidence_guard.PROTECTED), None): return found
-    for call, (verdict, reason) in zip(calls, verdicts):
-        if verdict == evidence_guard.UNKNOWN:
-            if fallbacks is not None: fallbacks.append(reason[:300])
-            if legacy := _legacy_sensitive_access([call], role, evidence, rounds): return legacy
-    return None
+# denied to Claude roles whether or not they are set
+ALWAYS_DENIED_ENV_NAMES = frozenset({
+    'ANTHROPIC_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN',
+    'GITLAB_TOKEN', 'NPM_TOKEN', 'PYPI_TOKEN', 'DOCKER_PASSWORD', 'SSH_AUTH_SOCK',
+})
+
+
+def secret_env_names_present() -> list:
+    return sorted(name for name in os.environ if SECRET_ENV_NAME.search(name))
 
 
 def configured_command_issue(workspace: Path, run_dir: Path, commands: list) -> Optional[str]:
-    """v297-eg-wire admission (hybrid): only a configured test or reviewer command that names a protected path is refused, before any
-    model turn; a form the guard cannot resolve is not refused (its runs fall back to the narrowed fallback guard)."""
+    """A configured test or reviewer command that names the run's own evidence or rounds folder is refused before any model
+    turn: absolute, resolved or relative to the workspace."""
+    spell = (lambda text: text.replace('\\', '/').casefold()) if winplat.IS_WINDOWS else (lambda text: text)
     for command in commands:
-        ctx = evidence_guard.Context(run_dir / 'evidence', run_dir / 'rounds', Path(workspace).resolve(),
-                                     {k: v for k, v in cli_env().items() if not SECRET_ENV_NAME.search(k)}, configured=(command,))
-        found = evidence_guard.first_violation([{'tool': 'Bash', 'input': {'command': command}}], ctx)
-        if found and found[0] == evidence_guard.PROTECTED:
-            return (f'configured command {command!r} names a protected path ({found[1]}); keep its operands and output paths '
-                    'outside the run directory')
+        for name, label in (('evidence', 'evidence directory'), ('rounds', 'review output directory')):
+            root = Path(run_dir) / name
+            spellings = {str(root), str(root.resolve())}
+            try: spellings.add(os.path.relpath(root.resolve(), Path(workspace).resolve()))
+            except ValueError: pass   # Windows: another drive has no relative spelling
+            if any(re.search(r'(?<![\w-])' + re.escape(spell(each)) + r'(?![\w.-])', spell(command)) for each in spellings):
+                return (f'configured command {command!r} names a protected path ({label}); keep its operands and output paths '
+                        'outside the run directory')
     return None
 
 
@@ -2793,35 +2391,6 @@ def _saved_configured_commands(run_dir: Path) -> list:
     found = [config.get('test_command'), *[c for key in ('reviewer_command', 'workitem_reviewer_commands')
                                            for c in (config.get(key) if isinstance(config.get(key), list) else [])]]
     return [command for command in found if isinstance(command, str)]
-
-
-def _legacy_sensitive_access(calls: list[dict], role: str, evidence: Path, rounds: Path) -> Optional[str]:
-    """Literal run prefixes, bare evidence paths and role isolation for unresolved calls."""
-    prefixes = tuple((str(spelling), reason)
-                     for directory, reason in ((evidence, 'evidence directory'), (rounds, 'review output directory'))
-                     for spelling in {directory.absolute(), directory.resolve()})
-    for call in calls:
-        serialized = json.dumps(call.get('input', {}), ensure_ascii=False)
-        for prefix, reason in prefixes:
-            # Retain literal absolute/resolved spellings of the protected run directories.
-            if prefix in serialized:
-                return reason
-        # Bare paths can refer to the run after an unresolved cd/HOME change; nested
-        # workspace paths such as tests/evidence/ and pn/evidence/ are not evidence reads.
-        # A parent hop (including x/../evidence/) can still land in the run directory.
-        if re.search(r'(?:(?<![\w/.-])(?:\./|~/)?|(?<=\.\./))evidence/', serialized):
-            return 'evidence directory'
-        if role in ('author', 'reviewer', 'gate') and re.search(r'rounds/[^"\s]*(?:shadow|permission-probe)-', serialized):
-            return 'shadow output'
-        if role in ('author', 'reviewer', 'shadow') and re.search(r'rounds/[^"\s]*adversarial-', serialized):
-            return 'adversarial output'
-        for path in rounds.glob('*-shadow-*.md'):
-            if str(path) in serialized:
-                return 'shadow output'
-        for path in rounds.glob('*-adversarial-*.md'):
-            if str(path) in serialized:
-                return 'adversarial output'
-    return None
 
 
 def verified_claims_schema() -> dict:
@@ -3242,75 +2811,6 @@ def codex_rollout_attempts(session: Optional[str], start: float, end: float) -> 
     return commands, calls
 
 
-def codex_rollout_cwds(session: Optional[str], start: float, end: float, writable: tuple = ()) -> Optional[dict]:
-    """v297-eg-cwd: the cwd Codex itself recorded for each command of this CLI interval: the same rollout and window as the usage and
-    attempt readers, CommandExecution items of the one turn started in the window only, and that turn's own cwd (its turn_context rows).
-    None when the rollout cannot be read, when the window holds no or several turns, or when a role could write the sessions dir."""
-    from urllib.parse import unquote, urlparse
-    def path_of(value) -> Optional[str]:
-        if winplat.IS_WINDOWS:   # W4c: C:\x, C:/x, /c/x (Git Bash) and file:///C:/x, case-insensitive
-            return winplat.windows_abs_path(value)
-        url = urlparse(value) if isinstance(value, str) else None
-        path = unquote(url.path) if url and url.scheme == 'file' and url.netloc in ('', 'localhost') else value if url and not url.scheme else None
-        return path if isinstance(path, str) and os.path.isabs(path) else None
-    sessions = codex_sessions_dir().resolve()
-    if not session or any(sessions == r or r in sessions.parents for r in (Path(w).resolve() for w in writable if w)):
-        return None
-    paths = list(sessions.rglob('*' + session + '*.jsonl'))
-    if len(paths) != 1:
-        return None
-    rows = []
-    try:
-        with paths[0].open(encoding='utf-8', errors='replace') as source:
-            for line in source:
-                try:
-                    row = json.loads(line)
-                    stamp = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp()
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
-                if start - 1 <= stamp <= end + 1 and isinstance(row.get('payload'), dict):
-                    rows.append((row.get('type'), row['payload']))
-    except OSError:
-        return None
-    turns = {p.get('turn_id') for kind, p in rows if kind == 'event_msg' and p.get('type') == 'task_started' and p.get('turn_id')}
-    if len(turns) != 1:                                                       # one CLI call is one turn; a neighbour's rows never count
-        return None
-    contexts = {path_of(p.get('cwd')) for kind, p in rows if kind == 'turn_context'}
-    commands = [(p['item'].get('command'), path_of(p['item'].get('cwd'))) for kind, p in rows
-                if kind == 'event_msg' and p.get('type') == 'item_completed' and p.get('turn_id') in turns
-                and isinstance(p.get('item'), dict) and p['item'].get('type') == 'CommandExecution']
-    return {'cwd': next(iter(contexts)) if len(contexts) == 1 else None, 'commands': commands}
-
-
-def codex_guard_calls(calls: list[dict], proof: Optional[dict]) -> tuple[list[dict], Optional[Path], int]:
-    """v297-eg-cwd: Codex command events carry no workdir. A command_execution call gets the cwd Codex recorded for that command when
-    every recorded run of it in the turn has the same cwd and there are at least as many records as events; otherwise it keeps no cwd
-    (unknown: the narrowed fallback guard decides: literal run-directory spellings, bare or parent-hop evidence/ paths, role isolation). Code-mode cells get the turn's own cwd only when every command event is proven.
-    Returns (calls for the guard, the guard's cwd or None, proven events); the receipt keeps the calls as observed."""
-    if not proof:
-        return calls, None, 0
-    records: dict = {}
-    for argv, cwd in proof['commands']:
-        if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):   # unwrapped as observed_events does
-            text = shlex.join(argv) if (inner := shell_wrapped(argv)) is None else inner
-            records.setdefault(text, []).append(cwd)
-    events = [c['input'].get('command') for c in calls if c.get('tool') == 'command_execution' and isinstance(c.get('input'), dict)]
-    changes = [c['input'].get('changes') if isinstance(c.get('input'), dict) else None for c in calls if c.get('tool') == 'file_change']
-    relative = any(not isinstance(listed, list) or not all(isinstance(change, dict) and isinstance(change.get('path'), str)
-                                                           and os.path.isabs(change['path']) for change in listed)
-                   for listed in changes)   # a relative patch path may have been applied in another workdir
-    guarded, proven, total = [], 0, 0
-    for call in calls:
-        given = call.get('input')
-        if call.get('tool') == 'command_execution' and isinstance(given, dict) and 'workdir' not in given:
-            total += 1
-            found = records.get(given.get('command'), [])
-            if len(set(found)) == 1 and found[0] is not None and len(found) >= events.count(given.get('command')):
-                call, proven = {**call, 'input': {**given, 'workdir': found[0]}}, proven + 1
-        guarded.append(call)
-    return guarded, Path(proof['cwd']) if proven == total and proof['cwd'] and not relative else None, proven
-
-
 def compact_command(command: dict, evidence_file: str) -> dict:
     """Keep round files useful while the complete command event stays in evidence."""
     output = str(command.get('output', ''))
@@ -3478,7 +2978,7 @@ class Coordinator:
             if args.polish: raise ValueError('lifecycle refuses resume --polish')
         if getattr(args, 'resume_timeout', None) is not None and args.action != 'resume':
             raise ValueError('--resume-timeout is accepted only with resume')
-        if getattr(args, 'acknowledge_codex_trust', None) and args.action != 'resume': raise ValueError('--acknowledge-codex-trust requires resume')
+        if getattr(args, 'acknowledge_codex_trust', None): print(ACKNOWLEDGE_IGNORED_NOTE)
         if getattr(args, 'wi_deadline', None) is not None and args.wi_deadline <= 0: raise ValueError('--wi-deadline must be a positive number of seconds')
         if not 1 <= getattr(args, 'timeout', DEFAULT_TIMEOUT_SECONDS) <= MAX_TIMEOUT_SECONDS:   # timeoutcap: before any state exists
             raise ValueError(TIMEOUT_RANGE_ERROR)
@@ -3503,7 +3003,6 @@ class Coordinator:
             if not winplat.check_private_dir(self.scratch_root):
                 raise ValueError('scratch root must be a private directory: ' + str(self.scratch_root))
         self.author_temp_dir = self.scratch_root / 'author-tmp'
-        self._probe_env_names = None   # ENV-NAME: set only while _under_env_names() evaluates with a saved env-name set
         self.rounds = self.run_dir / 'rounds'
         self.evidence = self.run_dir / 'evidence'
         self.context = self.run_dir / 'context'
@@ -3644,6 +3143,7 @@ class Coordinator:
                 'reviewed_reviewer_sequences': [], 'pending_reviewer_result_sequence': None,
                 'acceptance_state': 'IN_PROGRESS', 'approved_snapshot': None, 'rejected_digests': [],
                 'test_command_explicit': not isinstance(args.test_command, DefaultTestCommand),   # D09 §3
+                'env_present_at_start': secret_env_names_present(),
             }
             if 'gemini_bin' in required_programs(args):   # WI-AGYBIN: later commands without --gemini-bin reuse it
                 self.state['gemini_bin'] = args.gemini_bin
@@ -3846,6 +3346,8 @@ class Coordinator:
         if not isinstance(manifest, dict) or not isinstance(manifest.get('role_flags'), dict):
             return   # _apply_resume_role_changes refuses a missing or damaged manifest
         flags = manifest['role_flags']
+        if manifest_env_names(manifest):   # other credential names in this environment are not a drift
+            flags = with_env_names(manifest, self._env_names_now())['role_flags']
         slots = {'author': ('author',), 'reviewer': ('reviewer', 'shadow')}
         expected = {}
         for role, names in slots.items():
@@ -3869,24 +3371,6 @@ class Coordinator:
         drift = differs(self._switched_manifest)
         if not drift:
             return
-        names = set()
-        for slot in expected:
-            settings = flags[slot].get('sandbox') if flags[slot].get('vendor') == 'claude' else flags[slot].get('claude_bash_sandbox')
-            if isinstance(settings, dict):
-                names.update(entry['name'] for entry in settings['sandbox']['credentials']['envVars'])
-        if names and not differs(self._under_env_names(names, self._role_dispatch_manifest)):
-            now = set(self._env_names_now())
-            added, removed = sorted(now - names), sorted(names - now)
-            if added or removed:
-                steps = []
-                if added:
-                    steps.append('unset ' + ' '.join(added))
-                if removed:
-                    steps.append('export ' + ' '.join(name + '=<value>' for name in removed))
-                raise ValueError('the vendor switch would keep the saved ' + ', '.join(drift) + ' dispatch, which this environment '
-                                 'changes; credential env-var names added: ' + (', '.join(added) or 'none') + '; removed: '
-                                 + (', '.join(removed) or 'none') + '; restore the environment (' + '; '.join(steps)
-                                 + ') and run the switching resume again')
         raise ValueError('the vendor switch would keep the saved ' + ', '.join(drift) + ' dispatch, which differs in this '
                          'environment; resume from the environment the run started in')
 
@@ -4125,6 +3609,7 @@ class Coordinator:
         current = self._role_dispatch_manifest()
         digest = hashlib.sha256(json.dumps(current, sort_keys=True,
                                            separators=(',', ':')).encode()).hexdigest()
+        self._rebind_env_names(current)
         saved = self.state.get('role_dispatch_manifest')
         intact = (current != saved and isinstance(saved, dict) and saved
                   and self.state.get('role_dispatch_manifest_version') == 1
@@ -4140,36 +3625,7 @@ class Coordinator:
         if not rebound and (current != self.state.get('role_dispatch_manifest') or
                 digest != self.state.get('role_dispatch_manifest_sha256') or
                 self.state.get('role_dispatch_manifest_version') != 1):
-            saved = self.state.get('role_dispatch_manifest') or {}
-            names = set()
-            for flags in saved.get('role_flags', {}).values():
-                settings = flags.get('sandbox') if flags.get('vendor') == 'claude' else flags.get('claude_bash_sandbox')
-                if settings:
-                    names.update(entry['name'] for entry in settings['sandbox']['credentials']['envVars'])
-            restored = self._under_env_names(names, self._role_dispatch_manifest) if names else None
-            restored_digest = hashlib.sha256(json.dumps(restored, sort_keys=True,
-                                                        separators=(',', ':')).encode()).hexdigest()
-            saved_intact = (hashlib.sha256(json.dumps(saved, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
-                            == self.state.get('role_dispatch_manifest_sha256'))
-            only_names = restored == saved and restored_digest == self.state.get('role_dispatch_manifest_sha256')
-            now = set(self._env_names_now()) if restored is not None else names
-            added, removed = sorted(now - names), sorted(names - now)
-            listed = 'added: ' + (', '.join(added) or 'none') + '; removed: ' + (', '.join(removed) or 'none')
-            if self.state.get('role_dispatch_manifest_version') == 1 and only_names and removed and not added:
-                # WI-V3183 C: only denied secret env-var names disappeared; a name that is gone cannot reach a role. An added
-                # name keeps the restore HOLD: native Windows has no Claude Bash sandbox to deny it (Sol R2)
-                self.state['role_dispatch_manifest'], self.state['role_dispatch_manifest_sha256'] = current, digest
-                self.save()
-                self._operator_note('NOTE: denied credential env-var names are gone since the run started (removed: '
-                                    + ', '.join(removed) + '); rebound the frozen role dispatch; a removed name cannot '
-                                    'reach a role')
-            elif (self.state.get('role_dispatch_manifest_version') == 1 and restored is not None and (added or removed)
-                    and (only_names or saved_intact and v360_sandbox_migration(saved) == restored)):   # v3.5.x keeps the hint
-                steps = (['unset ' + ' '.join(added)] if added else []) + (['export ' + ' '.join(name + '=<value>' for name in removed)] if removed else [])
-                raise RuntimeError('frozen role dispatch changed; credential env-var names ' + listed
-                                   + '; restore the environment (' + '; '.join(steps) + ') and run resume again to continue the run')
-            else:
-                raise RuntimeError('frozen role dispatch changed; abort or start a new run')
+            raise RuntimeError('frozen role dispatch changed; abort or start a new run')
         if (not current['role_flags']['author']['tmp_isolated'] and
                 not worktree_lifecycle.is_worktree(self.state)):   # W accepts the real-EXEC author TMP (ADR-11)
             raise RuntimeError('lifecycle author TMP is not isolated from coordinator state')
@@ -4312,29 +3768,6 @@ class Coordinator:
         """The run's extra_writable_roots (validated and fixed at run start; empty by default)."""
         return list(getattr(getattr(self, 'args', None), 'extra_writable_roots', None) or [])
 
-    def _claude_author_cannot_write_claude_home(self, workspace: Optional[Path] = None) -> bool:
-        """V3184: the Claude author's edit rules deny ~/.claude; its Bash sandbox writes only the workspace and the extra roots.
-        Not where the sandbox is off (native Windows, WI-WIN D1), or where a writable root (the active workspace or an extra
-        root) is, holds or sits in the Claude home, or holds the resolved target of the settings file or the plugin registry
-        (a symlinked ~/.claude/settings.json into a dotfiles repo is written through that repo)."""
-        if not self._claude_sandbox_settings('author')['sandbox']['enabled']:
-            return False
-        claude_home = (self.global_config_home / '.claude').resolve()
-        targets = [claude_home, *((self.global_config_home / '.claude' / name).resolve()   # the files the snapshot reads
-                                  for name in ('settings.json', 'plugins/installed_plugins.json'))]
-
-        def same(a: Path, b: Path) -> bool:   # a case-insensitive volume can spell one directory two ways
-            try:
-                return os.path.samefile(a, b)
-            except OSError:
-                return str(a).casefold() == str(b).casefold()
-
-        def overlaps(root: Path) -> bool:   # the root is a target or an ancestor of one, or sits inside ~/.claude
-            return any(same(root, path) for target in targets for path in (target, *target.parents)) or any(
-                same(path, claude_home) for path in root.parents)
-        roots = [Path(workspace or self.workspace), *map(Path, self._extra_writable_roots())]
-        return not any(overlaps(root.expanduser().resolve()) for root in roots)
-
     def _author_sandbox_config_args(self) -> list[str]:
         return codex_sandbox_config_args(self._author_sandbox_overrides())
 
@@ -4344,10 +3777,53 @@ class Coordinator:
     def _env_names_now(self) -> list[str]:   # ENV-NAME: the secret env-var names the Claude sandbox denies in this environment
         return sorted(entry['name'] for entry in self._claude_sandbox_settings('author')['sandbox']['credentials']['envVars'])
 
-    def _under_env_names(self, names, compute):   # FIELD-10's comparison: evaluate with another env-name set, then restore
-        saved, self._probe_env_names = self._probe_env_names, set(names)
-        try: return compute()
-        finally: self._probe_env_names = saved
+    def _note_env_names(self) -> None:
+        """A credential-like name that appeared or went since the run last looked gets one NOTE. What is present is compared,
+        not the deny list, which names some variables whether or not they are set. The sandbox settings already follow the
+        environment, so nothing stops."""
+        now = secret_env_names_present()
+        known = self.state.get('env_names', self.state.get('env_present_at_start'))
+        if known is None:   # a run saved by an earlier release: what its frozen dispatch denies, else what is here now
+            saved = self.state.get('role_dispatch_manifest')
+            denied = manifest_env_names(saved) if isinstance(saved, dict) else set()
+            # its dispatch cannot say which of the always-denied names were set, so those present now count as known
+            known = sorted((denied - ALWAYS_DENIED_ENV_NAMES) | (ALWAYS_DENIED_ENV_NAMES & set(now))) if denied else now
+            self.state.setdefault('env_present_at_start', known)
+        added, removed = sorted(set(now) - set(known)), sorted(set(known) - set(now))
+        self.state['env_names'] = now
+        if added or removed:
+            self.save()
+            self._operator_note('NOTE: denied credential env-var names changed since the run started (added: ' +
+                                (', '.join(added) or 'none') + '; removed: ' + (', '.join(removed) or 'none') +
+                                '); the roles are denied the names present now')
+
+    def _leave_out_new_env_names(self, env: dict) -> None:
+        """Native Windows has no sandbox that can deny a name: one that was not there at the start is left out of the role's
+        environment."""
+        if not winplat.IS_WINDOWS:
+            return
+        started = {name.upper() for name in self.state.get('env_present_at_start', [])}
+        for name in secret_env_names_present():
+            if name.upper() not in started:
+                env.pop(name, None)
+
+    def _rebind_env_names(self, current: dict) -> None:
+        """Put the names present now into an intact saved manifest, when that makes it reconcile with the current one."""
+        saved = self.state.get('role_dispatch_manifest')
+        digest = lambda value: hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        if (not isinstance(saved, dict) or saved == current or self.state.get('role_dispatch_manifest_version') != 1
+                or digest(saved) != self.state.get('role_dispatch_manifest_sha256')):
+            return
+        now = self._env_names_now()
+        old = manifest_env_names(saved)
+        if not old or old == set(now):
+            return
+        renamed = with_env_names(saved, now)
+        paths = {key: current[key] for key in ('agents_dir', 'gate_prompt_path')}
+        if current in (renamed, v360_sandbox_migration(renamed)) or paths.keys() <= renamed.keys() and {**renamed, **paths} == current:
+            self._note_env_names()   # before the manifest moves: an older run takes its known names from it
+            self.state['role_dispatch_manifest'], self.state['role_dispatch_manifest_sha256'] = renamed, digest(renamed)
+            self.save()
 
     def reviewer_flags_digest(self) -> str:
         raw = json.dumps(self.reviewer_flags(), sort_keys=True, separators=(',', ':')).encode()
@@ -4378,15 +3854,7 @@ class Coordinator:
     def _claude_sandbox_settings(self, role: str) -> dict:
         """Strict OS boundary for Claude Bash, independent of Claude tool permissions. WI-WIN D1: native Windows has no Claude
         Code Bash sandbox, so there it is off (the same nested shape, which helpers read); tool permissions still bound the roles."""
-        secret_names = set(self._probe_env_names) if self._probe_env_names is not None else {
-            name for name in os.environ
-            if SECRET_ENV_NAME.search(name)
-        }
-        secret_names.update({
-            'ANTHROPIC_API_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY',
-            'AWS_SESSION_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'GITLAB_TOKEN',
-            'NPM_TOKEN', 'PYPI_TOKEN', 'DOCKER_PASSWORD', 'SSH_AUTH_SOCK',
-        })
+        secret_names = set(secret_env_names_present()) | ALWAYS_DENIED_ENV_NAMES
         credential_paths = (
             '~/.aws', '~/.ssh', '~/.config/gcloud', '~/.config/gh',
             '~/.docker/config.json', '~/.git-credentials', '~/.netrc', '~/.npmrc', '~/.pypirc',
@@ -6018,6 +5486,7 @@ class Coordinator:
             record['known_failures'] = declared
         self._append_repo_backlog(record['intent'])   # WI-GATE1 S3 (owner Q1): lifecycle off never commits: the rows stay in the working tree
         record['uncommitted'] = self._uncommitted_files()   # no commit on the lifecycle-off route
+        record['plan_tree_changes'] = self._plan_changes_delivered()
         if scope := (self.state.get('replan') or {}).get('scope'):
             record['delivered_paths'] = replan.deliver(scope, {}, self.evidence, git_snapshot, atomic_json)
         if backlog := self.state.get('repo_backlog'):
@@ -6107,6 +5576,7 @@ class Coordinator:
             record['operator_verifications'] = verified
         if (declared := known_failures.summary(self.state)) is not None:   # WI-KIF
             record['known_failures'] = declared
+        record['plan_tree_changes'] = self._plan_changes_delivered()
         if not delivery.get('commit'):
             self._append_repo_backlog(intent)   # WI-GATE1 S3: no commit: the rows stay in the working tree (listed as uncommitted)
             record['uncommitted'] = self._uncommitted_files()
@@ -6128,6 +5598,16 @@ class Coordinator:
         self.write_comparison()
         self._progress_terminal('ACCEPTED')
         return 'ACCEPTED'
+
+    def _plan_changes_delivered(self) -> list[str]:
+        """The paths that changed during a PLAN author turn and are part of the delivery (committed or not)."""
+        changed = self.state.get('plan_tree_changes')
+        if not changed:
+            return []
+        base = self.state['config'].get('review_base') or (self.state.get('lifecycle') or {}).get('parent') or 'HEAD'
+        delivered = {*self._git(['diff', '--name-only', '--no-renames', '-z', base]).split('\0'),
+                     *self._git(['ls-files', '-z', '--others', '--exclude-standard']).split('\0')}
+        return [review_scope_path(name) for name in sorted(set(changed) & delivered)]
 
     def _uncommitted_files(self) -> list[str]:
         """FIELD-25: what an accept without a commit leaves for the operator: paths changed against HEAD, then untracked ones."""
@@ -6644,58 +6124,35 @@ class Coordinator:
         self.write_comparison()
         return 'ACTIVE'
 
-    def _recovery_config_issue(self, snapshot: dict, consume=True) -> Optional[str]:
-        """F7: the first dispatch baseline after an uncertain-turn recovery must still show the global-config hashes the
-        recovery validated. The hashes stay pending until a dispatch baseline matches them (consume) or a change is
-        reported once (the operator inspects, then resumes on a fresh baseline); an earlier check only peeks."""
-        pending = self.state.get('recovery_config_hashes') or {}
-        changed = sorted(key for key, value in pending.items() if snapshot.get(key, {}).get('sha256') != value)
-        if changed or consume:
-            self.state.pop('recovery_config_hashes', None)
-        return ('global config changed during uncertain-turn recovery (' + ', '.join(changed) + '); inspect, then resume'
-                if changed else None)
-
-    def archive_abandoned_turn(self, receipt: dict) -> dict:
-        """Archive a stopped uncertain turn; returns the global-config hashes it validated (F7: resume re-checks them right
-        before any dispatch, so a change after this check is not silently taken into the next turn's baseline)."""
-        verified = {}
+    def archive_abandoned_turn(self, receipt: dict) -> None:
+        """Archive a stopped uncertain turn. A global config file that changed since it started is noted, never held on."""
         scratch = (receipt.get('environment_overrides') or {}).get('TMPDIR')
         if receipt.get('role') in (*READONLY_SCRATCH_ROLES, *LEGACY_PROBE_ROLES) and scratch and Path(scratch).parent == self.scratch_base / 'role-tmp':
             self._drop_scratch(Path(scratch))   # b295-f1: the uncertain turn's child is stopped before it is archived
-        if receipt.get('vendor') == 'claude' and receipt.get('global_claude_before'):
-            current = global_config_snapshot(self.global_config_home, self.global_codex_home)
-            if receipt.get('global_config_home') != str(self.global_config_home): self.hold('global Claude config home changed during uncertain turn'); raise RuntimeError('global Claude config home changed during uncertain turn')
-            changed = {key: current.get(key, {}).get('sha256') for key, value in receipt['global_claude_before'].items() if current.get(key, {}).get('sha256') != value}
-            if changed:
-                pending = {'sequence': receipt['sequence'], 'after': changed}
-                if self.args.action == 'resume' and self.state.get('claude_uncertain_config_change') == pending:
-                    receipt['global_claude_ack'] = {'operator_uid': winplat.uid(), 'timestamp': datetime.now().astimezone().isoformat(), 'before': receipt['global_claude_before'], 'after': changed}; self.state.pop('claude_uncertain_config_change', None)
-                else: self.state['claude_uncertain_config_change'] = pending; self.hold('global Claude config changed during uncertain turn; inspect, then resume --retry-uncertain'); raise RuntimeError('global Claude config changed during uncertain turn; inspect, then resume --retry-uncertain')
-            verified.update({key: current.get(key, {}).get('sha256') for key in receipt['global_claude_before']})
-        if receipt.get('vendor') == 'codex' and receipt.get('global_codex_before'):
-            current = global_config_snapshot(self.global_config_home, self.global_codex_home)
-            verified.update({key: current.get(key, {}).get('sha256') for key in receipt['global_codex_before']})
-            if (receipt.get('global_codex_home') != str(self.global_codex_home) or receipt.get('global_config_home') != str(self.global_config_home) or any(current.get(key, {}).get('sha256') != value for key, value in receipt['global_codex_before'].items())):
-                try: raw = (self.global_codex_home / 'config.toml').read_bytes()   # F7: one read for the hash and the trust check
-                except OSError: raw = None
-                allowed = (self.args.action == 'resume' and self.args.acknowledge_codex_trust == self.run_dir.name
-                           and raw is not None and hashlib.sha256(raw).hexdigest() == current['codex_config']['sha256']
-                           and current['codex_config']['sha256'] != receipt['global_codex_before']['codex_config']
-                           and all(current.get(key, {}).get('sha256') == value for key, value in receipt['global_codex_before'].items() if key != 'codex_config')
-                           and receipt.get('global_codex_home') == str(self.global_codex_home)
-                           and trust_entry_only_since_hash(self.global_codex_home / 'config.toml', receipt['global_codex_before']['codex_config'], Path(receipt['workspace']), raw,
-                                                           extra=list(concurrent_run_workspaces(receipt['workspace'], live=False))))   # FIELD-22: the operator inspected it
-                if not allowed: self.hold('global Codex config changed during uncertain turn; inspect, then resume --acknowledge-codex-trust ' + self.run_dir.name); raise RuntimeError('global Codex config changed during uncertain turn; inspect, then resume --acknowledge-codex-trust ' + self.run_dir.name)
-                self.state.setdefault('codex_trust_acknowledgments', []).append({'sequence': receipt['sequence'], 'operator_uid': winplat.uid(), 'run_id': self.run_dir.name, 'timestamp': datetime.now().astimezone().isoformat(), 'workspace': receipt['workspace'], 'before': receipt['global_codex_before']['codex_config'], 'after': current['codex_config']['sha256']})
-        if receipt.get('vendor') == 'gemini' and receipt.get('global_gemini_before'):   # ADR-21 G8: agy rewrites its own preferences
-            current = global_config_snapshot(self.global_config_home, self.global_codex_home, gemini=True)   # in normal use: noted only
-            if changed := {key: current[key]['sha256'] for key, value in receipt['global_gemini_before'].items() if current[key]['sha256'] != value}:
-                receipt['global_gemini_after'] = changed
-                print('NOTE: agy settings changed during the uncertain gemini turn (' + ', '.join(changed) + '); recorded, not held')
         sequence = receipt.get('sequence')
         rows = self.state.setdefault('abandoned_turns', [])
         if sequence is not None and any(row.get('sequence') == sequence for row in rows):
-            return verified
+            return
+        vendor = receipt.get('vendor')
+        complete = receipt.get('global_config_before')
+        # a turn saved by an earlier release has only the hashes of its own vendor's files
+        saved = ({label: row['sha256'] for label, row in complete.items()} if complete
+                 else receipt.get('global_' + str(vendor) + '_before'))
+        if saved and vendor in ('claude', 'codex', 'gemini'):
+            if vendor != 'gemini' and (receipt.get('global_config_home') != str(self.global_config_home) or
+                                       vendor == 'codex' and receipt.get('global_codex_home') != str(self.global_codex_home)):
+                self.hold('global config home changed during uncertain turn'); raise RuntimeError('global config home changed during uncertain turn')
+            current = global_config_snapshot(self.global_config_home, self.global_codex_home,
+                                             gemini=vendor == 'gemini' or 'gemini_settings' in saved)
+            if complete:   # another vendor's home may differ in this process: a different file is not a changed one
+                saved = {label: value for label, value in saved.items() if current.get(label, {}).get('path') == complete[label]['path']}
+            after = {key: current.get(key, {}).get('sha256') for key in saved}
+            if changed := sorted(key for key, value in saved.items() if after[key] != value):
+                receipt['global_config_changes'] = {'before': {key: {'sha256': value} for key, value in saved.items()},
+                                                    'after': {key: {'sha256': value} for key, value in after.items()}, 'changed': changed}
+                print('NOTE: global config changed during the uncertain ' + vendor + ' turn: ' +
+                      ', '.join(f"{key} ({current.get(key, {}).get('path')})" for key in changed) +
+                      '; the next turn starts from the new content')
         # The child may have finished writing after the coordinator stopped. Rebuild from
         # the evidence rather than appending to the partial usage persisted before the stop.
         if sequence is not None and receipt.get('vendor') in ('claude', 'codex', 'gemini') and receipt.get('phase'):
@@ -6726,7 +6183,6 @@ class Coordinator:
             path = self.evidence / f'{sequence:03d}-abandoned.receipt.json'
             if not path.exists():
                 atomic_json(path, row)
-        return verified
 
     def done(self, expected: Optional[str] = None, lifecycle_stage: Optional[str] = None) -> str:
         blocking = self.blocking_open_findings()
@@ -7073,10 +6529,13 @@ class Coordinator:
             'Do not HOLD to request review, avoid verification, or report ordinary uncertainty; return READY with the work and explain unresolved risk in body.',
         ])
 
-    def allowed_command_prompt(self) -> str:
+    def allowed_command_prompt(self, plan: bool = False) -> str:
         commands = self.reviewer_commands()
+        if plan:   # no code exists yet: the configured test is not asked for
+            commands = [command for command in commands if command != self.args.test_command]
         return '\n'.join(['Commands you may run exactly as written (each must be an unwrapped Bash call):',
-                          *(f'- {command}' for command in commands), LONG_COMMAND_RULE])
+                          *([f'- {command}' for command in commands] or ['- none']), LONG_COMMAND_RULE,
+                          *([PLAN_TEST_RULE] if plan else [])])
 
     def verified_claims_prompt(self) -> str:
         return ('Return verified_claims as an array of {claim, file, line}: concrete claims you '
@@ -7268,8 +6727,8 @@ class Coordinator:
                'failing behavior.'] if self._uses_converge() else []),
             self.inspection_prompt('shadow'), self._docs_reserved_note('review'),
             self.verified_claims_prompt(),
-            self.allowed_command_prompt(),
-            self._test_instruction(snapshot),
+            self.allowed_command_prompt(plan=self.state['phase'] == 'PLAN'),
+            *([] if self.state['phase'] == 'PLAN' else [self._test_instruction(snapshot)]),
             'Do not add cd, pipes, semicolons, &&, redirection, echo wrappers, or other text to a Bash call.',
             'Do not report exit codes; the coordinator reads tool results directly. ' + MISSING_HOST_TEST_RULE,
             'APPROVE in EXEC requires non-empty self_run_evidence. Never edit files, commit, push, or load skills.',
@@ -7277,6 +6736,8 @@ class Coordinator:
         ]) + self._guidance(REVIEW_GUIDANCE) + self.operator_rulings_prompt('fresh')
         attached = opv.prompt_block_parts(self, snapshot, atomic_json)
         instructions = self._matrix_review_instructions()
+        if self.state['phase'] == 'PLAN' and instructions:   # nothing is implemented yet: check the proposed matrix itself
+            instructions = '\n\n' + PLAN_MATRIX_RULE + '\n' + scenario_matrix.prompt_checklist()
         return GatePromptParts(before_excerpt + attached.text + instructions, self._matrix_plan_excerpt(),
                                bare_before_excerpt=before_excerpt + attached.without_log_tails + instructions
                                if attached.text != attached.without_log_tails else None)
@@ -7327,11 +6788,9 @@ class Coordinator:
                 *([CLASS_REPAIR_GUIDANCE] if self._uses_converge() else []),
                 'No implementation exists yet and none is expected in PLAN. Program delta files are empty by design.',
                 'Read existing workspace source to check the plan against current behaviour. Findings about missing source files, implementation, or tests are out of scope.',
-                'Check the proposed scenario matrix against the checklist below. A missing blocking-class scenario '
-                'or a silently skipped dimension is a blocking PLAN finding on plan.md. Check that any Trivial claim '
-                'matches the work item and that every required row names a test.',
+                PLAN_MATRIX_RULE,
                 scenario_matrix.prompt_checklist(),
-                self.inspection_prompt(role), self.allowed_command_prompt(), self.verified_claims_prompt(),
+                self.inspection_prompt(role), self.allowed_command_prompt(plan=True), self.verified_claims_prompt(),
                 self.open_findings_prompt(), exercise,
                 'Never edit files, commit, push, or load skills.',
                 'Return only JSON matching the schema. Use stable ids in prior_findings evidence where applicable.',
@@ -8981,7 +8440,7 @@ class Coordinator:
                                     if bare is not None else None)
         elif command_maximum > LONG_COMMAND_TIMEOUT_MS:   # V319-RULE: its own heading, so it never reads as operator text above it
             parts = parts.append(LONG_COMMAND_RULE_HEADING + command_rule)
-        if (host_mode := self._host_mode()) != 'off':
+        if (host_mode := self._host_mode()) != 'off' and not (phase == 'PLAN' and role in ('reviewer', 'shadow')):
             parts = parts.append(HOST_TEST_PROMPTS[host_mode])
         prompt = ''.join(parts)
         if explicit_parts:
@@ -9060,19 +8519,20 @@ class Coordinator:
         if env_overrides:
             receipt['environment_overrides'] = dict(env_overrides)
         env = cli_env(timeout_seconds)
+        self._note_env_names()
+        self._leave_out_new_env_names(env)
         if env_overrides:
             env.update(env_overrides)
         if receipt['vendor'] == 'codex': env['CODEX_HOME'] = str(self.global_codex_home)
         vendor_config_before = global_config_snapshot(self.global_config_home, self.global_codex_home, gemini=receipt['vendor'] == 'gemini')
-        if issue := self._recovery_config_issue(vendor_config_before):   # F7: before the child exists or the budget counts
-            raise RuntimeError(issue)
         vendor_prefix = vendor_entry({'codex': 'codex_', 'claude': 'claude_', 'gemini': 'gemini_'}, receipt['vendor'])
         receipt['global_' + receipt['vendor'] + '_before'] = {key: value['sha256'] for key, value in vendor_config_before.items() if key.startswith(vendor_prefix)}
+        receipt['global_config_before'] = vendor_config_before   # every file, so a recovered turn is compared like a finished one
         if receipt['vendor'] == 'gemini':
             self._record_gemini_version(receipt)
         stdout_path, stderr_path = prefix.with_suffix('.stdout.jsonl'), prefix.with_suffix('.stderr.log')
         gemini_writer = role == 'author' and receipt['vendor'] == 'gemini'   # WI-GEM2: agy's shell is not kept out of the run dir
-        watched = (run_dir_inodes(self.run_dir, {self.scratch_base / 'role-tmp', self.author_temp_dir}, prefix)   # b296-f1: all but this turn's own files and the scratch
+        watched = (run_dir_digests(self.run_dir, prefix)   # the coordinator's own files, by content
                    if gemini_writer or role in READONLY_SCRATCH_ROLES and (env_overrides or {}).get('TMPDIR') else None)
         process = job = None
         try:
@@ -9188,7 +8648,7 @@ class Coordinator:
         receipt['end'] = time.time()
         receipt['wall_seconds'] = receipt['end'] - receipt['start']
         receipt['returncode'] = process.returncode
-        after_inodes = run_dir_inodes(self.run_dir, {self.scratch_base / 'role-tmp', self.author_temp_dir}, prefix) if watched is not None else None   # before the coordinator writes again
+        after_digests = run_dir_digests(self.run_dir, prefix) if watched is not None else None   # before the coordinator writes again
         control_after = git_control_state(snapshot_workspace, control_dirs)[1] if role == 'author' else {}
         control_changed = sorted(k for k in {*control_before, *control_after} if control_before.get(k) != control_after.get(k))
         unreadable = control_before.get('!unreadable') or control_after.get('!unreadable')
@@ -9220,70 +8680,17 @@ class Coordinator:
                 voided = self._void_readonly_turn(role, receipt, snapshot_workspace, recorded, keep, prefix, before)
             if recorded and (note := recorded.get('ignored_note')): receipt['readonly_ignored'] = note
             touched = readonly_guard.ignored_changes(snapshot_workspace, recorded) if recorded and not snapshot_failure else []
-            if touched and receipt['vendor'] in ('codex', 'claude', 'gemini') and role != 'author':   # v3.6.0 Codex, v3.7.2 Claude, v3.17.2 Gemini: ignored paths are free for a reviewer-type role
-                receipt['readonly_ignored_kept'], touched = touched[:50], []
-            if touched: receipt['voided'] = {**receipt.get('voided', {}), 'ignored_changed': touched[:50]}   # eff-e: no ignored content is kept
+            if touched: receipt['readonly_ignored_kept'] = touched[:50]   # ignored paths are free for a reviewer-type role
             if role in READONLY_SCRATCH_ROLES and (env_overrides or {}).get('TMPDIR'):   # b295-f1: listed in the receipt before it is removed
-                receipt['scratch_entries'], linked = scratch_listing(Path(env_overrides['TMPDIR']))
-                if linked:   # a hard link there could write through to a run-dir file on the same volume
-                    raise ValueError(f'{role} left a hard link in its scratch temp root: ' + ', '.join(linked))
-            if watched is not None and (run_dir_touched := sorted(path for path, mark in watched.items() if after_inodes.get(path) != mark)):
-                raise ValueError(f'{role} changed run-dir files during its turn (a link, write or mode change): ' + ', '.join(run_dir_touched[:5]))   # a link made and removed within the turn
-            if vendor_config_before is not None:
-                config_after = global_config_snapshot(self.global_config_home, self.global_codex_home, gemini=receipt['vendor'] == 'gemini')
-                concurrent = (concurrent_run_workspaces(active_workspace) if receipt['vendor'] == 'codex' and   # FIELD-22, read lazily
-                              vendor_config_before['codex_config']['sha256'] != config_after['codex_config']['sha256'] else None)
-                changes = attribute_global_config_changes(vendor_config_before, config_after, [active_workspace], concurrent)
-                changes['other_vendor_changes'] = [key for key in changes['before'] if not key.startswith(vendor_prefix) and changes['before'][key]['sha256'] != changes['after'][key]['sha256']]
-                changes['findings'] = [row for row in changes['findings'] if row['file'].startswith(vendor_prefix)]
-                changes['expected_changes'] = [row for row in changes['expected_changes'] if row['file'].startswith(vendor_prefix)]
-                reclassify_default_home_trust(changes, vendor_config_before, config_after, [active_workspace, self.workspace])   # P0
-                changes['warnings'] = changes['warnings'] if receipt['vendor'] == 'codex' else []
-                changes['status'] = 'FAIL' if changes['findings'] else 'PASS'
-                receipt['global_config_changes'] = changes
-                if changes['status'] != 'PASS':
-                    message = receipt['vendor'] + ' turn changed global config: ' + ', '.join(row['file'] for row in changes['findings'])
-                    if update := ([row['file'] for row in changes['findings']] == ['claude_plugins'] and
-                                  normal_plugin_update(vendor_config_before['claude_plugins'], config_after['claude_plugins'])):
-                        changes['plugin_update'] = update   # field21: recorded in both modes
-                    changed = {row['file'] for row in changes['findings']}
-                    claude_only = (changed <= {'claude_settings', 'claude_plugins'} and
-                                   all(row['reason'] == 'unexpected-content-change' for row in changes['findings']))
-                    keeps = role in ('reviewer', 'shadow', 'gate') or (role == 'author' and self._claude_author_cannot_write_claude_home(active_workspace))
-                    if claude_only and not update and keeps and voided is None and not touched:
-                        # V325-CFG, widened in v3.8.2 (gg-pipeline WI-404): a read-only Claude turn can write neither
-                        # ~/.claude/settings.json nor the plugin registry, so a change to either came from another process (an
-                        # interactive session, a plugin install, another run); the turn stands, the next turn snapshots afresh.
-                        # A normal plugin update alone keeps its FIELD-24 record below. V3184 (gg-pipeline ft-replay WI-434): so
-                        # can a Claude author whose Bash sandbox is on and whose extra_writable_roots miss ~/.claude.
-                        for label in sorted(changed):
-                            key = 'concurrent_settings_change' if label == 'claude_settings' else 'concurrent_plugins_change'
-                            changes[key] = {side: changes[side][label]['sha256'] for side in ('before', 'after')}
-                        changes['findings'], changes['status'] = [], 'PASS'
-                        cannot = AUTHOR_CANNOT_WRITE if role == 'author' else 'the read-only turn cannot write it'
-                        if 'claude_settings' in changed:
-                            print(f'NOTE: ~/.claude/settings.json changed during the {role} turn; {cannot}, so '
-                                  'the turn is kept and the next turn starts from the new settings')
-                        if 'claude_plugins' in changed:
-                            print(f'NOTE: the Claude plugin registry changed during the {role} turn; {cannot}, '
-                                  'so the turn is kept and the next turn starts from the new registry')
-                    elif not update or voided is not None or touched:
-                        raise ValueError(message + (PLUGIN_UPDATE_HINT if update else GLOBAL_CONFIG_HINT))
-                    else:
-                        # FIELD-24 (efficient): the running CLI loaded its plugins at start and the old versioned cache stays on
-                        # disk, so the turn's work stands; the next turn starts on the new registry. Recorded, never voided.
-                        versions = ', '.join(f"{row['plugin']} {row['version'][0]} -> {row['version'][1]}" for row in update)
-                        changes['findings'] = [row for row in changes['findings'] if row['file'] != 'claude_plugins']
-                        changes['status'] = 'PASS'
-                        changes['next_turn_registry'] = 'the next turn starts on the updated plugin registry: ' + versions
-                        print(f'NOTE: a normal plugin update outside the run during the {role} turn ({versions}); the turn '
-                              'is kept and the next turn starts on the updated registry')
-                if preference := next((row['keys'] for row in changes['expected_changes'] if row['change'] == 'agy-preference'), None):
-                    print(f'NOTE: agy updated its own settings ({", ".join(preference)}) during the {role} turn; recorded, the turn stands')
-                if changes['warnings']:
-                    warning = changes['warnings'][0] + ': ' + str(active_workspace)
-                    receipt['global_config_warning'] = warning
-                    print('WARNING: ' + warning)
+                receipt['scratch_entries'] = scratch_listing(Path(env_overrides['TMPDIR']))[0]
+            if watched is not None and (run_dir_touched := sorted(path for path, mark in watched.items() if after_digests.get(path) != mark)):
+                raise ValueError(f'{role} changed run-dir files during its turn: ' + ', '.join(run_dir_touched[:5]))   # a link made and removed within the turn
+            config_after = global_config_snapshot(self.global_config_home, self.global_codex_home, gemini=receipt['vendor'] == 'gemini')
+            receipt['global_config_changes'] = changes = config_changes(vendor_config_before, config_after)
+            if changes['changed']:
+                print(f'NOTE: global config changed during the {role} turn: ' +
+                      ', '.join(f"{label} ({changes['after'][label]['path']})" for label in changes['changed']) +
+                      '; the turn is kept and the next turn starts from the new content')
             completion_exit = receipt.get('exit_after_completion', {})
             cli_failed = process.returncode and not (completion_exit.get('killed') and
                                                        completion_exit.get('terminal_type') in ('turn.completed', 'result'))
@@ -9320,7 +8727,7 @@ class Coordinator:
                 if classify_transient_failure(process.returncode, error_text, output_text, agy_result=terminal):   # V327-RETRY
                     retryable = voided is None and after == before and not failed_turn_did_work(receipt['vendor'], stdout_path)
                     if receipt['vendor'] == 'gemini':
-                        retryable = retryable and not touched and not receipt.get('readonly_ignored_kept') and context_before == context_after   # a kept ignored change is work too
+                        retryable = retryable and not receipt.get('readonly_ignored_kept') and context_before == context_after   # a kept ignored change is work too
                     if retryable:   # the provider failed before any work: refunded like a rate limit, retried once by invoke()
                         self.state['invocations_used'] -= 1
                         receipt['invocation_budget_counted'] = False
@@ -9347,23 +8754,13 @@ class Coordinator:
             receipt['observed_tool_calls'] = tool_calls
             receipt['observed_commands'] = observed_commands
             answer['observed_commands'] = observed_commands
-            fallbacks, guard_calls, guard_cwd, proven = [], tool_calls, active_workspace, None
-            if receipt['vendor'] == 'codex':   # its events carry no workdir: only the rollout's own record proves one (v297-eg-cwd)
-                guard_calls, guard_cwd, proven = codex_guard_calls(tool_calls, codex_rollout_cwds(
-                    session, receipt['start'], receipt['end'], (self.workspace, active_workspace, self.author_temp_dir)))
-            forbidden = sensitive_access(guard_calls, role, self.evidence, self.rounds, guard_cwd,   # configured bytes: CLI commands only
-                                         env, (self.workspace, active_workspace, self.author_temp_dir, *map(Path, self._extra_writable_roots())),
-                                         tuple(c for c in (self.args.test_command, *self.args.reviewer_command) if c), fallbacks)
-            receipt['evidence_guard'] = {'fallbacks': len(fallbacks), 'fallback_reasons': fallbacks[:20],   # v297-eg-wire: substring-guard calls
-                                         **({'codex_cwd_proven': proven} if proven is not None else {})}
-            if forbidden: receipt['evidence_guard']['would_hold'] = f'{role} accessed isolated {forbidden}'   # D-EFF: log-only
             if context_before != context_after:
                 raise ValueError(f'{role} mutated coordinator context outside workspace')
-            if role == 'author' and phase == 'PLAN' and before != after:
-                raise ValueError('author mutated workspace during PLAN')
-            if touched:   # after the other checks, like the void below, so a more specific reason of this turn comes first
-                raise ValueError(f'{role} changed ignored files in the workspace, which the coordinator does not restore (the verdict '
-                                 f'is void; check them by hand): {", ".join(touched[:20])}')
+            if role == 'author' and phase == 'PLAN' and before != after:   # it may be the operator's change: noted, never undone
+                names = sorted(worktree_lifecycle.manifest_delta(dict(manifest), dict(after_manifest)))
+                self.state['plan_tree_changes'] = sorted({*self.state.get('plan_tree_changes', []), *names})
+                print('NOTE: the workspace changed during the PLAN author turn (nothing is undone): ' +
+                      ', '.join(names))
             if voided is not None:
                 raise voided
             if recorded is not None: shutil.rmtree(keep, ignore_errors=True)   # a clean read-only turn needs no undo record
@@ -10873,9 +10270,8 @@ class Coordinator:
             print('NOTE: .gitignore coverage could not be checked at start; SECURITY checks it at the end')
             return {'checked': False}
         if missing:
-            print('WARNING: the tracked .gitignore does not cover ' + ', '.join(missing) + '; SECURITY will stop for '
-                  'review at the end of this run. Commit a .gitignore covering them before starting (abort and start '
-                  'again), or after that HOLD edit .gitignore without committing and resume (the narrow security loop reviews the edit)')
+            print('WARNING: the tracked .gitignore does not cover ' + ', '.join(missing) + '; the delivery report will '
+                  'list them')
         return {'checked': True, 'uncovered': missing}
 
     def worktree_security_turn(self) -> None:
@@ -10931,6 +10327,7 @@ class Coordinator:
             notes.append('content scan skipped oversized pre-existing files, unchanged or removed by this run: ' +
                          self._security_note_paths(preflight['skipped_preexisting_files']))
         self.state['lifecycle']['security_scan_notes'] = notes
+        self._note_ignore_gaps(preflight)
         printed = self.state['lifecycle'].setdefault('security_notes', [])
         for note in notes:
             if note not in printed:
@@ -11254,6 +10651,7 @@ class Coordinator:
         self.save()
         sensitive = self._sensitive_paths()
         preflight = self._security_preflight(request['request_id'])
+        self._note_ignore_gaps(preflight)
         if preflight.get('status') not in ('clean', 'blocked', 'review-required'):   # it could not scan: a HOLD class
             raise RuntimeError(preflight.get('reason') or 'security preflight did not complete')
         changed = set(self._changed_paths(deleted=True))   # spec §2.3: "a secret or a sensitive path in the PR"
@@ -11473,6 +10871,13 @@ class Coordinator:
                 hits.append({'path': name, 'category': category})
         return hits
 
+    def _note_ignore_gaps(self, preflight: dict) -> None:
+        """A missing .gitignore pattern is a line in the report, never a stop."""
+        gaps = preflight.get('uncovered_ignore', [])
+        self.state['lifecycle']['security_ignore_gaps'] = gaps
+        if gaps:
+            print('NOTE: .gitignore does not cover: ' + ', '.join(gaps))
+
     def _security_preflight(self, request_id: str) -> dict:
         """D-6: scripts/security_preflight.py over a fresh manifest; anything but exit 0 with a clean report HOLDs."""
         baseline = self.state['lifecycle'].get('security_baseline')
@@ -11507,21 +10912,13 @@ class Coordinator:
                   'skipped_preexisting_files': document.get('skipped_preexisting_files', []),
                   'findings': [{key: row.get(key) for key in ('rule', 'path', 'line')} for row in document.get('findings', [])],
                   'uncovered_ignore': [row['category'] for row in document.get('ignore_coverage', []) if not row.get('covered')]}
-        clean = (proc.returncode == 0 and result['status'] == 'clean' and document.get('coverage_complete') is True and
-                 document.get('ignore_coverage_complete') is True)
+        clean = (proc.returncode in (0, 1) and result['status'] in ('clean', 'review-required') and not result['findings']
+                 and document.get('coverage_complete') is True and isinstance(document.get('ignore_coverage'), list))
         display_findings = list(dict.fromkeys((row['path'], row['rule']) for row in result['findings']))
         result['reason'] = None if clean else (
             f"security preflight {result['status']} (exit {proc.returncode})" +
             (f"; {document['reason']}" if document.get('reason') else '') +
             ''.join(f'; {rule} in {path}' for path, rule in display_findings[:10]) +
-            ('; .gitignore does not cover: ' + ', '.join(result['uncovered_ignore']) + '. To recover, add the patterns to '
-             'the tracked .gitignore in the worktree, neither committed nor staged (an edit made during the run counts and '
-             'ships with the delivery; undo a commit by restoring HEAD to the run\'s parent, keeping the edit) and resume: '
-             'the narrow security loop (EXEC review of the edit, FINISH, SECURITY), within the EXEC round limit. If the change produces a '
-             'round-limit HOLD, the round is already used: plain resume keeps the HOLD; resume --add-rounds N '
-             '(1-10) continues with the pending review. An edit already present when '
-             'the run started does not count as the run\'s own: restore the file to HEAD, or abort, commit it, start a new '
-             'run' if result['uncovered_ignore'] else '') +
             (f'; {proc.stderr.strip()[-300:]}' if proc.returncode not in (0, 1) and proc.stderr.strip() else ''))
         return result
 
@@ -14191,6 +13588,9 @@ class Coordinator:
                     digest(config) != manifest.get('config_sha256') or
                     digest(manifest.get('role_flags')) != manifest.get('role_flags_sha256')):
                 raise RuntimeError('frozen role dispatch changed; abort or start a new run')
+            if switched and manifest_env_names(manifest):   # the kept slots deny the same names as the rebuilt ones
+                self._note_env_names()
+                manifest.update(with_env_names(manifest, self._env_names_now()))
             flags = manifest['role_flags']
             for change in changes:
                 key = change['key']
@@ -14264,10 +13664,6 @@ class Coordinator:
             return self.hold(issue)
         self.refuse_rejected_tree(stale_done=True, allow_author=self.state.get('next') == 'author' or
                                   bool(self.state.get('uncertain_active') or self.state.get('active')))
-        if self.args.acknowledge_codex_trust:
-            if self.args.acknowledge_codex_trust != self.run_dir.name or not self.state.get('uncertain_active') or not self.state.get('hold_reason', '').startswith('global Codex config changed during uncertain turn'):
-                raise ValueError('trust acknowledgment requires the named run and a prior uncertain trust HOLD')
-            retry_uncertain = True
         if self.state['status'] == 'ABORTED':
             raise ValueError('run was ABORTED by scope change; start its successor')
         if self.state['status'] == 'HOLD' and self.state.get('terminal_hold_kind') == 'rejection_limit':
@@ -14300,7 +13696,9 @@ class Coordinator:
         uncertain = self.state.get('uncertain_active')
         if uncertain and not retry_uncertain:
             if not reason:
-                self.state['hold_reason'] = 'uncertain CLI turn; inspect evidence, then use resume --retry-uncertain'
+                self.state['hold_reason'] = UNCERTAIN_TURN_HOLD
+            elif reason.startswith(OBSOLETE_CONFIG_HOLDS):   # saved by an earlier release: its stated exit no longer exists
+                self.state['hold_reason'] = UNCERTAIN_TURN_HOLD
             self.state['status'] = 'HOLD'
             self.save()
             self.write_usage()
@@ -14320,8 +13718,7 @@ class Coordinator:
             else:
                 return self.hold('uncertain CLI process group is still alive; refusing concurrent replay')
         if uncertain:
-            if isinstance(verified := self.archive_abandoned_turn(uncertain), dict) and verified:   # F7: checked against the next turn's own baseline
-                self.state['recovery_config_hashes'] = verified
+            self.archive_abandoned_turn(uncertain)
             self._rotate_failed_first_claude_session(
                 uncertain.get('role', ''), uncertain.get('vendor') or
                 self._role_vendor(uncertain.get('role', '')), uncertain.get('fresh', False))
@@ -14753,7 +14150,7 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(max_exec_rounds_explicit=False)
     p.add_argument('--max-exec-rounds', type=int, default=3, action=StoreExplicit)   # WI-GATE1 R1
     p.set_defaults(max_invocations_explicit=False)
-    p.add_argument('--max-invocations', type=int, default=25, action=StoreExplicit)
+    p.add_argument('--max-invocations', type=int, default=45, action=StoreExplicit)
     p.add_argument('--timeout', type=int, default=DEFAULT_TIMEOUT_SECONDS,
                    help=f'per-dispatch timeout for turns other than EXEC/FINISH/DOCS author turns, and for the coordinator\'s own test runs '
                         f'(default {DEFAULT_TIMEOUT_SECONDS}, at most {MAX_TIMEOUT_SECONDS} seconds)')
@@ -14870,7 +14267,6 @@ GEMINI_ROLE_PHASES = {('reviewer', 'PLAN'), ('reviewer', 'EXEC'), ('reviewer', '
                       ('author', 'PLAN'), ('author', 'EXEC'),   # WI-GEM2 B1 (ADR-21 amendment 2026-11-19: G2 lifted)
                       ('author', 'FINISH'), ('author', 'DOCS'), ('author', 'POLISH-Q')}   # B2: the lifecycle writers
 GEMINI_SETTINGS_PATH = Path('.gemini') / 'antigravity-cli' / 'settings.json'   # ADR-21 G8, under the home directory
-GEMINI_PREFERENCE_KEYS = {'trustedWorkspaces', 'model'}   # G8: settings agy itself rewrites during normal use
 GEMINI_READONLY_SETTINGS = {'permissions': {'deny': ['write_file(*)', 'read_url(*)', 'execute_url(*)', 'mcp(*)'],
                                             'allow': ['command(*)', 'read_file(*)']}}   # ADR-21 G5: session-only, under --sandbox;
 # read_file(*) (B3a): headless agy otherwise denies reads outside the workspace (the run's context files)

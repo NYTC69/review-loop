@@ -19,10 +19,6 @@ _HELPERS = ('setUp', 'tearDown', '_assert_no_real_provider_cli', '_guarded_test_
             'fake_claude_cli', 'command', 'run_coordinator', 'coordinator')
 
 
-def trust(path):
-    return '[projects.' + json.dumps(str(path)) + ']\ntrust_level = "trusted"\n'
-
-
 class PluginBundleScopeTests(unittest.TestCase):
     def inspect(self, config_text):
         with tempfile.TemporaryDirectory(dir=sth.test_temp_root()) as directory:
@@ -110,86 +106,6 @@ class CodexDispatchTests(unittest.TestCase):
         with patch.object(co, '_codex_command', return_value=['codex', 'exec', '-']), \
                 self.assertRaisesRegex(RuntimeError, 'Codex argv lacks -c features.plugins=false'):   # fail closed at dispatch
             co._invoke_once('reviewer', 'PLAN', co._review_prompt('reviewer', 'snapshot'), rc.review_schema())
-
-class TrustAttributionTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(dir=sth.test_temp_root())
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
-
-    def git(self, cwd, *args):
-        subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.test', *args], cwd=cwd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-
-    def attribute(self, before, after, workspaces):
-        return rc._only_codex_workspace_trust_append({'raw': before}, {'raw': after}, workspaces)
-
-    def test_a_new_block_before_a_later_table_is_attributed_even_with_an_older_trust_block(self):
-        ws = self.root / 'ws'
-        ws.mkdir()
-        old = '[projects."/old"]\ntrust_level = "trusted"\n'
-        before = 'model = "x"\n\n' + old + '\n[features]\nplugins = false\n'
-        after = 'model = "x"\n\n' + old + '\n' + trust(ws) + '\n[features]\nplugins = false\n'
-        self.assertEqual(self.attribute(before, after, [ws]), [str(ws)])
-        self.assertEqual(self.attribute(before, after.replace('plugins = false', 'plugins = true'), [ws]), [])
-        self.assertEqual(self.attribute(before, after.replace('model = "x"', 'model = "y"'), [ws]), [])
-        self.assertEqual(self.attribute(before, after, [self.root / 'other']), [])
-        appended = before + '\n' + trust(ws)
-        self.assertEqual(self.attribute(before, appended, [ws]), [str(ws)])
-        self.assertEqual(self.attribute(before, appended + trust(ws), [ws]), [])      # a second copy of the block is a leftover
-
-    def test_a_block_that_adopts_the_keys_of_the_table_around_it_is_not_attributed(self):
-        ws = self.root / 'ws'
-        ws.mkdir()
-        before = '[hooks]\nenabled = true\n'
-        self.assertEqual(self.attribute(before, '[hooks]\n' + trust(ws) + 'enabled = true\n', [ws]), [])
-        self.assertEqual(self.attribute(before, before + trust(ws) + 'extra = 1\n', [ws]), [])
-
-    def test_two_workspaces_and_a_missing_before_file(self):
-        a, b = self.root / 'a', self.root / 'b'
-        a.mkdir(); b.mkdir()
-        self.assertEqual(self.attribute('', trust(a) + '\n' + trust(b), [a, b]), sorted([str(a), str(b)]))
-        self.assertEqual(self.attribute('', trust(a), [a, b]), [str(a)])
-
-    def test_a_linked_worktree_may_be_trusted_through_its_own_main_checkout_only(self):
-        main, other = self.root / 'main', self.root / 'other'
-        for repo in (main, other):
-            repo.mkdir()
-            self.git(repo, 'init', '-q')
-            (repo / 'f.txt').write_text('x\n')
-            self.git(repo, 'add', 'f.txt')
-            self.git(repo, 'commit', '-qm', 'c')
-        linked = self.root / 'linked'
-        self.git(main, 'worktree', 'add', '-q', str(linked))
-        before = 'model = "x"\n\n[features]\nplugins = false\n'
-        with_main = 'model = "x"\n\n' + trust(main) + '\n[features]\nplugins = false\n'
-        self.assertEqual(self.attribute(before, with_main, [linked]), [str(main)])
-        self.assertEqual(self.attribute(before, with_main, [other]), [])                  # not that workspace's repository
-        self.assertEqual(self.attribute(before, with_main.replace(str(main), str(self.root)), [linked]), [])   # a parent directory is not the main root
-        self.assertEqual(self.attribute(before, with_main.replace(str(main), str(other)), [linked]), [])
-        self.assertEqual(self.attribute(before, with_main, [main]), [str(main)])
-        config = self.root / 'config.toml'
-        config.write_text(with_main)
-        self.assertTrue(rc.trust_entry_only_since_hash(config, hashlib.sha256(before.encode()).hexdigest(), linked))
-        self.assertFalse(rc.trust_entry_only_since_hash(config, hashlib.sha256(before.encode()).hexdigest(), other))
-        config.write_text(trust(main))
-        self.assertTrue(rc.trust_entry_only_since_hash(config, None, linked))              # a missing file is an empty file
-
-    def test_only_a_linked_worktree_of_a_normal_checkout_has_a_main_root(self):
-        main = self.root / 'main'
-        main.mkdir()
-        self.git(main, 'init', '-q')
-        (main / 'f.txt').write_text('x\n')
-        self.git(main, 'add', 'f.txt')
-        self.git(main, 'commit', '-qm', 'c')
-        sub = main / 'sub'
-        sub.mkdir()
-        bare = self.root / 'bare.git'
-        self.git(self.root, 'clone', '-q', '--bare', str(main), str(bare))
-        from_bare = self.root / 'from-bare'
-        self.git(bare, 'worktree', 'add', '-q', str(from_bare))
-        self.assertEqual(rc._codex_trust_paths(sub), [str(sub)])             # a subdirectory is not a linked worktree
-        self.assertEqual(rc._codex_trust_paths(from_bare), [str(from_bare)])   # the common dir of a bare repository is not `.git`
-        self.assertEqual(rc._codex_trust_paths(self.root / 'missing'), [str(self.root / 'missing')])
 
 class ClaudeCcWritesTests(unittest.TestCase):
 

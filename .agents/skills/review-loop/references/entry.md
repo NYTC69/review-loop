@@ -44,7 +44,7 @@ absent; nothing falls back (there is no legacy route). A failed check refuses: p
 - Codex home: `${CODEX_HOME:-$HOME/.codex}` (PowerShell: `$env:CODEX_HOME`, else `$HOME\.codex`) is not an existing directory → refused with the
   coordinator's CODEX_HOME reason.
 - Questions and host setup (run directory, `WORKITEM.md`, loading the shared contract, the plugin-version floor):
-  the paired-session skill asks its own stage A questions (dedicated worktree, test command and its shape; under
+  the paired-session skill asks its own stage A questions (the test command and its shape; under
   `--handsfree` or `handsfree: true` nobody answers, so any such question fails) and reports a failure as
   `stage A failure: <reason>`, which this entry prints as the refusal above.
 From the first `bin/paired-session` command on, every refusal or HOLD is reported verbatim and never falls back to legacy.

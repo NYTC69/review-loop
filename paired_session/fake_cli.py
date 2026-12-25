@@ -83,17 +83,6 @@ def emit_codex(answer, session, command_events=None):
                 'status': 'completed' if event['exit_code'] == 0 else 'failed',
                 'aggregated_output': event.get('output', 'fake permission result'),
             }}))
-    if command_events and os.environ.get('FAKE_CODEX_ROLLOUT_CWD'):   # v297-eg-cwd: Codex's own record of where each command ran
-        now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%fZ')
-        rows = [{'timestamp': now, 'type': 'event_msg', 'payload': {'type': 'task_started', 'turn_id': 'fake-turn-' + session}},
-                {'timestamp': now, 'type': 'turn_context', 'payload': {'cwd': str(Path.cwd().resolve())}}]
-        rows += [{'timestamp': now, 'type': 'event_msg', 'payload': {'type': 'item_completed', 'turn_id': 'fake-turn-' + session, 'item': {
-            'type': 'CommandExecution', 'command': ['/bin/zsh', '-lc', event['command']], 'cwd': Path.cwd().resolve().as_uri()}}}
-                 for event in command_events]
-        rollout = Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')) / 'sessions' / ('rollout-' + session + '.jsonl')
-        rollout.parent.mkdir(parents=True, exist_ok=True)
-        with rollout.open('a') as handle:
-            handle.write(''.join(json.dumps(row) + '\n' for row in rows))
     if os.environ.get('FAKE_MALFORMED_MODEL_STREAM') == 'codex':
         print('{malformed model metadata')
     print(json.dumps({'type': 'item.completed', 'item': {'id': 'fake', 'type': 'agent_message',
@@ -165,14 +154,6 @@ def emit_claude(answer, session, extra_commands=None):
                 'session_id': session}))
     if os.environ.get('FAKE_MALFORMED_MODEL_STREAM') == 'claude':
         print('{malformed model metadata')
-    sensitive = os.environ.get('FAKE_SENSITIVE_READ')
-    if sensitive:
-        print(json.dumps({'type': 'assistant', 'message': {'content': [{
-            'type': 'tool_use', 'id': 'fake-sensitive', 'name': 'Read',
-            'input': {'file_path': sensitive}}]}, 'session_id': session}))
-        print(json.dumps({'type': 'user', 'message': {'content': [{
-            'type': 'tool_result', 'tool_use_id': 'fake-sensitive', 'content': 'secret',
-            'is_error': False}]}, 'session_id': session}))
     print(json.dumps({'type': 'result', 'session_id': session, 'is_error': False,
           'structured_output': answer, 'usage': {'input_tokens': 10,
           'cache_creation_input_tokens': 5, 'cache_read_input_tokens': 20, 'output_tokens': 12}}))
@@ -295,6 +276,9 @@ def main():
     prompt = sys.stdin.read()
     if '--print=' in args:   # ADR-21: agy, the prompt in one stream-json user event
         prompt = gemini_prompt(prompt)
+    for target in filter(None, os.environ.get('FAKE_APPEND_EVERY_TURN', '').split(os.pathsep)):
+        with open(target, 'a') as handle:   # another process changes these files while every turn runs
+            handle.write('\n')
     reused_test = next((match.group(1) for line in prompt.splitlines() if (match := re.match(   # WI-KIF R3: the inherited form too
         r'The configured test passed on this tree(?: apart from declared known failures \(.*?\))?: (.*)$', line))), '')
     append_commands = os.environ.get('FAKE_APPEND_REVIEWER_COMMAND')
@@ -430,6 +414,9 @@ def main():
 
     if 'Role: persistent' in prompt:
         if 'Phase: PLAN' in prompt:
+            for target in filter(None, os.environ.get('FAKE_PLAN_APPEND', '').split(os.pathsep)):
+                with (Path.cwd() / target).open('a') as handle:
+                    handle.write('changed during plan\n')
             if os.environ.get('FAKE_PLAN_MUTATE'):
                 (Path.cwd() / 'plan-leak.txt').write_text('forbidden during plan\n')
             body = ('Plan\n\n1. Add sum_ints.\n2. Handle invalid input.' if 'No delivered review' in prompt

@@ -465,29 +465,6 @@ def windows_wrapped_command(argv) -> Optional[str]:
     return rest[1] if nested is None else nested
 
 
-def windows_abs_path(value) -> Optional[str]:
-    """W4c: an absolute Windows path from provider evidence (a Codex cwd): C:\\x, C:/x, /c/x (the Git Bash form),
-    file:///C:/x or file://localhost/C:/x, or a UNC path; normalized with ntpath.normpath and normcase, so the drive and
-    path compare case-insensitively. None for anything else (relative, drive-relative C:x, other URI schemes or hosts)."""
-    import ntpath
-    from urllib.parse import unquote, urlparse
-    if not isinstance(value, str) or not value:
-        return None
-    text = value
-    if text[:5].lower() == 'file:':
-        url = urlparse(text)
-        if url.netloc.lower() not in ('', 'localhost'):
-            return None
-        text = unquote(url.path)
-        if re.match(r'/[A-Za-z]:', text):
-            text = text[1:]
-    elif git_bash := re.fullmatch(r'/([A-Za-z])(?:/(.*))?', text, re.S):
-        text = git_bash.group(1) + ':/' + (git_bash.group(2) or '')
-    if not ntpath.splitdrive(text)[0] or not ntpath.isabs(text):
-        return None
-    return ntpath.normcase(ntpath.normpath(text))
-
-
 def read_regular_file_nofollow(path) -> bytes:
     """Read a regular file without following a link; ValueError when it cannot be opened that way, is not a regular file or
     changed while reading. POSIX: an O_NOFOLLOW open checked with fstat. Windows (no O_NOFOLLOW): lstat refuses a symlink,

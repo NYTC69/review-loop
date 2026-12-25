@@ -256,59 +256,6 @@ class RealCoordinatorTests(unittest.TestCase):
         co.state['lifecycle'] = rc.worktree_lifecycle.initial(co.state['item_uuid'], co.state['base_commit'])
         co._verify_frozen_role_dispatch()   # ADR-11: the worktree lifecycle accepts the real-EXEC author TMP
 
-    def test_global_hash_attribution_accepts_only_trust_and_last_updated_autochanges(self):
-        home = self.root / 'global-state'
-        (home / '.codex').mkdir(parents=True)
-        (home / '.claude' / 'plugins').mkdir(parents=True)
-        config = home / '.codex' / 'config.toml'
-        settings = home / '.claude' / 'settings.json'
-        plugins = home / '.claude' / 'plugins' / 'installed_plugins.json'
-        config.write_text('model = "gpt-6-luna"\n')
-        settings.write_text('{"theme":"dark"}\n')
-        plugins.write_text(json.dumps({'plugins': [{'name': 'compass', 'version': '0.6.1',
-                                                    'lastUpdated': 'before'}]}))
-        before = rc.global_config_snapshot(home)
-        workspace = self.workspace.resolve()
-        config.write_text(config.read_text() + f'\n[projects.{json.dumps(str(workspace))}]\n'
-                          'trust_level = "trusted"\n')
-        plugins.write_text(json.dumps({'plugins': [{'name': 'compass', 'version': '0.6.1',
-                                                    'lastUpdated': 'after'}]}))
-        after = rc.global_config_snapshot(home)
-
-        result = rc.attribute_global_config_changes(before, after, [workspace])
-
-        self.assertEqual(result['status'], 'PASS', result)
-        self.assertEqual({item['change'] for item in result['expected_changes']},
-                         {'trusted-probe-workspace-entry', 'plugin-lastUpdated'})
-        self.assertEqual(result['findings'], [])
-        self.assertIn('global config mutated by codex CLI trust persistence', result['warnings'])
-
-    def test_codex_trust_entry_inserted_between_tables_warns_and_other_edits_fail(self):
-        home = self.root / 'global-state-middle-trust'
-        (home / '.codex').mkdir(parents=True)
-        (home / '.claude' / 'plugins').mkdir(parents=True)
-        config = home / '.codex' / 'config.toml'
-        config.write_text('model = "gpt-6-sol"\n\n[hooks]\nenabled = true\n')
-        (home / '.claude' / 'settings.json').write_text('{}\n')
-        (home / '.claude' / 'plugins' / 'installed_plugins.json').write_text('{}\n')
-        before = rc.global_config_snapshot(home)
-        header = '[projects.' + json.dumps(str(self.workspace.resolve())) + ']\ntrust_level = "trusted"\n\n'
-        config.write_text('model = "gpt-6-sol"\n\n' + header + '[hooks]\nenabled = true\n')
-        result = rc.attribute_global_config_changes(before, rc.global_config_snapshot(home), [self.workspace])
-        self.assertEqual(result['status'], 'PASS', result)
-        self.assertEqual(result['warnings'], ['global config mutated by codex CLI trust persistence'])
-        self.assertNotEqual(result['before']['codex_config']['sha256'], result['after']['codex_config']['sha256'])
-        config.write_text(config.read_text().replace('enabled = true', 'enabled = false'))
-        changed = rc.attribute_global_config_changes(before, rc.global_config_snapshot(home), [self.workspace])
-        self.assertEqual(changed['status'], 'FAIL')
-        config.write_text('model = "gpt-6-sol"\n\n[hooks]\n' + header + 'enabled = true\n')
-        moved_key = rc.attribute_global_config_changes(before, rc.global_config_snapshot(home), [self.workspace])
-        self.assertEqual(moved_key['status'], 'FAIL')
-        config.write_text('model = "gpt-6-sol"\n\n' + header.split('trust_level')[0]
-                          + '[hooks]\nenabled = true\ntrust_level = "trusted"\n')
-        split_entry = rc.attribute_global_config_changes(before, rc.global_config_snapshot(home), [self.workspace])
-        self.assertEqual(split_entry['status'], 'FAIL')
-
     def test_relative_codex_home_is_refused_before_run_state(self):
         args = rc.parser().parse_args(self.command()[2:])
         with patch.dict(os.environ, {'CODEX_HOME': 'relative-home'}):
@@ -335,82 +282,7 @@ class RealCoordinatorTests(unittest.TestCase):
         self.assertEqual(result.returncode, 97)
         self.assertFalse(outside.exists())
 
-    def test_global_hash_attribution_flags_any_non_allowlisted_change(self):
-        cases = ('codex-config', 'claude-settings', 'plugin-version')
-        for case in cases:
-            with self.subTest(case=case):
-                home = self.root / ('global-state-' + case)
-                (home / '.codex').mkdir(parents=True)
-                (home / '.claude' / 'plugins').mkdir(parents=True)
-                config = home / '.codex' / 'config.toml'
-                settings = home / '.claude' / 'settings.json'
-                plugins = home / '.claude' / 'plugins' / 'installed_plugins.json'
-                config.write_text('model = "gpt-6-luna"\n')
-                settings.write_text('{"theme":"dark"}\n')
-                plugins.write_text(json.dumps({'plugins': [{'name': 'compass', 'version': '0.6.1',
-                                                            'lastUpdated': 'before'}]}))
-                before = rc.global_config_snapshot(home)
-                if case == 'codex-config':
-                    config.write_text('model = "gpt-6-astra"\n')
-                elif case == 'claude-settings':
-                    settings.write_text('{"theme":"light"}\n')
-                else:
-                    plugins.write_text(json.dumps({'plugins': [{'name': 'compass', 'version': '0.7.0',
-                                                                'lastUpdated': 'after'}]}))
-
-                result = rc.attribute_global_config_changes(before, rc.global_config_snapshot(home),
-                                                            [self.workspace])
-
-                self.assertEqual(result['status'], 'FAIL', result)
-                self.assertTrue(result['findings'])
-
-    def test_global_hash_attribution_handles_new_codex_config_and_rejects_bad_trust_entries(self):
-        home = self.root / 'global-state-new-codex-config'
-        (home / '.codex').mkdir(parents=True)
-        (home / '.claude' / 'plugins').mkdir(parents=True)
-        (home / '.claude' / 'settings.json').write_text('{}\n')
-        (home / '.claude' / 'plugins' / 'installed_plugins.json').write_text('{}\n')
-        before = rc.global_config_snapshot(home)
-        workspace = self.workspace.resolve()
-        config_path = home / '.codex' / 'config.toml'
-        header = '[projects.' + json.dumps(str(workspace)) + ']'
-        config_path.write_text(header + '\ntrust_level = "trusted"\n')
-        result = rc.attribute_global_config_changes(before, rc.global_config_snapshot(home), [workspace])
-        self.assertEqual(result['status'], 'PASS', result)
-
-        invalid_entries = (
-            '[projects."/tmp/not-the-probe"]\ntrust_level = "trusted"\n',
-            header + '\ntrust_level = "untrusted"\n',
-            header + '\ntrust_level = "trusted"\napproval_policy = "never"\n',
-        )
-        for index, addition in enumerate(invalid_entries):
-            with self.subTest(index=index):
-                case_home = self.root / f'global-state-bad-trust-{index}'
-                (case_home / '.codex').mkdir(parents=True)
-                (case_home / '.claude' / 'plugins').mkdir(parents=True)
-                (case_home / '.codex' / 'config.toml').write_text('model = "gpt-6-luna"\n')
-                (case_home / '.claude' / 'settings.json').write_text('{}\n')
-                (case_home / '.claude' / 'plugins' / 'installed_plugins.json').write_text('{}\n')
-                old = rc.global_config_snapshot(case_home)
-                (case_home / '.codex' / 'config.toml').write_text(
-                    (case_home / '.codex' / 'config.toml').read_text() + '\n' + addition)
-                changed = rc.global_config_snapshot(case_home)
-                self.assertEqual(rc.attribute_global_config_changes(old, changed, [workspace])['status'],
-                                 'FAIL')
-
-        separated_home = self.root / 'global-state-separated-trust-lines'
-        (separated_home / '.codex').mkdir(parents=True)
-        (separated_home / '.claude' / 'plugins').mkdir(parents=True)
-        config = separated_home / '.codex' / 'config.toml'
-        config.write_text('model = "gpt-6-luna"\n')
-        (separated_home / '.claude' / 'settings.json').write_text('{}\n')
-        (separated_home / '.claude' / 'plugins' / 'installed_plugins.json').write_text('{}\n')
-        before = rc.global_config_snapshot(separated_home)
-        config.write_text(header + '\nmodel = "gpt-6-luna"\n\ntrust_level = "trusted"\n')
-        after = rc.global_config_snapshot(separated_home)
-        self.assertEqual(rc.attribute_global_config_changes(before, after, [workspace])['status'], 'FAIL')
-
-    def test_product_codex_turn_warns_and_unrelated_global_change_holds(self):
+    def test_product_codex_turn_notes_a_global_config_change_and_goes_on(self):
         for unexpected in (False, True):
             with self.subTest(unexpected=unexpected):
                 self.run_dir = self.root / ('product-global-' + str(unexpected).lower())
@@ -418,16 +290,8 @@ class RealCoordinatorTests(unittest.TestCase):
                 run_env = {**base_env, **({'FAKE_CODEX_UNEXPECTED_GLOBAL_CHANGE': '1'} if unexpected else {})}
                 run = subprocess.run(self.command('--exercise-revisions', '--gate-vendor', 'claude'), cwd=self.root, env=run_env,
                     text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                state = json.loads((self.run_dir / 'state.json').read_text())
-                if unexpected:
-                    self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
-                    self.assertEqual(state['status'], 'HOLD')
-                    self.assertIn('global config', state['hold_reason'])
-                else:
-                    self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-                    self.assertIn('global config mutated by codex CLI trust persistence', run.stdout)
-                    self.assertTrue(any(str(self.workspace) in row.get('global_config_warning', '')
-                                        for row in state['turns']))
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                self.assertIn('NOTE: global config changed during', run.stdout)
 
     def test_codex_capability_config_prevents_dispatch(self):
         use_lifecycle_on(self, self)
@@ -833,7 +697,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertEqual(receipt['returncode'], -9)
         self.assertTrue(receipt['exit_after_completion']['killed'])
         self.assertIn('snapshot_after', receipt)
-        self.assertEqual(receipt['global_config_changes']['status'], 'PASS')
+        self.assertEqual(receipt['global_config_changes']['changed'], [])
         self.assertTrue(receipt['invocation_budget_counted'])
 
     def test_failed_terminal_kill_retains_exit_failure_classification(self):
@@ -864,7 +728,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
                     transient.assert_called_once()
                 receipt = json.loads((co.evidence / '001-plan-author.receipt.json').read_text())
                 self.assertIn('snapshot_after', receipt)
-                self.assertEqual(receipt['global_config_changes']['status'], 'PASS')
+                self.assertEqual(receipt['global_config_changes']['changed'], [])
 
     def test_role_wait_baseexception_closes_stdin_after_reaping(self):
         co = self.coordinator()
@@ -2547,15 +2411,15 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         original = co.state['sessions']['author']
         co.state['started']['author'] = True
         co.save()
-        with patch.dict(os.environ, {'FAKE_PLAN_MUTATE': '1'}):
-            with self.assertRaisesRegex(RuntimeError, 'mutated workspace during PLAN'):
+        with patch.dict(os.environ, {'FAKE_CLAUDE_MODEL': 'claude-other-9'}):
+            with self.assertRaisesRegex(RuntimeError, 'model identity mismatch'):
                 co._invoke_once('author', 'PLAN', 'Role: persistent. Phase: PLAN.', {})
         failed_receipt = json.loads((co.evidence / '001-plan-author.receipt.json').read_text())
         self.assertTrue(failed_receipt['error'])
         resume_index = failed_receipt['command'].index('--resume')
         self.assertEqual(failed_receipt['command'][resume_index:resume_index + 2], ['--resume', original])
         self.assertNotIn('--session-id', failed_receipt['command'])
-        with patch.dict(os.environ, {'FAKE_PLAN_MUTATE': ''}):
+        with patch.dict(os.environ, {'FAKE_CLAUDE_MODEL': ''}):
             co._invoke_once('author', 'PLAN', 'Role: persistent. Phase: PLAN.', {})
         state = json.loads(co.state_path.read_text())
         self.assertEqual(state['sessions']['author'], original)
@@ -2848,12 +2712,6 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         prior = rc.review_schema()['properties']['prior_findings']['items']
         self.assertEqual(prior['properties']['disposition']['enum'],
                          ['fixed', 'still_open', 'withdrawn'])
-
-    def test_sensitive_shadow_and_adversarial_paths_are_rejected(self):
-        for filename in ('07-shadow-approve.md', '11-adversarial-approve.md'):
-            calls = [{'tool': 'Read', 'input': {'file_path': str(self.run_dir / 'rounds' / filename)}}]
-            self.assertIsNotNone(rc.sensitive_access(calls, 'reviewer', self.run_dir / 'evidence',
-                                                     self.run_dir / 'rounds'))
 
     def test_claude_readonly_command_has_restricted_allowlist(self):
         args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
@@ -4950,116 +4808,12 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertIn('process existence cannot be verified', co.state['hold_reason'])
         self.assertIn('operator/manual resolution', co.state['hold_reason'])
 
-    def test_uncertain_codex_turn_refuses_global_config_change_before_replay(self):
-        use_lifecycle_on(self, self)
-        config = self.test_home / '.codex/config.toml'
-        original = config.read_bytes()
-        for action in ('resume',):
-            with self.subTest(action=action):
-                config.write_bytes(original)
-                self.run_dir = self.root / ('uncertain-global-' + action)
-                co = self.coordinator()
-                receipt = {'sequence': 1, 'pid': 43212, 'role': 'author', 'vendor': 'codex',
-                           'phase': 'EXEC',
-                           'global_codex_before': {'codex_config': hashlib.sha256(original).hexdigest()}}
-                co.state['uncertain_active'] = receipt
-                co.save()
-                config.write_bytes(original + b'\n[unexpected]\nflag = true\n')
-                with patch('os.killpg', side_effect=ProcessLookupError):
-                    with self.assertRaisesRegex(RuntimeError, 'global Codex config changed during uncertain turn'):
-                        co.resume(retry_uncertain=True)
-                self.assertEqual(co.state['status'], 'HOLD')
-                self.assertEqual(co.state['uncertain_active'], receipt)
-                self.assertEqual(co.state.get('abandoned_turns', []), [])
-        config.write_bytes(original)
-
-    def test_operator_acknowledges_only_trust_only_change_after_uncertain_hold(self):
-        config = self.test_home / '.codex/config.toml'
-        original = config.read_bytes()
-        for unrelated in (False, True):
-            with self.subTest(unrelated=unrelated):
-                config.write_bytes(original)
-                self.run_dir = self.root / ('ack-trust-' + str(unrelated).lower())
-                co = self.coordinator()
-                receipt = {'sequence': 1, 'pid': 987654321, 'role': 'author', 'vendor': 'codex',
-                           'phase': 'EXEC', 'workspace': str(self.workspace),
-                           'global_codex_home': str(co.global_codex_home),
-                           'global_config_home': str(co.global_config_home),
-                           'global_codex_before': {'codex_config': hashlib.sha256(original).hexdigest()}}
-                co.state['uncertain_active'] = receipt; co.save()
-                entry = ('\n[projects.' + json.dumps(str(self.workspace)) + ']\ntrust_level = "trusted"\n').encode()
-                config.write_bytes(original + entry + (b'\n[other]\nflag = true\n' if unrelated else b''))
-                with patch('os.killpg', side_effect=ProcessLookupError):
-                    with self.assertRaisesRegex(RuntimeError, 'global Codex config changed'):
-                        co.resume(retry_uncertain=True)
-                self.assertIn('inspect, then resume --acknowledge-codex-trust', co.state['hold_reason'])
-                co.args.action = 'resume'; co.args.acknowledge_codex_trust = self.run_dir.name
-                with patch('os.killpg', side_effect=ProcessLookupError), patch.object(co, 'drive', return_value='ACTIVE'):
-                    if unrelated:
-                        with self.assertRaisesRegex(RuntimeError, 'global Codex config changed'): co.resume()
-                        self.assertFalse(co.state.get('codex_trust_acknowledgments'))
-                    else:
-                        self.assertEqual(co.resume(), 'ACTIVE')
-                        record = co.state['codex_trust_acknowledgments'][0]
-                        self.assertEqual((record['run_id'], record['operator_uid']), (self.run_dir.name, os.getuid()))
-                        self.assertEqual(record['workspace'], str(self.workspace))
-        config.write_bytes(original)
-
-    def test_trust_ack_rejects_table_rebinding_and_duplicate_header(self):
-        path = self.root / 'trust-boundary.toml'
-        header = '[projects.' + json.dumps(str(self.workspace)) + ']\ntrust_level = "trusted"\n'
-        before = 'model = "gpt-6-sol"\n\n[hooks]\nenabled = true\n'
-        digest = hashlib.sha256(before.encode()).hexdigest()
-        path.write_text('model = "gpt-6-sol"\n\n' + header + '\n[hooks]\nenabled = true\n')
-        self.assertTrue(rc.trust_entry_only_since_hash(path, digest, self.workspace))
-        path.write_text('model = "gpt-6-sol"\n\n[hooks]\n' + header + 'enabled = true\n')
-        self.assertFalse(rc.trust_entry_only_since_hash(path, digest, self.workspace))
-        old = before + '\n[projects.' + json.dumps(str(self.workspace)) + ']\ntrust_level = "untrusted"\n'
-        path.write_text(old + '\n' + header)
-        self.assertFalse(rc.trust_entry_only_since_hash(path, hashlib.sha256(old.encode()).hexdigest(), self.workspace))
-
-    def test_claude_uncertain_config_change_has_inspected_retry(self):
-        co = self.coordinator('--author-vendor', 'claude', '--reviewer-vendor', 'codex')
-        settings = self.test_home / '.claude/settings.json'
-        before = settings.read_bytes()
-        receipt = {'sequence': 1, 'pid': 987654321, 'role': 'author', 'vendor': 'claude',
-                   'phase': 'EXEC', 'global_config_home': str(co.global_config_home),
-                   'global_claude_before': {'claude_settings': hashlib.sha256(before).hexdigest()}}
-        co.state['uncertain_active'] = receipt; co.save()
-        settings.write_text('{"operator_change":true}\n')
-        with patch('os.killpg', side_effect=ProcessLookupError):
-            with self.assertRaisesRegex(RuntimeError, 'inspect, then resume --retry-uncertain'):
-                co.resume(retry_uncertain=True)
-        self.assertEqual(co.state['status'], 'HOLD')
-        co.args.action = 'resume'
-        with patch('os.killpg', side_effect=ProcessLookupError), patch.object(co, 'drive', return_value='ACTIVE'):
-            self.assertEqual(co.resume(retry_uncertain=True), 'ACTIVE')
-        self.assertEqual(co.state['abandoned_turns'][0]['global_claude_ack']['operator_uid'], os.getuid())
-        self.assertNotIn('claude_uncertain_config_change', co.state)
-
-    def test_uncertain_global_config_resume_cli_holds_without_traceback(self):
-        config = self.test_home / '.codex/config.toml'; original = config.read_bytes()
-        args = rc.parser().parse_args(self.command()[2:]); co = rc.Coordinator(args)
-        co.state['uncertain_active'] = {'sequence': 1, 'pid': 987654321, 'role': 'author',
-            'vendor': 'codex', 'phase': 'EXEC', 'workspace': str(self.workspace),
-            'global_codex_home': str(co.global_codex_home), 'global_config_home': str(co.global_config_home),
-            'global_codex_before': {'codex_config': hashlib.sha256(original).hexdigest()}}
-        co.save()
-        command = self.command(); command[2] = 'resume'; command.append('--retry-uncertain')
-        config.write_bytes(original + b'\n[unexpected]\nflag = true\n')
-        result = subprocess.run(command, cwd=self.root, text=True, capture_output=True)
-        self.assertEqual(result.returncode, 2)
-        self.assertIn('HOLD: global Codex config changed during uncertain turn', result.stdout)
-        self.assertNotIn('Traceback', result.stderr)
-        config.write_bytes(original)
-
     def test_codex_turn_records_concurrent_claude_change_without_holding(self):
         co = self.coordinator()
         with patch.dict(os.environ, {'FAKE_CODEX_TOUCH_CLAUDE_SETTINGS': '1'}):
             co._invoke_once('author', 'PLAN', 'Role: persistent codex implementer. Phase: PLAN.\n', rc.author_schema())
         turn = next(row for row in co.state['turns'] if row['vendor'] == 'codex')
-        self.assertEqual(turn['global_config_changes']['status'], 'PASS')
-        self.assertIn('claude_settings', turn['global_config_changes']['other_vendor_changes'])
+        self.assertIn('claude_settings', turn['global_config_changes']['changed'])
 
     def test_claude_turn_records_concurrent_codex_change_without_holding(self):
         co = self.coordinator()
@@ -5067,8 +4821,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         with patch.dict(os.environ, {'FAKE_CLAUDE_TOUCH_CODEX_CONFIG': '1'}):
             co._invoke_once('reviewer', 'PLAN', co._review_prompt('reviewer', 'snapshot'), rc.review_schema())
         turn = next(row for row in co.state['turns'] if row['vendor'] == 'claude')
-        self.assertEqual(turn['global_config_changes']['status'], 'PASS')
-        self.assertIn('codex_config', turn['global_config_changes']['other_vendor_changes'])
+        self.assertIn('codex_config', turn['global_config_changes']['changed'])
 
     def test_popen_failure_clears_known_unstarted_receipt_and_budget(self):
         args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
@@ -5300,16 +5053,6 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
                 self.assertTrue(all(len(t['answer']['reviewed_snapshot']) == 64 for t in reviews))
                 self.assertTrue(all(t['answer']['reviewed_snapshot'] == t['snapshot_before'] for t in reviews))
 
-    def test_persistent_reviewer_sensitive_path_access_is_logged(self):   # v3.7.0: the evidence guard only logs
-        secret = str(self.run_dir / 'evidence' / 'secret.json')
-        result = self.run_coordinator('--shadow', 'off', '--adversarial-gate', 'off',
-                                      env={'FAKE_SENSITIVE_READ': secret})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        self.assertTrue(any('accessed isolated evidence directory' in t.get('evidence_guard', {}).get('would_hold', '')
-                            for t in state['turns']))
-
-
     def test_lifecycle_gate_blocker_is_repaired_and_reviewed_without_a_second_gate(self):
         co = self.coordinator('--shadow', 'off', '--polish-round', 'off')
         co.state.update(phase='EXEC', next='gate', exec_rounds=1)
@@ -5475,13 +5218,12 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
                 if extra.exists():
                     extra.unlink()
 
-    def test_plan_author_cannot_mutate_workspace(self):
+    def test_a_plan_author_tree_change_is_noted_and_the_plan_stands(self):
         result = self.run_coordinator(env={'FAKE_PLAN_MUTATE': '1'})
-        self.assertEqual(result.returncode, 2)
+        self.assertNotIn('mutated workspace during PLAN', result.stdout)
+        self.assertIn('NOTE: the workspace changed during the PLAN author turn', result.stdout)
         state = json.loads((self.run_dir / 'state.json').read_text())
-        self.assertEqual(state['status'], 'HOLD')
-        self.assertIn('mutated workspace during PLAN', state['hold_reason'])
-
+        self.assertTrue(state['plan_tree_changes'])
 
     def test_stop_after_plan_holds_once_and_resume_enters_exec(self):
         for label, resume_flags in (('with-flag', ('--stop-after-plan',)), ('without-flag', ())):

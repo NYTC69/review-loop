@@ -131,18 +131,6 @@ class EfficientModeTests(unittest.TestCase):
                 self.assertNotIn('permission-probe', out)
                 self.assertNotIn('limited to the fake test harness', out)
 
-    def test_a_real_run_needs_no_probe_and_its_evidence_guard_only_logs(self):
-        for extra in ((), ('--strict',)):
-            with self.subTest(extra=extra):
-                self.other_run('guard-' + str(len(extra)))
-                secret = str(self.h.run_dir / 'evidence' / 'secret.json')
-                result = self.run_efficient('--shadow', 'off', '--adversarial-gate', 'off', *extra, env={'FAKE_SENSITIVE_READ': secret})
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                state = self.state()
-                self.assertNotIn('hold_reason', state)
-                held = [t['evidence_guard']['would_hold'] for t in state['turns'] if 'would_hold' in t.get('evidence_guard', {})]
-                self.assertTrue(held and all('accessed isolated evidence directory' in reason for reason in held), held)
-
     # --- categories A and B: kept ---------------------------------------------------------------------------------
     def test_every_role_keeps_its_sandbox_flags_in_efficient_mode(self):
         use_lifecycle_on(self, self.h)
@@ -179,10 +167,10 @@ class EfficientModeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('observed successful configured test command', self.state()['hold_reason'])
 
-    def test_a_global_config_change_holds_in_efficient_mode(self):
+    def test_a_global_config_change_is_noted_in_efficient_mode(self):
         result = self.run_efficient('--shadow', 'off', '--adversarial-gate', 'off', env={'FAKE_GLOBAL_CONFIG_WRITE': '1'})
-        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn('changed global config', self.state()['hold_reason'])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('NOTE: global config changed during', result.stdout)
 
     def test_a_waiver_flag_is_refused_as_a_removed_option(self):
         with patch.dict(os.environ, {'PAIRED_SESSION_INTERNAL_TEST_REMOVED_OPTIONS': '0'}):

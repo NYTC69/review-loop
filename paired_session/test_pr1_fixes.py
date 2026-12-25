@@ -10,7 +10,6 @@ import unittest
 import unittest.mock
 
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
-from paired_session import author_write_guard as guard
 from paired_session import candidate_tree as tree
 from paired_session import test_real_coordinator as trc
 from paired_session import timeout_scale as tsc
@@ -81,7 +80,6 @@ class WorkspaceGitHardeningTests(Fixture):
         self.assertIn('tracked.txt', (co.context / 'delta.patch').read_text())
 
     def test_one_shared_hardening_constant_feeds_every_workspace_git_helper(self):
-        self.assertIs(guard.GIT_NO_EXEC, tree.GIT_NO_EXEC)
         self.assertEqual(sorted(v.split('=')[0] for v in tree.GIT_NO_EXEC if v != '-c'),
                          ['core.fsmonitor', 'core.hooksPath', 'core.pager', 'core.sshCommand', 'diff.external'])
         self.assertEqual(tree.NO_EXT_DIFF, ('--no-ext-diff', '--no-textconv'))

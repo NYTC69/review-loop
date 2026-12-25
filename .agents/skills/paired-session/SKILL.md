@@ -178,7 +178,7 @@ A review-only request (the user asks to review an existing change, or the review
 a code target) follows the shared contract's review-only entry: add `--review-only` (and
 `--base "$BASE"` only when the user named a base) to the invocation.
 The workspace is the worktree that holds the change (normally the current checkout). Do not
-create or switch to a dedicated worktree, and skip the Stage A dedicated-worktree question.
+create or switch to a dedicated worktree for it.
 Add `--auto-commit false` too when the review-loop entry handed it over.
 
 A review-pr handoff (from the Codex `review-pr` skill, or the user asks paired-session to review a PR or
@@ -208,8 +208,8 @@ legacy workflow was removed in v2.13.0.
 ## Operator commands
 
 Operator commands (`accept`, `reject`, `withdraw-findings`) follow the shared
-entry contract. At DONE, apply its default acceptance rule for routine skill and documentation
-changes and its manual sign-off exceptions. Run `withdraw-findings` only on the user's explicit decision
+entry contract. At DONE, apply its default acceptance rule (accept after the reviewer's approval
+and the gate's pass, and report it) and its exceptions. Run `withdraw-findings` only on the user's explicit decision
 naming the findings and a nonempty reason, never on the host's own judgment or
 in handsfree mode. Issue `--intent-only --finding ID --reason TEXT` first
 (repeat `--finding` for each named id), show the digest, then submit the same

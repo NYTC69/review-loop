@@ -12,7 +12,7 @@ Categories A and B are mandatory. Category C was dropped: first from the default
 |---|---|---|
 | A, collaboration integrity | Read-only roles do not change the workspace. Roles cannot alter the coordinator records. Test results never come from a model's claim. | kept |
 | B, the operator's machine | The author writes only the workspace and its own tmp. No role writes other repos, the home dir or global `~/.claude` / `~/.codex`. Secret env vars are kept from roles. The git guard. | kept |
-| C, strict sandbox assurance | A permission-probe PASS before dispatch; an evidence guard that holds; further sandbox hardening. | dropped (strict mode removed) |
+| C, strict sandbox assurance | A permission-probe PASS before dispatch; further sandbox hardening. | dropped (strict mode removed) |
 
 **Efficient is not yolo.** Every role runs with the sandbox flags below. Only category C is gone.
 
@@ -50,7 +50,7 @@ state write; `--strict` and a strict run get the NOTE of §1, as on macOS.
   still voids, restores and holds. On Windows it compares content and existence, not permission bits.
 - The Claude author's Bash runs unsandboxed: its Edit/Write stay limited by the path rules (written in Claude Code's
   Windows form `//c/Users/...`), but its Bash can write outside the workspace, the run dir included. The context
-  digest, the global-config check and the other post-turn checks still run; a Bash write to the run dir's records
+  digest, the global-config note and the other post-turn checks still run; a Bash write to the run dir's records
   (for example `state.json`) is neither prevented nor detected.
 - Secret-named env vars are not hidden from Claude's Bash. Instead `permissions.deny` gets Read rules for the
   credential paths the sandbox hid (`~/.aws`, `~/.ssh`, `~/.config/gcloud`, `~/.config/gh`, `~/.azure`,
@@ -73,7 +73,7 @@ not act maliciously.
 | `--accept-probe-skip`, `--accept-unverified-claude-author` | refused as removed options ("removed in v3.7.0; runs need no probe or waiver") |
 | `--accept-unverified-codex-cli` | ignored with one NOTE, as in the default mode of v3.6.0, so old scripts keep working |
 | `--skip-probe` | a hidden no-op |
-| Evidence guard (`sensitive_access`) | log-only: the reason goes to `receipt['evidence_guard']['would_hold']` |
+| Evidence guard | removed in 3.32.0; only a configured command that names the run's evidence or rounds folder is refused at the start |
 | Codex capability scan (`codex_capabilities`: MCP servers, profiles, permissions in the Codex config) | still refuses. It keeps the sandbox configuration honest (B) |
 
 **Program and gate-prompt changes without a probe.** When the operator programs or PATH changed since run start, the
@@ -176,23 +176,29 @@ turn's processes, then restores the workspace by hand.
 
 ### Global config and secret env (B)
 
-- The global Codex and Claude config check (`global_config_changes`) and the env-var deny list apply. Tests verify them.
-- A normal plugin update is kept (FIELD-21, poker-news-bot WI-102). A new Claude Code session outside the run can rewrite a plugin's entry in `installed_plugins.json` when it materializes a new plugin version. That happened in WI-102, where review-loop went from 2.10.0 to 2.10.1. `normal_plugin_update` recognizes such a normal update precisely:
-  - the document outside `plugins` is unchanged;
-  - the plugin keys, the entries and each entry's keys are unchanged;
-  - a changed entry differs only in the scalar values of `version`, `installPath`, `gitCommitSha` and `lastUpdated`;
-  - a changed `installPath` is the canonical cache directory `<plugins>/cache/<marketplace>/<plugin>/<new version>`, present on disk as a real directory.
+- The CLI sandboxes keep roles from writing the global config, and the env-var deny list applies. Tests verify them.
+- The global config files are hashed around every turn. A change is never a failure: one NOTE names the file, the
+  receipt keeps both hashes and the next turn starts from the new content. Such a change mostly comes from another
+  session, the operator or a plugin update.
+- The separate Codex capability check still reads the live `config.toml` before each Codex dispatch and refuses
+  `mcp_servers`, `notify`, profile or permissions keys. That content check is kept.
+- A credential-like variable name that appears during a run is denied too, with one NOTE.
 
-  The update is recorded as `global_config_changes.plugin_update`.
-  - FIELD-24 (supervisor 2026-10-06; it replaces FIELD-21's void and re-dispatch): the turn is kept. The running CLI loaded its plugins at start, and the old versioned cache directory stays on disk, so the turn's work is unaffected. The finding is cleared, and the receipt adds `next_turn_registry` ("the next turn starts on the updated plugin registry: <plugin> <old> -> <new>"), so a reader sees the version change between turns. Nothing is voided or re-dispatched, and a later update in another turn is recorded the same way; there is no second-update HOLD. FIELD-24 came from poker-news-bot WI-109, where a release relaunch voided a 78-minute author turn.
-  - Any other change, or a turn that also tripped another check (a workspace void, a run-dir touch, or a later check of the same turn), is a hard finding as before. RF-4's version/lastUpdated bump is one case of a normal update.
-- V325-CFG (gg-pipeline WI-266h): a read-only Claude turn (reviewer, shadow or gate) whose only finding is a changed `settings.json` in its CLI's global config home is kept. Such a turn cannot write that file, so another process (the owner's interactive session, another run) changed it. The receipt records `concurrent_settings_change` (before/after sha256), a NOTE is printed, and the next turn takes its own baseline. v3.8.2 (gg-pipeline WI-404) widens this to the plugin registry: a read-only Claude turn whose findings are content changes to `settings.json`, `installed_plugins.json` or both is kept the same way, and a registry change is recorded as `concurrent_plugins_change` with its own NOTE (a normal plugin update alone still takes the FIELD-24 path above). v3.18.4 (gg-pipeline ft-replay WI-434) keeps a Claude author-role turn the same way (NOTE naming the author role) while it cannot write `~/.claude` either: its edit rules deny it, its Bash sandbox is on (not native Windows) and no `extra_writable_roots` entry is, holds or sits in `~/.claude` (compared by filesystem identity, so a differently cased spelling on a case-insensitive volume counts), and neither the active author workspace nor an extra root is or holds the resolved target of `~/.claude/settings.json` or the plugin registry (a symlink into a dotfiles repo or the workspace still holds). A managed policy that turns off the sandbox's filesystem isolation is not detected; the threat model assumes the author does not write the global config on purpose. Other author turns (native Windows, such an extra root, a Codex or gemini author), an unreadable or invalid file, a change together with any other finding and a voided turn still hold. A global-config HOLD message now ends with `GLOBAL_CONFIG_HINT`: the change may come from another process on the machine, and `resume` re-runs the turn (a normal plugin update keeps `PLUGIN_UPDATE_HINT`).
+### e. Enforced only by the sandbox, and noted afterwards
+
+| Protection | What happens after the turn | Where no sandbox enforces it |
+|---|---|---|
+| B: no role writes global `~/.claude` / `~/.codex` | a changed file is a NOTE | the native Windows Claude author (its Bash is unsandboxed) |
+| A: a PLAN author turn does not change the workspace | the changed files are a NOTE, repeated in the delivery report when delivered; nothing is undone | everywhere: the author may write the workspace |
+| A: a read-only role leaves no hard link or odd mode in its scratch | nothing; the folder is emptied without following links | the role's CLI sandbox is the only control for links |
+| A: nobody adds other files to the run directory | nothing; only the coordinator's own files are compared, by content | native Windows Claude Bash |
+| B: the tracked `.gitignore` covers sensitive patterns | a line in the delivery report | not a sandbox rule: SECURITY still scans the delivery |
 
 ## 5. Docs
 
 `README.md` and the paired-session `SKILL.md` must say plainly:
 - every sandbox applies;
-- there is no permission probe and no strict mode, and the evidence guard only logs.
+- there is no permission probe and no strict mode.
 
 ## 6. Lifecycle hook (D-7)
 
@@ -204,9 +210,9 @@ turn's processes, then restores the workspace by hand.
 - Before v3.7.0 the strict pin (`RealCoordinatorTests` patched `DEFAULT_SAFETY_MODE='strict'` and appended `--strict`)
   kept the older tests on strict. v3.7.0 removed the pin and the probe tests.
 - `test_efficient_mode.py` covers: `--strict`, a strict profile and a run saved strict print the NOTE and run in the
-  default mode; an unknown `safety_mode` is refused; no probe or opt-in is needed and the evidence guard only logs;
+  default mode; an unknown `safety_mode` is refused; no probe or opt-in is needed;
   waiver flags are refused as removed options; every role keeps its sandbox flags; run-dir placement, the observed-test
-  requirement and the global-config check; the author HEAD guard.
+  requirement and the global-config note; the author HEAD guard.
 - `test_readonly_guard.py` covers eff-b: a reviewer or gate write voids the turn, restores, re-dispatches once and then
   HOLDs; an unverifiable restore HOLDs.
 - **Sub-batches (history):**

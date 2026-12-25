@@ -271,11 +271,10 @@ class TempRootTests(unittest.TestCase):
 
     def test_nested_setup_failure_restores_environment_and_parent(self):
         """Git init fails in nested setup | restore the environment and remove both trees | test_nested_setup_failure_restores_environment_and_parent"""
-        from paired_session import test_detach, test_field22
+        from paired_session import test_detach
 
         cases = [
             test_detach.DetachTests('test_a_relative_run_dir_shares_the_record_and_lock'),
-            test_field22.Field22Tests('test_lease_discovery_needs_a_live_active_run_and_a_genuine_lease_file'),
         ]
         with patch.object(tempfile, 'tempdir', str(self.root)):
             before = dict(os.environ)

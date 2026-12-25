@@ -45,7 +45,7 @@ absent; nothing falls back (there is no legacy route). A failed check refuses: p
   outside its sandbox) → report HOLD with the reason, as the paired-session skill does.
 - Codex home: a role is Codex and `${CODEX_HOME:-$HOME/.codex}` is not an existing directory
   → refused with the coordinator's CODEX_HOME reason.
-- Questions and host setup: the paired-session skill asks its own stage A questions (dedicated worktree,
+- Questions and host setup: the paired-session skill asks its own stage A questions (the
   test command and its shape; under `--handsfree` or `handsfree: true` nobody answers, so any such question
   fails) and sets up the run (run directory, `WORKITEM.md`, the shared contract); it reports a failure as
   `stage A failure: <reason>`, which this entry prints as the refusal above.

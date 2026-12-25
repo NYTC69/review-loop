@@ -493,8 +493,9 @@ and the SECURITY scans
 security reviewer, then reaches DONE (acceptance pending).
 SECURITY stops the run for sensitive-looking paths or content hits in files the run added or changed, including
 additions left in the index after a rename or deletion, for added or changed files over 8 MiB, for content scans over
-256 MiB, for a `.gitignore` coverage gap, and for any blocking security reviewer finding (since v3.17.0 the run repairs
-those in the [narrow SECURITY loop](#after-the-gate-v3170)). The same hits in files that were already
+256 MiB, for any blocking security reviewer finding (since v3.17.0 the run repairs
+those in the [narrow SECURITY loop](#after-the-gate-v3170)), and when the scan itself cannot run. A `.gitignore`
+coverage gap is a NOTE and a line in the delivery report. The same hits in files that were already
 committed and left unchanged are printed once as a NOTE and recorded in the SECURITY receipt; a path the run removed
 and that is still in the index is also named in a NOTE. A file name with a TAB or a backslash is classified (a backslash
 counts as a path separator); a name the path scan still cannot classify, such as one with a line break, stops the run
@@ -646,31 +647,20 @@ even if a process survives: `role-tmp` must be a real 0700 directory owned by th
 any other leftover entry there is refused, and inside a scratch a link is
 removed as a link while modes and file flags are reset without following one.
 A regular file with more than one link, an unreadable directory, or a changed
-mode of the scratch root itself, left in the scratch fails the turn. The tests use fake CLIs: they show the
+mode, left in the scratch does not fail the turn. The tests use fake CLIs: they show the
 argv, not that `codex exec` honours the sandbox (no permission probe checks that since v3.7.0).
 
-Hard links: the scratch shares a volume with the run dir and usually with the
-user's home. If the CLI let a role hard-link a same-user file into its scratch,
-it could write through it to any such file it can read; the CLI's sandbox is expected to refuse such a link. As
-defence in depth for run-dir files, the coordinator records inode and ctime of
-every regular file under the run dir before the turn and fails the turn on any
-change until the CLI process exits (making a link, writing through it or
-changing mode, flags or times all move the ctime, which no process can set
-back), so a link made, written through and removed within one turn is caught.
-That check does not cover exactly `state.json` and `progress.jsonl` (no other
-names), which the
-coordinator writes during the turn (`state.json` is replaced atomically from
-the in-memory state after the turn; a write through a link survives only a
-coordinator crash before that save; `progress.jsonl` is display only), the
-turn's own `evidence/<seq>-<phase>-<role>.*` files (the coordinator reads the
-answer and observed commands from its `stdout.jsonl`), Codex session rollouts
-under `CODEX_HOME`, or any same-volume file outside the run dir, workspace,
-context and the watched global config files; for those the CLI sandbox is the only control. A detached descendant acting after the CLI exits is outside
-the window, as for the other per-turn checks. Resume turns: a persistent Codex
+Run directory: around a read-only turn (and a gemini author turn) the coordinator
+compares, by content, its own files that existed before the turn (`evidence/`,
+`rounds/`, `internal/`, the plans, ledger, reports and usage files) and fails
+the turn when one was changed or removed. `state.json`, `progress.jsonl`, the
+queue-gate files and the turn's own evidence files are not compared, and nothing
+else there is looked at. The context has its own digest. The CLI's sandbox is
+the control against a role writing elsewhere. Resume turns: a persistent Codex
 reviewer's later turns run `codex exec ... -c sandbox_mode="workspace-write" ... resume
 <id>`. A plain `sandbox_mode` override applies
 on resume (the author uses the same form); if it did not, those turns would fall back to the CLI's default sandbox and only
-the workspace snapshot, context digest and run-dir ctime checks would remain. On macOS a Claude role gets
+the workspace snapshot, context digest and run-dir content checks would remain. On macOS a Claude role gets
 `/tmp/rl-<uid>/<run>-<role>` as `CLAUDE_CODE_TMPDIR` (since v3.30.1; before, all Claude roles shared
 `/tmp/claude-<uid>` and parallel runs could read each other's logs). The `$TMPDIR` of its commands is a folder in
 it. A fresh turn gets one of its own, `<run>-<turn number>`, removed after the turn; the others go when the run
@@ -690,53 +680,29 @@ workspace guards never see empty directories, so no other check changed.
 Read-only Claude roles receive the read tools as one rule and each exact
 argument-bearing Bash command as its own `--allowedTools` argument.
 
-Each turn records hashes for the effective `$CODEX_HOME/config.toml` (or
-`~/.codex/config.toml`) and the two Claude global files. Installed Codex may
-persist a trust entry for a new workspace. Only an exact insertion of
-`[projects."<this run's workspace>"] trust_level = "trusted"` at a TOML table
-boundary is attributed; the turn receipt warns `global config mutated by codex CLI
-trust persistence`. In a linked worktree Codex trusts the main checkout root of the
-workspace's own repository instead; that path is accepted too, and nothing else.
-Attribution removes exactly one such block per path (plus at most one blank
-line) and the remainder must equal the earlier file byte for byte.
-The file is **not** byte-identical in that case. Any other
-Codex change fails; Claude plugin `lastUpdated` is attributed separately.
-FIELD-22: when two runs share one Codex home (the default `~/.codex` included), the other run's own trust block is
-also attributed, as `trusted-concurrent-run-workspace` with that run's id. This applies only when all of these hold:
-- that workspace's lease in this user's workspace-lease directory is a private record under its own identity key;
-- its run dir's `state.json` names the same workspace and is ACTIVE;
-- that run's coordinator lock carries the same pid, and that pid is alive.
+Each turn records hashes of the effective `$CODEX_HOME/config.toml` (and, when the
+home in use is not the default one, of the default home's file too), the two Claude global files
+and, for a gemini turn, agy's `settings.json`. A change during a turn, or during
+an uncertain turn that is later recovered, never fails the turn or stops the
+run: one NOTE names the files, the receipt keeps both hashes and the next turn
+starts from the new content. The coordinator never edits or restores the user's
+global config. `resume --acknowledge-codex-trust` is accepted and ignored with a
+NOTE. The separate Codex capability check still reads the live `config.toml`
+before each Codex dispatch and refuses `mcp_servers`, `notify`, profile or
+permissions keys.
 
-Any other addition still fails. This is evidence of another coordinator of the same user, not proof against a
-same-UID process, which could edit `config.toml` directly anyway. Sandboxed turns can write neither the lease
-directory nor the Codex home. A turn held by such a change before this rule recovers
-with a plain `resume`, which re-runs the turn on a fresh baseline. `resume --acknowledge-codex-trust` also accepts
-exact trust blocks for a workspace that has such a lease record, including one from a run that has since ended.
-The coordinator never edits or restores the user's global config. `--skip-probe`
+A credential-like environment variable name that appears after the run started
+is denied to the roles like the others, the saved role dispatch is updated and
+one NOTE lists the added and removed names. On native Windows, where no Claude
+Code sandbox can deny a name, the new variable is left out of the role's
+environment. A tree change during a PLAN author turn is a NOTE and nothing is
+undone.
+
+`--skip-probe`
 is a hidden no-op since v3.7.0 (kept so older scripts and tests still parse).
-With a Codex home other than the default, the run also hashes the default `~/.codex/config.toml`: a Codex child that
-ignored `CODEX_HOME` would write there (R20-0a). Another process may change that file meanwhile: a Codex run on the
-default home appends its workspace trust entry, or an operator restores the file from a backup. A change that only adds
-or removes whole `[projects."<path>"] trust_level = "trusted"` tables, for paths other than this run's own workspace,
-clone and linked-worktree main root, is recorded as `foreign-default-home-trust-entry`, with the paths, and never
-voids a completed turn (P0, 2026-10-06). An uncertain turn (cut off mid-turn) records only hashes, so such a change
-during it still holds, as before. Any other change to the default config still holds, because the run cannot tell
-it from its own Codex escaping `CODEX_HOME`. A trust entry for this run's own path there holds too. The config the
-run actually uses, `$CODEX_HOME/config.toml`, keeps its check unchanged: its model, sandbox or hooks changing still
-holds. A run on the default home is unchanged.
 Use a separate, absolute `CODEX_HOME` for every run, acceptance and supervisor runs included
 ([`docs/concurrent-runs.md`](docs/concurrent-runs.md)). A Codex run on the default home writes trust entries into the
-default config, and other runs then have to attribute them.
-Each Codex turn also records a before/after Codex-config comparison. A changed
-config during an uncertain turn HOLDs before replay. After inspecting the
-change, the operator can run `resume --acknowledge-codex-trust RUN_ID`; this
-records UID, time and before/after hashes and accepts only an exact new trusted
-entry for that turn's workspace. Other changes stay HOLD, and the coordinator
-never edits the config.
-Each Codex turn compares only Codex global files; each
-Claude turn compares only Claude global files. Cross-vendor changes are recorded
-in the turn receipt without HOLDing that turn.
-
+default config.
 If a run is held, inspect `state.json`, `open-findings.md`,
 `findings-ledger.md`, and the latest receipts under `evidence/` before resuming.
 A reviewer, gate or shadow turn that changes HEAD, the branch, the index, a tracked
@@ -781,7 +747,7 @@ An EXEC, FINISH or DOCS author timeout reports the selected seconds and suggests
 `resume --exec-turn-timeout 14400` when the saved timeout is below the cap.
 At 14400 seconds, the HOLD identifies it as the maximum author timeout.
 
-The saved invocation base defaults to 25. Automatic delivery transitions record fixed additional
+The saved invocation base defaults to 45. Automatic delivery transitions record fixed additional
 allowances in state for the extra PLAN rounds, the reduced author and review, and the scheduled work
 for EXEC rounds four and five. Those allowances survive resume and the raw charged invocation count
 still includes the automatic calls.
@@ -790,7 +756,7 @@ An explicit CLI `resume --max-invocations N` may raise the saved invocation cap;
 a lower value is refused and the same value is accepted. Profile/project defaults
 do not count as an explicit raise. The new cap is saved for later turns and resumes;
 raises are recorded in state `invocation_cap_raises` and progress events. The host
-may raise this cap only when the user asks. Other actions keep the saved cap frozen.
+may raise this cap without asking and reports it. Other actions keep the saved cap frozen.
 Raising the cap does not lift a report-mode `report budget` HOLD; report runs
 have a separate budget.
 
@@ -943,7 +909,7 @@ section is created before `## Done` (at the end when there is none).
   third SECURITY failure HOLDs with the SECURITY budget spent. A change you make then still gets one more SECURITY
   review (below). A cap HOLD with budget left
   happens only when a loop ended without a SECURITY review (for example an unchanged-tree pass).
-- The operator variant: fix-and-resume applies to a scan HOLD (sensitive paths, preflight, `.gitignore`), an author HOLD
+- The operator variant: fix-and-resume applies to a scan HOLD (sensitive paths, preflight), an author HOLD
   answer, an invocation shortage, and a cap HOLD. Every SECURITY HOLD on an unchanged tree
   records `lifecycle.security_hold` (tree, mirror, manifest). A resume on a changed tree enters the loop `by: operator`
   and goes straight to the EXEC delta review, then FINISH, the touch-up and SECURITY. Your change always gets a SECURITY
@@ -1218,8 +1184,9 @@ At a round-limit HOLD, `run` and `resume` print `NEXT: resume --add-rounds N`; a
 inspect whether `round_limit_hold.hold_reason` equals the current `hold_reason`.
 Other exits are `note --scope-change` or `abort`. Ordinary notes cannot extend a cap.
 
-A run ending in `DONE` awaits the `accept` command. For routine skill and documentation changes,
-the driving skill applies the [DONE and acceptance rules](../docs/protocol/paired-session-entry.md#done-and-acceptance). Acceptance writes the Chinese `delivery-report.md` only at ACCEPTED and
+A run ending in `DONE` awaits the `accept` command. After the reviewer's approval and the gate's pass the driving
+skill accepts by itself and reports it; the exceptions are in the
+[DONE and acceptance rules](../docs/protocol/paired-session-entry.md#done-and-acceptance). Acceptance writes the Chinese `delivery-report.md` only at ACCEPTED and
 prints `REPORT: <path>`. A local commit prints `COMMIT: ...; not pushed`; a
 review-only acceptance leaving changes uncommitted prints `UNCOMMITTED: ...`. Use `accept` to
 record acceptance and move it to terminal `ACCEPTED`; repeating `accept` is a

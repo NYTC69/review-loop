@@ -238,6 +238,10 @@ def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str
                          f"`{waiver['test_command']}` 的通过证据；"
                          + (f'该树之后已有通过证据（{proof}）' if proof else '该树上的配置测试未经验证')
                          + ('；该树就是最终批准的树。' if final else '；最终批准的树与该树不同，该决定不适用于最终批准的树。'))
+    if gaps := (state.get('lifecycle') or {}).get('security_ignore_gaps'):
+        lines += ['', f"- SECURITY：.gitignore 未覆盖：{'、'.join(gaps)}"]
+    if changed := (state.get('acceptance') or {}).get('plan_tree_changes'):
+        lines += ['', '- PLAN 作者回合期间工作区有变化，且这些文件在本次交付里（可能是操作者的改动，请核对）：' + '、'.join(changed)]
     verdicts = [f'- {who}：{verdict}' for who, verdict in _verdicts(state) if verdict] or ['- 无']
     added = '，'.join(f"{row['phase']} +{row['n']}" for row in state.get('round_extensions', [])
                      if row.get('by') != 'coordinator')   # L100
@@ -293,6 +297,8 @@ def render(state: dict) -> str:
     lines.append('- Tests: ' + (f'roles were asked to run `{test_command}`' if test_command else 'tests not run') +
                  (f'; {static} approvals are static and untested' if static else ''))
     life = state.get('lifecycle') or {}
+    if gaps := life.get('security_ignore_gaps'):
+        lines.append('- .gitignore does not cover: ' + ', '.join(gaps))
     # every specialist dispatches as role reviewer in POLISH-Q: name each sequence it used (retries and failures too)
     names = {int(seq): 'specialist ' + str(name) for seq, name in (life.get('specialist_sequences') or {}).items()}
     for receipt in life.get('receipts', []):

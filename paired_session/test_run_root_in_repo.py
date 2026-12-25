@@ -72,10 +72,6 @@ class RunRootTests(unittest.TestCase):
         sibling.write_text('after, different length')
         self.assertIn('.review-loop/other', rg.ignored_changes(self.workspace, recorded))
         self.assertNotIn('.review-loop', recorded['ignored_meta'])
-        from paired_session import author_write_guard
-        inventory = author_write_guard.snapshot(self.workspace)
-        self.assertFalse(any('/' + prefix + '/' in name
-                             for name in inventory for prefix in rg.INTERNAL_WORKSPACE_DIRS))
 
     def test_new_run_in_repo_reaches_accepted_with_external_role_scratch(self):
         self.run_dir = self.workspace / '.review-loop/runs/id'

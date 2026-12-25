@@ -107,7 +107,7 @@ Review-PR entry in `docs/protocol/paired-session-entry.md`; the design is `paire
 Legacy: Claude executes, Codex reviews. paired-session defaults to the reverse: Codex is the author and Claude is the reviewer. Roles come from an operator-owned profile outside the workspace: the one you name, otherwise `~/.config/review-loop/paired-session.json` when it exists (it then replaces `.review-loop/paired-session.json`); not from `reviewer` or `executor_model`; without one the defaults above apply. `.review-loop/paired-session.json` may hold non-program limits only (role/vendor/program keys there are refused), and `--config` replaces it rather than layering. Models are operator-set (ADR-9); a role without one gets its vendor's default (Claude `claude-opus-5-5`, Codex `gpt-6.1-sol`, ADR-12), and the Step 3.4 gate defaults to the author's vendor (ADR-10), so the default gate is Codex.
 
 ## Safety modes
-Since v3.7.0 `efficient` is the only mode ([`paired_session/docs/efficient-mode.md`](../paired_session/docs/efficient-mode.md)): every sandbox and the secret and global-config checks apply, there is no permission probe and no waiver, and the evidence guard only logs. `permission-probe` is refused ("permission-probe was removed in v3.7.0; runs do not need it (use resume to continue a held run)"). `--strict`, or `"safety_mode": "strict"` in a profile, prints one NOTE and the run continues in the default mode; a run saved strict resumes in the default mode with the same NOTE. `--accept-unverified-claude-author` and `--accept-probe-skip` are refused as removed options; `--accept-unverified-codex-cli` prints one NOTE and is ignored; `--skip-probe` is a no-op. Two HOLDs apply: a reviewer, gate or shadow turn that changes the workspace is void (the workspace is restored and the turn re-dispatched once; a second change or a failed restore is a HOLD), and an author turn that changes HEAD or the branch (a commit, reset or checkout) is a HOLD.
+Since v3.7.0 `efficient` is the only mode ([`paired_session/docs/efficient-mode.md`](../paired_session/docs/efficient-mode.md)): every sandbox and the secret checks apply, a global-config change is noted, and there is no permission probe and no waiver. `permission-probe` is refused ("permission-probe was removed in v3.7.0; runs do not need it (use resume to continue a held run)"). `--strict`, or `"safety_mode": "strict"` in a profile, prints one NOTE and the run continues in the default mode; a run saved strict resumes in the default mode with the same NOTE. `--accept-unverified-claude-author` and `--accept-probe-skip` are refused as removed options; `--accept-unverified-codex-cli` prints one NOTE and is ignored; `--skip-probe` is a no-op. Two HOLDs apply: a reviewer, gate or shadow turn that changes the workspace is void (the workspace is restored and the turn re-dispatched once; a second change or a failed restore is a HOLD), and an author turn that changes HEAD or the branch (a commit, reset or checkout) is a HOLD.
 
 ## Config mapping
 Which `.review-loop/config.md` keys map to which run options, and which only warn, is defined once in
@@ -115,8 +115,8 @@ Which `.review-loop/config.md` keys map to which run options, and which only war
 from legacy: the caps are hard (a HOLD, continued with `resume --add-rounds N`), not a prompt, and unset defaults are
 plan 3 / exec 4 rounds (legacy 3/3); `auto_commit` applies to review-only runs only (`false` keeps the accepted change
 uncommitted; their default is one local commit at `accept`), while the main pipeline takes it from the operator
-profile; `handsfree` only means that the paired-session skill cannot ask its stage A questions, and it never runs
-`accept` or `reject`.
+profile; `handsfree` only means that the paired-session skill cannot ask its stage A questions. It still accepts by
+the [acceptance rules](protocol/paired-session-entry.md#done-and-acceptance) and never runs `reject`.
 
 ## Legacy → paired-session map (after v2.11.0)
 History: the map as it stood when legacy was removed (v2.13.0/v2.13.1); nothing in it is pending.
@@ -167,7 +167,7 @@ Status values:
 | `auto_commit` | review-only runs: `.review-loop/config.md` `auto_commit: false` keeps the accepted change uncommitted (default: one hook-free local commit on accept); main pipeline: operator-profile `auto_commit` | covered |
 | `commit_message_prefix` | none: the commit message is fixed | retire (ADR-15) (L102) |
 | `docs_file` | `--docs-file` | covered |
-| `handsfree` | stage A questions fail; `accept`, `reject` and `withdraw-findings` are never run | retire (ADR-15) (L104) |
+| `handsfree` | stage A questions fail; `accept` follows the DONE acceptance rule; `reject` and `withdraw-findings` are never run | retire (ADR-15) (L104) |
 | `review_focus`, `review_style`, `quality_focus` | `--review-focus` / `--review-style` / `--quality-focus`, frozen at run start (L105) | port (ADR-15); shipped in v2.12.9 |
 | `skip_quality_polish` | `--skip-quality-polish` | covered |
 | `adversarial_gate_skip_paths` | none: `skip_globs` was removed in 3.0, so nothing skips the gate; the lifecycle refuses `--adversarial-gate off` | retire (ADR-15) (L107) |
@@ -219,8 +219,9 @@ Details and evidence: [`paired_session/docs/1c-safety-controls.md`](../paired_se
 - Several controls (for example the Codex author sandbox and the hook/credential flags) are verified only by offline tests of generated flags; their equivalence to a real `codex exec` is unverified.
 - A headless `claude -p` session cannot drive a run the usual way: the skill starts `run` in the background and ends its turn to wait, and `-p` then exits and kills the background run mid-turn. Use an interactive session. If you must run headless, say so in the prompt, so the agent keeps its turn open and polls the run until its command has exited. A run cut off this way is recovered with `resume --retry-uncertain` (also for a probe turn cut off under an earlier release); the agent checks the cut-off turn and asks you first.
 - The per-round change detection cannot see gitignored files or `.git`, ignored files are not inventoried on real runs, and Git hooks are neither run nor blocked.
-- `accept` and `reject` have no operator authentication. At DONE, the host follows the [acceptance rules](protocol/paired-session-entry.md#done-and-acceptance) for routine skill and documentation changes. Rejection requires your explicit decision.
+- `accept` and `reject` have no operator authentication. At DONE, after the reviewer's approval and the gate's pass, the host accepts by itself and reports it, except as the [acceptance rules](protocol/paired-session-entry.md#done-and-acceptance) say. Rejection requires your explicit decision.
 - The candidate-tree isolation track (separate candidate checkouts and coordinator-run test sandboxes) remains later hardening, not part of v2.10.0. There is no Compass BACKLOG close stage (owner decision D-3).
 - External delivery (push, PR, merge) is not available; with `auto_commit` on, acceptance makes one local commit only.
-- Installed Codex writes a trust entry into `~/.codex/config.toml` (outside the worktree); the coordinator attributes and reports it but does not revert it.
+- A workspace trust entry that the installed CLI writes into its home's `config.toml` (outside the worktree) is noted
+  like any other global config change, never held on; the coordinator does not revert it.
 - Concurrent runs need one absolute `CODEX_HOME` each; see [`paired_session/docs/concurrent-runs.md`](../paired_session/docs/concurrent-runs.md).

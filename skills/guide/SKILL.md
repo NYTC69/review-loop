@@ -58,7 +58,7 @@ work is not existing code: a review-only run reviews and, with `auto_commit`,
 delivers every change against its base. A failed check before the
 coordinator starts (a host other than macOS or native Windows, required CLIs, background or outside-sandbox
 execution, Codex home, on Codex an installed plugin older than v2.10.0, or a
-declined or unanswered worktree or test-command question; under handsfree any
+declined or unanswered test-command question; under handsfree any
 such question counts as unanswered) refuses with the reason, whether the key is set or not
 (unavailable background or outside-sandbox execution is reported as HOLD); nothing falls back.
 Once the coordinator has started, a refusal or HOLD is reported. Roles come from the
@@ -125,7 +125,7 @@ Create `.review-loop/config.md` in your project to customize:
 | `review_style` | "" | Tone and rules for the review roles and the POLISH-Q specialists |
 | `quality_focus` | "" | Quality priorities for the POLISH-Q specialists |
 | `auto_commit` | — | A review-only run (`/review-loop` on existing code, code-quality-loop) with lifecycle on normally makes one local commit at `accept`; `false` here keeps it uncommitted. Lifecycle off returns the uncommitted tree. Not applied on the main pipeline (`true` prints a warning; set it in the operator profile) |
-| `handsfree` | false | Blocks stage A questions (any such question fails); `accept`, `reject` and `withdraw-findings` are never run |
+| `handsfree` | false | Blocks stage A questions (any such question fails); `accept` follows the DONE acceptance rule; `reject` and `withdraw-findings` are never run |
 
 Unset paired-session caps are plan 3 / exec 4 rounds. `reviewer_model` and `executor_model` only warn
 (models come from the operator profile); the other legacy keys are ignored. See
@@ -168,7 +168,7 @@ review_focus: |
   own run evidence and the current tree. See [round rules and gate repair](../../paired_session/README.md#acceptance-rejection-and-round-limits)
   and the [delivery scenario matrix](../../docs/protocol/scenario-matrix.md).
   See [the advisory rules](../../paired_session/README.md#minor-only-review-revisions) for open ledger rows.
-- **DONE acceptance** — the agent normally accepts routine skill- or documentation-only changes after EXEC reviewer APPROVE and gate PASS. It waits for your decision on other changes, for manual sign-off, or if a local commit needs authorization. High-impact changes and changes affecting production, production database data, user assets or payments need explicit acceptance.
+- **DONE acceptance** — after the EXEC reviewer's approval and the gate's pass the agent accepts by itself and reports it, creating no extra question. It waits for your decision on changes affecting production, production database data, user assets or payments, and when you asked for manual sign-off. It may raise the call cap and create a dedicated worktree without asking, and reports both.
 - **Resume settings** — on a continuing `resume`, use `--author-model`, `--reviewer-model`, `--gate-model` or the
   corresponding `--*-effort` flags. Omitted flags keep their saved values. At a HOLD, `--*-vendor` with an explicit
   `--*-model` moves a role to another provider; model policy stays fixed.

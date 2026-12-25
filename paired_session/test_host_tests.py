@@ -563,7 +563,11 @@ class HostTests(HostHarness, unittest.TestCase):
                 prompts = self.prompts()
                 self.assertGreaterEqual(len(prompts), 6)
                 for name, prompt in prompts.items():
-                    self.assertIn(rc.HOST_TEST_PROMPTS[mode], prompt, name)
+                    if name.endswith('plan-reviewer.prompt.txt'):   # a PLAN review asks for no test run
+                        self.assertNotIn(rc.HOST_TEST_PROMPTS[mode], prompt, name)
+                        self.assertIn(rc.PLAN_TEST_RULE, prompt, name)
+                    else:
+                        self.assertIn(rc.HOST_TEST_PROMPTS[mode], prompt, name)
                     if mode == 'only':
                         self.assertNotIn('Run this test command exactly', prompt, name)
                         self.assertNotIn('(run exactly as written)', prompt, name)

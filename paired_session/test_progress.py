@@ -43,7 +43,7 @@ class ProgressTests(unittest.TestCase):
         self.assertTrue(any(row['kind'] == 'finding' and row['status'] == 'open' for row in rows))
         self.assertIn('REVISE', [row['verdict'] for row in rows if row['kind'] == 'verdict'])
         self.assertEqual(rows[-1]['kind'], 'terminal')
-        self.assertEqual((rows[-1]['status'], rows[-1]['invocation_cap']), ('DONE', 25))
+        self.assertEqual((rows[-1]['status'], rows[-1]['invocation_cap']), ('DONE', 45))
         self.assertGreater(rows[-1]['invocations_used'], 0)
         live = [line for line in done.stdout.splitlines() if LIVE.match(line)]
         self.assertEqual(live, [rc.progress_line(row) for row in rows])

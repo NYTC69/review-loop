@@ -161,8 +161,8 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
     def finish_rows(self, state):
         return [row for row in state['lifecycle']['receipts'] if row['stage'] == 'FINISH']
 
-    # --- FIELD-19: .gitignore coverage is known at start; the SECURITY HOLD names a recovery that works ------------------------
-    def test_an_uncovered_gitignore_warns_at_start_and_an_in_run_edit_recovers_the_security_hold(self):
+    # --- FIELD-19: .gitignore coverage is known at start; SECURITY lists a gap and goes on ------------------------
+    def test_an_uncovered_gitignore_warns_at_start_and_is_a_report_line_at_security(self):
         (self.workspace / '.gitignore').write_text('__pycache__/\n*.cache\n.review-loop/\n')
         rc.subprocess.run(['git', 'commit', '-qam', 'narrow ignore rules'], cwd=self.workspace, check=True)
         held = self.run_coordinator('--lifecycle-mode', 'on')   # the run proceeds: a warning, not a gate
@@ -174,20 +174,10 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertTrue(start['checked'])
         self.assertTrue(set(missing) <= set(start['uncovered']))
         [security] = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'SECURITY']
-        self.assertEqual((state['status'], security['preflight']['status']), ('HOLD', 'review-required'))
+        self.assertEqual((state['status'], security['preflight']['status']), ('DONE', 'review-required'))
         self.assertEqual(security['preflight']['uncovered_ignore'], start['uncovered'])   # one computation, one answer
-        self.assertIn('To recover, add the patterns to the tracked .gitignore in the worktree, neither committed nor staged',
-                      state['hold_reason'])
-        self.assertIn('plain resume keeps the HOLD; resume --add-rounds N (1-10) continues with the pending review',
-                      state['hold_reason'])
-        (self.workspace / '.gitignore').write_text(COVERING_GITIGNORE)   # the operator's in-run edit, not committed
-        resumed = self.run_operator_action('resume', '--lifecycle-mode', 'on')
-        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        security = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'SECURITY'][-1]
-        self.assertEqual((security['preflight']['status'], security['preflight']['uncovered_ignore']), ('clean', []))
-        self.assertEqual(rc.subprocess.run(['git', 'status', '--porcelain', '.gitignore'], cwd=self.workspace, check=True,
-                                           capture_output=True, text=True).stdout.strip(), 'M .gitignore')   # ships with the work
+        self.assertEqual(state['lifecycle']['security_ignore_gaps'], start['uncovered'])
+        self.assertIn('NOTE: .gitignore does not cover: ' + ', '.join(start['uncovered']), held.stdout)
 
     def test_a_covering_gitignore_gives_no_start_warning(self):
         out = io.StringIO()

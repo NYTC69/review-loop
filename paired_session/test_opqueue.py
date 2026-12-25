@@ -333,9 +333,9 @@ class OpQueueTests(unittest.TestCase):
         # a queue file that exists before a watched turn starts may be replaced during it: it is not one of the watched files
         self.queue.write_text('{}')
         (self.h.run_dir / 'other.json').write_text('{}')
-        seen = {Path(path).name for path in rc.run_dir_inodes(self.h.run_dir, set(), self.h.run_dir / 'x')}
+        seen = {Path(path).name for path in rc.run_dir_digests(self.h.run_dir, self.h.run_dir / 'x')}
         self.assertNotIn(gate_queue.NAME, seen)
-        self.assertIn('other.json', seen)
+        self.assertNotIn('other.json', seen)
 
     def test_queue_is_refused_once_the_gate_claim_is_saved(self):
         seen = []

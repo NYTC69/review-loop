@@ -26,7 +26,7 @@ def fixture_coordinator(workspace: Path = ROOT / 'work space' / 'repo', run_dir:
     """A Coordinator with only what the Claude settings, edit rules and read-only flags read (no env-derived secret names)."""
     co = rc.Coordinator.__new__(rc.Coordinator)
     co.workspace, co.run_dir, co.context = workspace, run_dir, run_dir / 'context'
-    co._probe_env_names, co._probe_sandbox_commands = [], None
+    co._probe_sandbox_commands = None
     co.args = SimpleNamespace(reviewer_vendor='claude', reviewer_model='claude-opus-5-5', reviewer_effort='high',
                               gate_vendor='claude', gate_model='claude-opus-5-5', gate_effort='max',
                               claude_bin='claude', codex_bin='codex')
@@ -91,7 +91,8 @@ class PosixPinTests(unittest.TestCase):
 
     def test_settings_rules_and_flag_digests_are_unchanged(self):
         co = fixture_coordinator()
-        with patch.object(rc.Path, 'home', return_value=ROOT / 'home'):
+        with patch.object(rc.Path, 'home', return_value=ROOT / 'home'), \
+                patch.object(rc, 'secret_env_names_present', return_value=[]):   # no env-derived names in the pinned digests
             for role in ('author', 'reviewer', 'gate'):
                 settings = co._claude_sandbox_settings(role)
                 self.assertTrue(settings['sandbox']['enabled'] and settings['sandbox']['failIfUnavailable'])

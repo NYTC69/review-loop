@@ -5,11 +5,7 @@ hook that a later operator session or tool runs, and no reviewer would see it. B
 DOCS writer turn the coordinator takes lstat metadata (no content) of the executable-config candidates below that git
 ignores, and reports the new or changed ones: a receipt field, a WARNING line, the delivery report and status. It never
 holds (D-EFF: no new Category C gate; strict is frozen). `.git/hooks` and the other git control files are not listed
-here: an author change there is already a HOLD (git_control_state).
-
-author_write_guard.py (an offline content inventory of every ignored and untracked path plus Git metadata, failing
-closed) is not used: it hashes all content of an unbounded set and raises on any error, while this report must stay
-bounded, content-free and never stop a run."""
+here: an author change there is already a HOLD (git_control_state)."""
 import os
 import stat
 import time

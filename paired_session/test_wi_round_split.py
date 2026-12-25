@@ -363,7 +363,7 @@ class RoundSplitTests(unittest.TestCase):
         result = self.run_operator_action('resume', *flags, env=env)
         self.assertIn(lifecycle.DONE, result.stdout, result.stdout + result.stderr)
         state = self.state()
-        self.assertEqual((state['config']['max_invocations'], state['plan_rounds'], state['exec_rounds']), (25, 5, 5))
+        self.assertEqual((state['config']['max_invocations'], state['plan_rounds'], state['exec_rounds']), (45, 5, 5))
         self.assertGreater(state['invocations_used'], 25)
         self.assertEqual(state['invocations_used'], len(state['turns']))
         self.assertEqual(sum(t['sequence'] == pending for t in state['turns']), 1)

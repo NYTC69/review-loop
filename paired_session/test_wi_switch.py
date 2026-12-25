@@ -415,9 +415,9 @@ class VendorSwitchTests(unittest.TestCase):
         self.assertEqual(resumed.args.reviewer_vendor, 'claude')
         self.assertEqual(co.state['config']['reviewer_vendor'], 'codex')
 
-    def test_vendor_switch_refuses_when_an_unswitched_claude_slot_drifts(self):
+    def test_vendor_switch_goes_on_when_only_the_credential_names_differ(self):
         # the kept claude slot was built under the run-start env-var names; a switch from a shell with another secret-looking
-        # name is refused before any state write, with the env hint, and succeeds from the run's environment
+        # name updates that slot, notes the name and continues
         cases = (('reviewer', ('--author-vendor', 'claude', '--author-model', CLAUDE_MODEL, *CODEX_REVIEWER),
                   ('--reviewer-vendor', 'claude', '--reviewer-model', OTHER_CLAUDE)),
                  ('author', (), ('--author-vendor', 'claude', '--author-model', OTHER_CLAUDE)))
@@ -425,17 +425,13 @@ class VendorSwitchTests(unittest.TestCase):
             with self.subTest(role=role):
                 self.h.run_dir = self.h.root / ('drift-' + role)
                 self.held_run(*start)
-                saved = self.state_bytes()
-                code, output = self.main('resume', *switch, env={'SWITCH_DRIFT_TOKEN': 'x'},
-                                         drive=lambda co, _: self.fail('a refused switch dispatched'))
+                code, output = self.main('resume', *switch, env={'SWITCH_DRIFT_TOKEN': 'x'}, drive=lambda co, _: 'HOLD')
                 self.assertEqual(code, 2, output)
-                self.assertIn('credential env-var names added: SWITCH_DRIFT_TOKEN; removed: none; restore the environment '
-                              '(unset SWITCH_DRIFT_TOKEN) and run the switching resume again', output)
-                self.assertEqual(self.state_bytes(), saved)
-                code, output = self.main('resume', *switch, drive=lambda co, _: 'HOLD')
-                self.assertEqual(code, 2, output)
+                self.assertIn('NOTE: denied credential env-var names changed since the run started (added: SWITCH_DRIFT_TOKEN; '
+                              'removed: none)', output)
                 self.assertEqual(self.state()['config'][role + '_model'], OTHER_CLAUDE)
-                rc.Coordinator(self.h.args(action='resume'))._verify_frozen_role_dispatch()
+                with patch.dict(os.environ, {'SWITCH_DRIFT_TOKEN': 'x'}):
+                    rc.Coordinator(self.h.args(action='resume'))._verify_frozen_role_dispatch()
 
     def test_profile_naming_the_switched_away_vendor_keeps_the_saved_one(self):
         self.held_run(*CODEX_REVIEWER)

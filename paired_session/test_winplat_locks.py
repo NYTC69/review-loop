@@ -78,24 +78,6 @@ class LeaseProcessTests(unittest.TestCase):
             rc.workspace_lease_path(workspace).unlink(missing_ok=True)
 
 
-@unittest.skipUnless(winplat.IS_WINDOWS, 'native Windows byte-range locks')
-class WindowsDiscoveryTests(unittest.TestCase):
-    def test_discovery_reads_both_held_lease_records(self):
-        scratch = scratch_test_helpers.isolate_scratch(self)
-        with tempfile.TemporaryDirectory(dir=scratch) as temp:
-            root = Path(temp).resolve()
-            workspace = root / 'other-workspace'; workspace.mkdir()
-            own = root / 'own-workspace'; own.mkdir()
-            run = root / 'run'
-            try:
-                with rc.run_lease(run), rc.workspace_lease(workspace, run):
-                    (run / 'state.json').write_text(json.dumps({'workspace': str(workspace), 'status': 'ACTIVE'}),
-                                                   encoding='utf-8')
-                    self.assertEqual(rc.concurrent_run_workspaces(own), {str(workspace): run.name})
-            finally:
-                rc.workspace_lease_path(workspace).unlink(missing_ok=True)
-
-
 class WindowsSeamTests(unittest.TestCase):
     def test_lock_and_unlock_seek_to_byte_zero(self):
         fake = types.SimpleNamespace(LK_NBLCK=2, LK_UNLCK=0, locking=lambda *a: None)

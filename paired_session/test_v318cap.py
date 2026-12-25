@@ -2,10 +2,12 @@
 import copy
 import os
 import subprocess
+import sys
 import types
 import unittest
 from unittest.mock import patch
 
+from paired_session import released_modules
 from paired_session import test_real_coordinator as trc
 from paired_session import test_worktree_lifecycle as twl
 
@@ -28,7 +30,8 @@ class DispatchBudgetTests(unittest.TestCase):
             return   # Only the release-dependent tests need to skip in shallow checkouts.
         cls.released = types.ModuleType('v318cap_released_coordinator')
         cls.released.__file__ = str(trc.MODULE_PATH)
-        exec(compile(source, str(trc.MODULE_PATH), 'exec'), cls.released.__dict__)
+        with patch.dict(sys.modules, released_modules.modules(released_modules.sources('59ce540'))):
+            exec(compile(source, str(trc.MODULE_PATH), 'exec'), cls.released.__dict__)
 
     def released_coordinator(self):
         if self.released is None:

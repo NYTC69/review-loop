@@ -72,45 +72,5 @@ class DocsScopeTests(unittest.TestCase):
         self.assertIn('Judge other inaccurate documentation with normal severity judgement', prompt)
 
 
-class EvidenceFallbackTests(unittest.TestCase):
-    setUp = v303a.FrozenProductNameTests.setUp
-
-    def test_typed_workspace_read_passes_without_fallback(self):
-        calls = [{'tool': 'Read', 'input': {'file_path': str(self.co.workspace / 'tests/evidence/a.txt')}}]
-        fallbacks = []
-        self.assertIsNone(rc.sensitive_access(calls, 'reviewer', self.co.evidence,
-                                             self.co.run_dir / 'rounds', self.co.workspace,
-                                             fallbacks=fallbacks))
-        self.assertEqual(fallbacks, [])
-
-    def test_unknown_inputs_keep_run_prefixes_without_workspace_false_positives(self):
-        rounds = self.co.run_dir / 'rounds'
-        for path, expected in ((self.co.workspace / 'tests/evidence/a.txt', None),
-                               (self.co.evidence, 'evidence directory'),
-                               (self.co.evidence / 'a.txt', 'evidence directory'),
-                               (rounds / 'a.md', 'review output directory'),
-                               (self.co.run_dir / 'other/a.txt', None)):
-            with self.subTest(path=path):
-                calls = [{'tool': 'unknown_tool', 'input': {'path': str(path)}}]
-                fallbacks = []
-                hybrid = rc.sensitive_access(calls, 'reviewer', self.co.evidence, rounds,
-                                             self.co.workspace, fallbacks=fallbacks)
-                if expected:
-                    self.assertIsNotNone(hybrid)
-                else:
-                    self.assertIsNone(hybrid)
-                self.assertEqual(rc._legacy_sensitive_access(calls, 'reviewer', self.co.evidence, rounds), expected)
-        for operand in ('evidence/a', './evidence/a', '~/evidence/a', '../evidence/a', 'x/../evidence/a'):
-            calls = [{'tool': 'unknown_tool', 'input': {'command': 'cat ' + operand}}]
-            self.assertEqual(rc._legacy_sensitive_access(calls, 'reviewer', self.co.evidence, rounds),
-                             'evidence directory')
-        for operand in ('tests/evidence/a', 'pn/evidence/a'):
-            calls = [{'tool': 'unknown_tool', 'input': {'command': 'cat ' + operand}}]
-            self.assertIsNone(rc._legacy_sensitive_access(calls, 'reviewer', self.co.evidence, rounds))
-        with patch.object(rc.evidence_guard, 'turn_verdicts', side_effect=RuntimeError):
-            calls = [{'tool': 'Read', 'input': {'file_path': str(self.co.evidence / 'a.txt')}}]
-            self.assertEqual(rc.sensitive_access(calls, 'reviewer', self.co.evidence, rounds), 'evidence directory')
-
-
 if __name__ == '__main__':
     unittest.main()
