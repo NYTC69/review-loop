@@ -325,6 +325,17 @@ class EvidenceGuardTests(unittest.TestCase):
         calls = [{'tool': 'command_execution', 'input': {'command': c}} for c in ('ls $(echo .)', 'cat src/a.py')]
         self.assertEqual([v for v, _ in eg.turn_verdicts(calls, self.ctx())], [U, A])   # a Codex command starts fresh
 
+    def test_a_turn_with_many_relative_cds_runs_out_of_time_and_ends(self):   # run bf42850e: each pass added a deeper cwd per `cd`
+        calls = [{'tool': 'Bash', 'input': {'command': f'cd d{i} && cat a.txt'}} for i in range(20)]
+        canonical, seen = eg._canonical, []
+        def counted(path):
+            seen.append(path)
+            if len(seen) > 200_000: raise AssertionError('the guard does not stop')
+            return canonical(path)
+        with mock.patch.object(eg, 'GUARD_SECONDS', 0.2), mock.patch.object(eg, '_canonical', counted):
+            self.assertEqual(eg.turn_verdicts(calls, self.ctx()), [(U, 'the evidence guard ran out of time')] * len(calls))
+        self.assertEqual({v for v, _ in eg.turn_verdicts(calls[:2], self.ctx())}, {A})   # a few of them still resolve
+
     def test_an_alias_through_another_alias_is_followed(self):
         hop = self.roots['ROOT'] / 'hop'
         hop.mkdir()

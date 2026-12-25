@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -86,8 +87,17 @@ CODE_MODE_POLL = re.compile(r'\s*const\s+(\w+)\s*=\s*await\s+tools\.write_stdin\
 CODE_MODE_POLL_KEYS = {'session_id', 'chars', 'yield_time_ms', 'max_output_tokens'}
 
 
+# CPU seconds for the calls of one turn. Every pass over them adds a deeper cwd candidate for each relative `cd`, so a turn with a few of
+# those kept the coordinator busy without end after the answer had arrived (2026-12-26, run bf42850e).
+GUARD_SECONDS = 3
+
+
 class Unresolved(Exception):
     """Input whose direct scope the guard cannot establish: UNKNOWN, which the call site turns into HOLD."""
+
+
+class OutOfTime(Exception):
+    """GUARD_SECONDS are used up: every call of the turn is UNKNOWN."""
 
 
 class OpaqueProgram(Unresolved):
@@ -115,11 +125,13 @@ def first_violation(calls: list, ctx: Context) -> Optional[tuple]:
 def turn_verdicts(calls: list, ctx: Context) -> list:
     """(verdict, reason) per call, after the warm-up passes of first_violation (v297-eg-wire: the hybrid needs each call's verdict)."""
     guard = TurnGuard(ctx)
-    for _ in range(len(calls) + 2):
-        before = (set(guard.cwds), set(guard.tainted))
-        for call in calls: guard.classify(call)
-        if (set(guard.cwds), set(guard.tainted)) == before: break
-    return [guard.classify(call) for call in calls]
+    try:
+        for _ in range(len(calls) + 2):
+            before = (set(guard.cwds), set(guard.tainted))
+            for call in calls: guard.classify(call)
+            if (set(guard.cwds), set(guard.tainted)) == before: break
+        return [guard.classify(call) for call in calls]
+    except OutOfTime: return [(UNKNOWN, 'the evidence guard ran out of time')] * len(calls)
 
 
 def code_mode_exec(code) -> Optional[dict]:
@@ -188,6 +200,7 @@ class TurnGuard:
     def __init__(self, ctx: Context):
         self.ctx, self.cwds, self.tainted, self._aliases, self.opaque_ok, self.partial = ctx, {ctx.cwd}, set(), None, False, None
         self.unresolved, self.current = set(), None   # ids of Bash calls that did not resolve; the call being classified
+        self.end = time.process_time() + GUARD_SECONDS
         self.roots = [(_canonical(ctx.evidence), 'evidence directory'), (_canonical(ctx.rounds), 'review output directory')]
         texts = {str(p).rstrip('/') for p, _ in self.roots} | {str(ctx.evidence).rstrip('/'), str(ctx.rounds).rstrip('/')}
         self.literal = re.compile('(?:' + '|'.join(map(re.escape, sorted(texts, key=len, reverse=True))) + r')(?![^/\s"\'`;:,=)|&<>])')
@@ -217,6 +230,7 @@ class TurnGuard:
             links = {}
             for root in dict.fromkeys(_canonical(Path(r)) for r in self.ctx.writable_roots):
                 for dirpath, dirs, files in os.walk(root):
+                    if time.process_time() > self.end: raise OutOfTime
                     if Path(dirpath) == root / '.review-loop':
                         dirs[:] = [name for name in dirs if '.review-loop/' + name not in INTERNAL_WORKSPACE_DIRS]
                     for link in (os.path.join(dirpath, name) for name in dirs + files):
@@ -226,8 +240,12 @@ class TurnGuard:
                 self._aliases |= grown
         return self._aliases
 
+    def _real(self, path: Path) -> Path:
+        if time.process_time() > self.end: raise OutOfTime
+        return _canonical(path)
+
     def protected(self, path: Path, recursive: bool, follow: bool = False) -> Optional[str]:
-        p = _canonical(path)
+        p = self._real(path)
         for root, label in self.roots:
             if p == root or root in p.parents:
                 if label != 'evidence directory' and re.search(r'-(?:shadow|permission-probe)-', p.name): return 'shadow output'
@@ -418,7 +436,7 @@ class TurnGuard:
         target = Path(args[0][0] if args else env['HOME'])
         if args and not target.is_absolute() and not args[0][0].startswith(('./', '../')) and args[0][0] not in ('.', '..') \
                 and ('CDPATH' in env or {'CDPATH', '*'} & self.taint()): raise Unresolved('cd may follow CDPATH')
-        return cwds | ({_canonical(target)} if target.is_absolute() else {_canonical(c / target) for c in cwds})
+        return cwds | ({_canonical(target)} if target.is_absolute() else {self._real(c / target) for c in cwds})
 
     def _env(self, words: list, cwds: set, env: dict, reason):
         while words and (words[0][0].startswith('-') or '=' in words[0][0]):
