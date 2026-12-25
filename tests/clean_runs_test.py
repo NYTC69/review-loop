@@ -1,4 +1,5 @@
 """scripts/clean_runs.py on made-up run directories in temporary folders."""
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -296,3 +297,144 @@ def test_operator_abort_is_slimmed(runs, capsys):
     assert code == 0, out
     assert not (runs / 'ended' / 'rounds').exists() and (runs / 'ended' / 'state.json').is_file()
     assert held == {status: listing(runs / status) for status in held}
+
+
+NOW = 1_800_000_000.0
+DAY = 86400
+
+
+def iso(epoch, hours=0):
+    return datetime.fromtimestamp(epoch, timezone(timedelta(hours=hours))).isoformat()
+
+
+def aged(folder, days, status='ACCEPTED', **state):
+    """A run that ended this many days before NOW."""
+    return make_run(folder, status, accepted_at=iso(NOW - days * DAY), **state)
+
+
+@pytest.fixture
+def now(monkeypatch):
+    monkeypatch.setattr(clean_runs.time, 'time', lambda: NOW)
+
+
+def lines_by_name(out):
+    return {Path(line.split('  [')[0]).name: line for line in out.splitlines() if '  [' in line}
+
+
+def test_older_than_slims_only_old_runs(runs, capsys, now):
+    old, recent = aged(runs / 'old', 20), aged(runs / 'recent', 3)
+    before = tree(runs.parent)
+    code, out = run(capsys, '--older-than-days', 14, runs)
+    line = lines_by_name(out)['recent']
+    assert code == 0 and tree(runs.parent) == before, out
+    assert 'would write' in lines_by_name(out)['old']
+    ended = datetime.fromtimestamp(NOW - 3 * DAY, timezone.utc).date().isoformat()
+    assert f'skipped: ended {ended} (UTC), less than 14 x 24 hours ago' in line and line.endswith('0.0 MB'), line
+    untouched = tree(recent), contents(recent)
+    for _ in range(2):
+        code, out = run(capsys, '--older-than-days', 14, '--apply', runs)
+        assert code == 0 and 'skipped: ' in lines_by_name(out)['recent'], out
+        assert (tree(recent), contents(recent)) == untouched
+        assert not keylog.keylog_dir(recent).exists()
+    assert not (old / 'rounds').exists() and (keylog.keylog_dir(old) / 'metrics.json').is_file()
+
+
+def test_older_than_boundary(runs, capsys, now):
+    make_run(runs / 'exact', completed_at=NOW - 14 * DAY, status='REPORTED')
+    make_run(runs / 'short', completed_at=NOW - 14 * DAY + 1, status='REPORTED')
+    make_run(runs / 'now', completed_at=NOW, status='REPORTED')
+    for days, taken in ((14, {'exact'}), (0, {'exact', 'short', 'now'}), (10 ** 30, set())):
+        code, out = run(capsys, '--older-than-days', days, runs)
+        assert code == 0, out
+        assert {name for name, line in lines_by_name(out).items() if 'would write' in line} == taken, out
+
+
+def test_older_than_aborted_uses_last_turn_end(runs, capsys, now):
+    aborted = {'status': 'ABORTED', 'abort_kind': 'operator'}
+    today = {'operator_abort': {'timestamp': iso(NOW)}}
+    long_ago = {'operator_abort': {'timestamp': iso(NOW - 20 * DAY)}}
+    old = make_run(runs / 'old-work', **aborted, **today, last_end={'author': NOW - 30 * DAY, 'reviewer': NOW - 20 * DAY})
+    make_run(runs / 'recent-work', **aborted, **today, last_end={'author': NOW - 30 * DAY, 'reviewer': NOW - DAY})
+    make_run(runs / 'no-turns-old', **aborted, **long_ago, last_end={})
+    make_run(runs / 'no-turns-new', **aborted, **today)
+    parent = make_run(runs / 'parent', 'ABORTED', abort_kind='scope-change', last_end={'author': NOW - 20 * DAY},
+                      scope_change_intent={'timestamp': iso(NOW)})
+    aged(runs / 'parent-successor', 1, supersedes=str(parent))
+    code, out = run(capsys, '--older-than-days', 14, '--apply', runs)
+    assert code == 0, out
+    assert {name for name, line in lines_by_name(out).items() if 'slimmed' in line} == {'old-work', 'no-turns-old', 'parent'}, out
+    ended = json.loads((keylog.keylog_dir(old) / 'metrics.json').read_text())['ended_at']
+    assert ended == today['operator_abort']['timestamp']
+
+
+@pytest.mark.parametrize('status, record', (
+    ('REPORTED', lambda at: {'completed_at': at}),
+    ('CLOSED', lambda at: {'completed_at': at}),
+    ('CLOSED', lambda at: {'accepted_at': iso(at)}),
+    ('ACCEPTED', lambda at: {'accepted_at': iso(at)}),
+    ('ACCEPTED', lambda at: {'accepted_at': iso(at, hours=-7)}),
+    ('ACCEPTED', lambda at: {'accepted_at': iso(at).replace('+00:00', 'Z')}),
+    ('ACCEPTED', lambda at: {'acceptance': {'timestamp': iso(at, hours=8)}}),
+))
+def test_older_than_reads_epoch_and_iso(runs, capsys, now, status, record):
+    make_run(runs / 'old', status, **record(NOW - 14 * DAY - 60))
+    make_run(runs / 'recent', status, **record(NOW - 14 * DAY + 60))
+    code, out = run(capsys, '--older-than-days', 14, runs)
+    lines = lines_by_name(out)
+    assert code == 0 and 'would write' in lines['old'] and 'less than 14' in lines['recent'], out
+
+
+def test_older_than_without_usable_end_time(runs, capsys, now):
+    for name, value in (('missing', None), ('garbage', 'yesterday'), ('naive', '2020-01-01T00:00:00'),
+                        ('nan', float('nan')), ('flag', True)):
+        make_run(runs / name, accepted_at=value)
+    before = tree(runs.parent)
+    code, out = run(capsys, '--older-than-days', 0, '--apply', runs)
+    lines = lines_by_name(out)
+    assert code == 0 and len(lines) == 5 and tree(runs.parent) == before, out
+    assert all('skipped: no usable recorded end time' in line for line in lines.values()), out
+
+
+def test_older_than_ignores_file_times(runs, capsys, now):
+    old, recent = aged(runs / 'old', 20), aged(runs / 'recent', 1)
+    for folder, stamp in ((old, NOW), (recent, OLD)):
+        for path in (folder, *folder.rglob('*')):
+            os.utime(path, (stamp, stamp))
+    code, out = run(capsys, '--older-than-days', 14, '--apply', runs)
+    lines = lines_by_name(out)
+    assert code == 0 and 'slimmed' in lines['old'] and 'less than 14' in lines['recent'], out
+
+
+def test_older_than_keeps_other_skip_reasons(runs, capsys, now):
+    for status in ('HOLD', 'DONE', 'ACTIVE'):
+        make_run(runs / status, status)
+    aged(runs / 'leased', 1)
+    aged(runs / 'pending', 1, files=KEY + ('replan-pending.json',))
+    make_run(runs / 'orphan', 'ABORTED', abort_kind='scope-change')
+    (runs / 'corrupt' / 'internal').mkdir(parents=True)
+    (runs / 'corrupt' / 'state.json').write_text('{')
+    with coordinator.run_lease(runs / 'leased'):
+        code, out = run(capsys, '--older-than-days', 14, '--apply', runs)
+    lines = lines_by_name(out)
+    assert code == 0 and len(lines) == 7, out
+    for name, reason in (('HOLD', 'status HOLD'), ('DONE', 'status DONE'), ('ACTIVE', 'status ACTIVE'),
+                         ('leased', 'lease'), ('pending', 'replan is pending'), ('orphan', 'successor'),
+                         ('corrupt', 'no readable state.json')):
+        assert reason in lines[name], lines[name]
+
+
+@pytest.mark.parametrize('value', ('-1', '1.5', 'abc', '', '+5', None))
+def test_older_than_rejects_bad_value(runs, value):
+    make_run(runs / 'a')
+    before = tree(runs.parent)
+    with pytest.raises(SystemExit) as stopped:
+        clean_runs.main(['--apply', str(runs), '--older-than-days', *([] if value is None else [value])])
+    assert stopped.value.code == 2 and tree(runs.parent) == before
+
+
+def test_without_older_than_takes_every_finished_run(runs, capsys, now):
+    aged(runs / 'recent', 0)
+    make_run(runs / 'timeless')
+    code, out = run(capsys, '--apply', runs)
+    assert code == 0 and all('slimmed' in line for line in lines_by_name(out).values()), out
+    assert len(lines_by_name(out)) == 2

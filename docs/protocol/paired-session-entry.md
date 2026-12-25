@@ -159,6 +159,10 @@ release copies. When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED`, its key 
 to `<repo>/.review-loop/keylog/<run-id>/` and its workspace snapshot archives are deleted, so it cannot restore them.
 Everything else in the run directory is ordinary output; `scripts/clean_runs.py [--apply]` in the support root slims
 finished runs.
+With `--older-than-days N` it takes only runs that ended at least N times 24 hours ago (`--older-than-days 14` is two
+weeks). The recorded end time counts, never a file time; for `ABORTED` it is the last recorded role turn end, or the abort
+time without one. A more recent run, and a finished run without a usable recorded end time, is skipped and left
+unchanged.
 Persistent output is gitignored; scratch stays outside the repo. Do not run `git clean -x` on the
 workspace while a run is active: it would delete the run.
 The first line is the title, `# <one-line summary of the task>`: `accept` uses it as the commit title and the delivery report names the work item with it, so never a generic heading such as `# Work item`.

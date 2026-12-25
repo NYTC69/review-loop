@@ -608,7 +608,10 @@ directory under `<repo>/.review-loop/runs/<UUID>/` (gitignored); legacy `.review
 stdout/stderr, tree snapshots, archives, contexts, temp files). When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED`,
 its key log is written to `<repo>/.review-loop/keylog/<run-id>/` and its `internal/*.tar` snapshots are deleted; an
 ended run cannot restore them. `python3 scripts/clean_runs.py [--apply] [PATH ...]` slims finished runs, old ones
-included. Details: [key logs and slimming](paired_session/README.md#key-logs-and-slimming-finished-runs).
+included. `--older-than-days N` takes only runs that ended at least N times 24 hours ago, by their recorded end time
+(never file times; for `ABORTED`, the last recorded role turn end, or the abort time without one), for example
+`--older-than-days 14` for two weeks. A more recent run, and a finished run without a usable recorded end time, is
+skipped and left unchanged. Details: [key logs and slimming](paired_session/README.md#key-logs-and-slimming-finished-runs).
 
 **Round Caps** — Delivery PLAN defaults to 3 ordinary rounds and can add up to two automatic rounds.
 Two consecutive reviews with new blockers can trigger a cut at the ordinary cap. Initial delivery EXEC uses

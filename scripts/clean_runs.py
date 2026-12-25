@@ -2,19 +2,22 @@
 """Slim finished paired-session runs: write each run's key log, then delete its ordinary files.
 
 PATH is a repository, a directory of runs or one run directory; the default is the current repository. Prints the plan;
-deletes only with --apply. state.json and the key files stay in the run directory. Every decision comes from recorded
+deletes only with --apply. --older-than-days N takes only runs that ended at least N x 24 hours ago. state.json and the key files stay in the run directory. Every decision comes from recorded
 state, never from file system times.
 """
 from __future__ import annotations
 
 import argparse
+from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
+import time
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
 from paired_session import coordinator, keylog, winplat  # noqa: E402
@@ -104,7 +107,36 @@ def successor_finished(run_dir: Path) -> bool:
     return False
 
 
-def eligible(run_dir: Path) -> dict:
+def _moment(value):
+    """A recorded epoch number or ISO text with an offset as a UTC time, else None."""
+    try:
+        if isinstance(value, str):
+            moment = datetime.fromisoformat(value.replace('Z', '+00:00'))   # Python 3.9 does not read Z
+            return moment.astimezone(timezone.utc) if moment.utcoffset() is not None else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return datetime.fromtimestamp(value, timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def end_time(state: dict):
+    """When the work of a finished run ended. An abort can come long after the work stopped, so an aborted run counts
+    from its latest role turn end when one is recorded."""
+    if state['status'] == 'ABORTED':
+        ends = [end for end in map(_moment, (state.get('last_end') or {}).values()) if end]
+        if ends:
+            return max(ends)
+    return _moment(keylog._ended_at(state))
+
+
+def whole_days(text: str) -> int:
+    if not re.fullmatch('[0-9]+', text):
+        raise argparse.ArgumentTypeError(f'{text!r} is not a whole number, 0 or more')
+    return int(text)
+
+
+def eligible(run_dir: Path, days=None) -> dict:
     state = read_state(run_dir)
     if state['status'] not in FINISHED:
         raise Skip(f"status {state['status']} keeps its files")
@@ -112,6 +144,12 @@ def eligible(run_dir: Path) -> dict:
         raise Skip('a replan is pending')
     if state['status'] == 'ABORTED' and state.get('abort_kind') == 'scope-change' and not successor_finished(run_dir):
         raise Skip('the scope-change successor has not started or not finished')
+    if days is not None:
+        ended = end_time(state)
+        if ended is None:
+            raise Skip('no usable recorded end time, so --older-than-days cannot apply')
+        if time.time() - ended.timestamp() < days * 86400:
+            raise Skip(f'ended {ended.date()} (UTC), less than {days} x 24 hours ago (--older-than-days {days})')
     return state
 
 
@@ -182,10 +220,10 @@ def delete(files: list, folders: list) -> None:
         raise failure
 
 
-def slim(run_dir: Path) -> None:
+def slim(run_dir: Path, days=None) -> None:
     with keylog.preserved_times(run_dir, run_dir.parent):   # before the lease, which can create its lock file
         with coordinator.run_lease(run_dir):
-            state = eligible(run_dir)   # again, now that nothing else can change it
+            state = eligible(run_dir, days)   # again, now that nothing else can change it
             keylog.write_keylog(run_dir, state)
             files, folders, _ = ordinary_files(run_dir, state)
             delete(files, folders)
@@ -200,6 +238,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('paths', nargs='*', metavar='PATH')
     parser.add_argument('--apply', action='store_true', help='write the key logs and delete the ordinary files')
+    parser.add_argument('--older-than-days', type=whole_days, metavar='N',
+                        help='only finished runs that ended at least N x 24 hours ago, by their recorded end time')
     args = parser.parse_args(argv)
     try:
         paths = [Path(path).expanduser().resolve() for path in args.paths] or [current_repository().resolve()]
@@ -214,13 +254,13 @@ def main(argv=None) -> int:
             status = read_state(run_dir)['status']
             if lease_held(run_dir):
                 raise Skip('a live coordinator holds its lease')
-            state = eligible(run_dir)
+            state = eligible(run_dir, args.older_than_days)
             files, _, size = ordinary_files(run_dir, state)
             logged = (keylog.keylog_dir(run_dir) / 'metrics.json').is_file()
             if not files and logged:
                 action = 'nothing to do'
             elif args.apply:
-                slim(run_dir)
+                slim(run_dir, args.older_than_days)
                 action = f'slimmed, {len(files)} files deleted'
             else:
                 action = f'would write the key log and delete {len(files)} files'

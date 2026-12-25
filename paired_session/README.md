@@ -823,7 +823,14 @@ To slim old runs, including runs made by older releases:
 ```bash
 python3 <review-loop>/scripts/clean_runs.py [PATH ...]           # list only
 python3 <review-loop>/scripts/clean_runs.py --apply [PATH ...]   # write key logs, delete ordinary files
+python3 <review-loop>/scripts/clean_runs.py --older-than-days 14 [--apply] [PATH ...]   # ended two weeks ago or earlier
 ```
+
+`--older-than-days N` (a whole number, 0 or more) takes only finished runs that ended at least N times 24 hours ago, with
+and without `--apply`. The end time is the recorded one, never a file time: when the run was accepted or reported, and
+for `ABORTED` the last recorded role turn end, so that a later `abort` does not make an old run look new (the abort time
+when no turn end is recorded). A more recent run, and a finished run without a usable recorded end time, is skipped and
+left unchanged.
 
 PATH is a repository, a directory of runs or one run directory (default: the current repository). `--apply` handles
 `ACCEPTED`, `REPORTED`, `ABORTED` and `CLOSED` runs and keeps `state.json`, the key files and any replan workspace in

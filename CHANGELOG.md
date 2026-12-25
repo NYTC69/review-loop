@@ -1,5 +1,11 @@
 # Changelog
 
+### v3.29.0：`clean_runs.py --older-than-days N` 只瘦身结束够久的运行
+
+- 新增：`scripts/clean_runs.py --older-than-days N` 只处理结束时间距今至少 N×24 小时的已结束 run，列出计划和 `--apply` 都适用；例如两周用 `--older-than-days 14`。N 是 0 或正整数，其他值是用法错误（退出码 2）。不加该选项时行为不变。
+- 结束时间只取记录的状态，不看文件时间：`ACCEPTED`、`REPORTED`、`CLOSED` 取验收或报告完成时间；`ABORTED` 取最后一次角色回合的结束时间（很久之后才执行的 `abort` 不会让旧 run 变新），没有回合记录时取 abort 时间。
+- 时间不够久的 run 列为跳过，并给出结束日期和限制；没有可用结束时间的已结束 run 也跳过。两者都不做任何改动。关键日志内容不变。
+
 ### v3.28.1：`abort` 结束运行，工作区不在了也可以
 
 - 修复：工作区目录不存在时，`abort` 只打印 `HOLD: [Errno 2] ...`，什么都不改；工作区存在时，run 停在 `HOLD`，原来的 `hold_reason` 被覆盖。现在 `abort` 只使用 run 目录，把 run 结束为 `ABORTED`（`abort_kind` 为 `operator`），记录时间、之前的状态和 `--text` 给出的原因，原 `hold_reason` 保留；不读取也不创建工作区、work item 文件和外部 scratch 目录。`abort` 是最终操作。
