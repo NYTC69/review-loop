@@ -1,5 +1,13 @@
 # Changelog
 
+### v3.30.1：并行的 run 不再共用 Claude 角色的临时目录
+
+- 修复：在 macOS 上，Claude 角色的命令看到的 `$TMPDIR` 一直是整台机器共用的 `/tmp/claude-<uid>`。两个同时跑的 run 会读到对方的测试日志，把别的代码的结果当成自己的（poker-tools 和本 repo 都碰到了）。现在每个 run 的作者和评审者各有一个目录 `/tmp/rl-<uid>/<run>-<角色>`；一次性的角色每个回合一个，回合结束就删。其余的在 run 结束时删除。建不了目录时照旧运行，并打印一行 NOTE。
+- 修复：Claude 角色的命令带着你的 shell 别名运行。`alias ls="eza --icons"` 让一个回合空等了 41 分钟，因为 eza 没有路径参数时会等标准输入。现在每条命令之前先去掉标准命令（`ls`、`cat`、`rm`、`grep` 等）的别名，`python` 之类的保留。你自己设置了 `CLAUDE_ENV_FILE` 时，以你的为准。
+- 不影响：Codex 和 Gemini 角色（一直有自己的目录）、Windows、主机上运行的测试。已经在跑的 run 用新版本 `resume` 后，下一个回合起生效。
+- 新增 `paired_session/role_shell.sh` 和 `paired_session/test_claude_temp.py`；`fake_cli.py` 的 `FAKE_TMP_LOG` 多记两个字段。
+- 有意改变的断言（旧 → 新）：`test_v318cap.test_default_review_dispatch_bytes_match_release_except_for_review_rules_and_exec_author_grows` 逐项比较角色的环境变量，现在多出 `CLAUDE_ENV_FILE`，Claude 角色还多出 `CLAUDE_CODE_TMPDIR`。
+
 ### v3.30.0：角色要批准时，协调器自己在主机上运行配置的测试
 
 - 问题：角色沙箱跑不了某些测试命令（PostgreSQL 建不了共享内存、unix socket 被拒绝），run 停下，操作者手工跑同一条命令、`attach-verification`、`resume`，评审者再读一遍没变的树。

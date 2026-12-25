@@ -670,17 +670,18 @@ the window, as for the other per-turn checks. Resume turns: a persistent Codex
 reviewer's later turns run `codex exec ... -c sandbox_mode="workspace-write" ... resume
 <id>`. A plain `sandbox_mode` override applies
 on resume (the author uses the same form); if it did not, those turns would fall back to the CLI's default sandbox and only
-the workspace snapshot, context digest and run-dir ctime checks would remain. Claude roles keep Claude
-Code's own sandbox TMPDIR (`/tmp/claude`, shared per UID, also with a Claude
-author): `denyWrite: run_dir` takes precedence over `allowWrite`, so a run-dir
-root cannot be writable for them.
+the workspace snapshot, context digest and run-dir ctime checks would remain. On macOS a Claude role gets
+`/tmp/rl-<uid>/<run>-<role>` as `CLAUDE_CODE_TMPDIR` (since v3.30.1; before, all Claude roles shared
+`/tmp/claude-<uid>` and parallel runs could read each other's logs). The `$TMPDIR` of its commands is a folder in
+it. A fresh turn gets one of its own, `<run>-<turn number>`, removed after the turn; the others go when the run
+ends. The path is short because Claude Code goes back to the shared folder above 33 characters.
 
 Claude roles use one inline strict sandbox settings object, deny secret-like
 environment variables and common credential files, allow network access (since
 v3.6.0, owner 2026-11-08) but block local network binding, and require the exact Bash allowlist. The run
-directory is denied by both the OS sandbox and the Claude permission rules. Claude's session `TMPDIR` is
-shared scratch per UID on macOS; paired-session keeps workflow state outside it
-and denies writes to the run directory.
+directory is denied by both the OS sandbox and the Claude permission rules. `paired_session/role_shell.sh` runs before
+every shell command of a Claude role and removes your aliases of standard commands (`ls`, `cat`, `rm`, `grep` and
+the like; `python` and others stay). Set `CLAUDE_ENV_FILE` yourself to replace it.
 The sandboxed Claude CLI creates an empty `<workspace>/.claude/.cc-writes`
 directory by itself; the read-only guard admits exactly `.claude` and an
 empty `.claude/.cc-writes` (real directories owned by the current uid). Anything

@@ -146,6 +146,9 @@ class DispatchBudgetTests(unittest.TestCase):
                 baseline_env = released.cli_env()
             if co._role_vendor(role) == 'codex':
                 baseline_env['CODEX_HOME'] = str(co.global_codex_home)
+            if not rc.winplat.IS_WINDOWS:   # v3.30.1: a temp folder of its own, and a shell without the operator's aliases
+                if co._role_vendor(role) == 'claude': baseline_env['CLAUDE_CODE_TMPDIR'] = env['CLAUDE_CODE_TMPDIR']
+                baseline_env.setdefault('CLAUDE_ENV_FILE', str(trc.MODULE_PATH.resolve().with_name('role_shell.sh')))
             self.assertEqual(env, baseline_env)
         actual, env, original = self.dispatch(co, 'author')
         self.assertEqual(co.args.exec_turn_timeout, 7200)

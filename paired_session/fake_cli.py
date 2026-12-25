@@ -344,7 +344,8 @@ def main():
         made = tempfile.mkdtemp()
         with open(os.environ['FAKE_TMP_LOG'], 'a') as log:
             log.write(json.dumps({'vendor': vendor, 'prompt': prompt[:40], 'TMPDIR': os.environ.get('TMPDIR'), 'TMP': os.environ.get('TMP'),
-                                  'TEMP': os.environ.get('TEMP'), 'mkdtemp': made}) + '\n')
+                                  'TEMP': os.environ.get('TEMP'), 'mkdtemp': made, 'claude_tmp': os.environ.get('CLAUDE_CODE_TMPDIR'),
+                                  'claude_tmp_exists': os.path.isdir(os.environ.get('CLAUDE_CODE_TMPDIR', ''))}) + '\n')
     if os.environ.get('FAKE_CODEX_SCRATCH_HARDLINK') and vendor == 'codex' and os.environ.get('TMPDIR'):
         os.link(os.environ['FAKE_CODEX_SCRATCH_HARDLINK'], Path(os.environ['TMPDIR']) / 'linked')
     if os.environ.get('FAKE_CODEX_LINK_WRITE_UNLINK') and vendor == 'codex' and os.environ.get('TMPDIR'):   # b296-f1: the same-volume residual

@@ -4733,6 +4733,8 @@ class Coordinator:
     def _cleanup_scratch(self) -> None:
         if self.state.get('scratch_root') and self.scratch_base != self.run_dir:
             (winplat.rmtree if winplat.IS_WINDOWS else shutil.rmtree)(self.scratch_base, ignore_errors=True)
+        prefix = claude_temp_prefix(self.run_dir)
+        for folder in prefix.parent.glob(prefix.name + '-*'): shutil.rmtree(folder, ignore_errors=True)
 
     def _missing_review_start_issue(self) -> Optional[str]:
         record = self.state.get('review_only') or {}
@@ -7503,7 +7505,7 @@ class Coordinator:
     # paths such as gg/readers/opus.py already masked) is a prose word -- a compound such as Opus-only or claude-opus-5-5
     # counts, a directory component such as .codex/ or /claude-501/ does not -- and none is an approval attribution with a
     # model suffix ("Codex/GPT approved."); other tool-named paths stay caught.
-    SANDBOX_SCRATCH_RE = re.compile(r'(?<![\w/.-])/(?:private/)?tmp/claude-\d+/')
+    SANDBOX_SCRATCH_RE = re.compile(r'(?<![\w/.-])/(?:private/)?tmp/(?:rl-\d+/[\w-]+/)?claude-\d+/')   # since v3.30.1 below claude_temp_prefix
 
     def _bare_name_re(self) -> re.Pattern:
         """ADR-21: the bare reviewer/tool names of this run; Gemini counts only in a run with a gemini role."""
@@ -8314,6 +8316,22 @@ class Coordinator:
     def scratch_parent(self) -> Path:
         return self.scratch_base if self.scratch_base != self.run_dir else self.run_dir.parent
 
+    def _claude_temp(self, role: str, fresh: bool) -> Optional[Path]:
+        """CLAUDE_CODE_TMPDIR of a Claude turn: Claude Code makes `claude-<uid>` in it, the $TMPDIR of the sandboxed commands. One folder per
+        persistent role of the run; a fresh turn has its own, removed after it. Without this all Claude roles on the machine used
+        /tmp/claude-<uid>, and two runs read each other's test logs (2026-12-26)."""
+        if winplat.IS_WINDOWS or self._role_vendor(role) != 'claude': return None   # Windows: Claude roles run without a sandbox there
+        prefix = claude_temp_prefix(self.run_dir)
+        path = prefix.with_name(f"{prefix.name}-{self.state['sequence'] if fresh else role}")
+        try:
+            for folder in (path.parent, path):
+                folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if not winplat.check_private_dir(folder): raise OSError(f'{folder} is not a private folder of this user')
+        except OSError as exc:
+            print(f'NOTE: this {role} turn uses the temp folder that all Claude sessions share: {exc}')
+            return None
+        return path
+
     def _scratch_root(self, role: str) -> Optional[Path]:
         """b295-f1 FIELD-1: a fresh 0700 temp root under run_dir/role-tmp for one Codex reviewer-type dispatch; never the workspace, never the
         author's roots (workspace, author-tmp), never shared. Under the run lease one dispatch runs at a time, so a leftover is stale.
@@ -8740,6 +8758,8 @@ class Coordinator:
             raise (RateLimitDeadline if self.state.get('rate_limit_wait') else RuntimeError)(issue)
         self.state['sequence'] += 1
         seq = self.state['sequence']
+        if claude_temp := self._claude_temp(role, fresh):
+            env_overrides = {**(env_overrides or {}), 'CLAUDE_CODE_TMPDIR': str(claude_temp)}
         prefix = self.evidence / f'{seq:03d}-{phase.lower()}-{role}'
         schema_path = prefix.with_suffix('.schema.json')
         atomic_json(schema_path, schema)
@@ -8907,6 +8927,7 @@ class Coordinator:
             DETACH_TURN['group'] = None   # reaped (or being re-raised after its group was killed)
             usage_stop.set()
             usage_monitor.join()
+            if claude_temp and fresh: shutil.rmtree(claude_temp, ignore_errors=True)
             # The child has been reaped on normal, timeout, completion-kill and exception paths.
             # Killing it releases any blocked writer before we close the pipe here.
             if getattr(process, 'stdin', None):
@@ -14192,6 +14213,7 @@ def cli_env(timeout_seconds: int = 0) -> dict:
     # RF-4: a Claude child must not auto-update plugins mid-run (that rewrites installed_plugins.json and trips the global-config check).
     env['DISABLE_AUTOUPDATER'] = '1'
     env.pop('FORCE_AUTOUPDATE_PLUGINS', None)
+    if not winplat.IS_WINDOWS: env.setdefault('CLAUDE_ENV_FILE', str(Path(__file__).resolve().with_name('role_shell.sh')))
     return env
 
 
@@ -14685,6 +14707,13 @@ def new_scratch_root(run_dir: Path) -> Path:
         if not winplat.check_private_dir(path):
             raise ValueError(f'scratch directory {path} must be private (0700)')
     return root
+
+
+def claude_temp_prefix(run_dir: Path) -> Path:
+    """What the paths of a run's Claude temp folders start with: <temp root>/rl-<uid>/<8 characters of the run>. Short on purpose: when
+    CLAUDE_CODE_TMPDIR has more than 33 characters, Claude Code (2.1.358) goes back to its shared folder without a word."""
+    parent = Path(os.environ.get('PAIRED_SESSION_INTERNAL_TEST_SCRATCH_PARENT') or winplat.temp_root())
+    return parent / f'rl-{winplat.user_token()}' / hashlib.sha256(str(Path(run_dir).resolve()).encode()).hexdigest()[:8]
 
 
 def git_work_tree_root(path: Path) -> Optional[Path]:
