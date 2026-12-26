@@ -10,8 +10,6 @@ Year-end review 2026-12-25, approved by the owner; its P1 items are shipped. Evi
 
 - WI-LATE-STAGES — drop pr-test-analyzer, python-reviewer and the docs review from the default stages; leftovers stay in the report instead of the repository's BACKLOG.md. (added 2026-12-25)
   - Blocking categories are reported whatever their severity. A changelog is written only where one exists. SECURITY stays.
-- WI-WAITING-LIST — one read-only command over all repositories: what waits for the owner, what stopped (why, since when, who acts), what runs. (added 2026-12-25)
-  - Shared with research-rc and compass: review-loop supplies the data, the hub shows it. Includes accepted trees that are not on main.
 - WI-PLAN-QUESTIONS — PLAN review asks for a simpler design and for the source of each unusual requirement; at most one question to the operator, no extra round. (added 2026-12-25)
   - First a two-week trial through `review_focus` in two repositories, without code.
 - WI-ONE-COMMAND — after `run`, later commands need only `--run-dir`; `wait` returns at a decision with at most ten lines; accept in one step. (added 2026-12-25)
@@ -19,8 +17,6 @@ Year-end review 2026-12-25, approved by the owner; its P1 items are shipped. Evi
   - The printed commands work whatever the profile says: today a profile value that differs from the saved run gets them refused as a change (left by WI-ROUND-LIMIT, run bf42850e).
 - WI-RUN-SESSIONS — `metrics.json` names every model session of a run, the sessions that drove it and the work item, so that token-meter can show the cost per delivered work item. (added 2026-12-26)
   - Also one line per model request with its turn, vendor, model, effort and the cache-write split (instead of new fields in `usage.json`): fresh Claude turns leave no transcript, so token-meter cannot see them.
-- WI-REAL-DATA-REHEARSAL — a release that changes stored data runs first on copies of real runs. (added 2026-12-26)
-  - The first `abort` could not end 494 of 502 unfinished runs; this was only found at the clean-up. Done when a quarter passes without a repeat.
 - WI-PLAIN-REPORT — the delivery report says what was built, what the reviews caught and fixed, what is left and what the owner has to do. (added 2026-12-25)
   - One line per gate item with how it ended. Problems found after delivery are recorded with the stage that missed them.
 
@@ -33,7 +29,7 @@ Year-end review 2026-12-25, approved by the owner; its P1 items are shipped. Evi
   - `abort` ignores other explicit settings such as --max-plan-rounds without changing a later resume.
   - Waiver drift check: the gate can still dispatch on a changed tree when only the shadow relied on the waiver and the workspace changes during a gate quota wait (`_refuse_waiver_drift` checks only the reviewer receipt).
 - Slimming limits left by WI-KEYLOG. (added 2026-12-23)
-  - `state.json` keeps every turn: about 1.2 GB over 149 finished runs here, more than the ordinary files that were left.
+  - `state.json` keeps every turn: 2.2 GB over 317 runs here, up to 77 MB for one run. The full output of every observed command is in it twice (`answer` and `observed_commands` of a turn), and every save writes all of it.
 
 The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P3-08 are in `git show c1fdb33:BACKLOG.md`.
 
@@ -48,8 +44,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-HOST-TESTS — the coordinator runs the configured test itself on the host when a role would approve a tree without passing evidence; a failure goes to the author with its log (`host_tests` auto, only or off).~~ (closed 2026-12-26, v3.30.0)
-- ~~WI-ROUND-LIMIT — at the EXEC round limit the run adds up to two rounds by itself while each round closes the old blockers; a stop writes a proposal with the open problems, a follow-up work item and the commands; `auto_split_rounds` is off by default.~~ (closed 2026-12-26, v3.31.0)
 - ~~WI-NO-FALSE-STOPS — a check that only saw another process's change is a note (global config, new variable names, links in the temp folder, a tree change during PLAN, missing `.gitignore` patterns); the call cap is 45; the session accepts after the reviewer and the gate; `evidence_guard.py` and `author_write_guard.py` are gone.~~ (closed 2026-12-26, v3.32.0)
 - ~~WI-WORD-SCAN — the search for review-history words is gone: work items, notes, reasons, plans, code and logs are no longer refused, held or sent back for a rewrite; the shadow and the gate stay fresh, and this run's own finding numbers are masked in their prompts; `--fresh-for` and `history-scan-subject` only print a note.~~ (closed 2026-12-26, v3.33.0)
 - ~~WI-GATE-RECHECK — after the review of a gate repair passes, the gate's model checks once whether the items it failed hold and whether the repair broke something; the reports say how each gate item ended; the format of the plan no longer fails a delivery (`gate_recheck` on or off).~~ (closed 2026-12-26, v3.34.0)
+- ~~WI-WAITING-LIST — `scripts/list_runs.py [--json] [--days N] [PATH ...]` lists, over all repositories, the runs that are stopped or wait for acceptance, the accepted ones that are not on main, and those in work.~~ (closed 2026-12-26, v3.35.0)
+- ~~WI-REAL-DATA-REHEARSAL — `scripts/rehearse_saved_runs.py` runs `status` or `abort` of a candidate on copies of real saved runs before a release that changes stored data.~~ (closed 2026-12-26, v3.35.0)
