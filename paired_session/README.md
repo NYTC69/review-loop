@@ -423,7 +423,7 @@ and POLISH-Q (fresh report-only specialists, legacy Step 3.5; since v3.17.0 a
 delivery run only reports their findings, see [After the gate](#after-the-gate-v3170), while in a
 `--review-only` run their blockers go to an author fix that the owning specialist
 re-reviews before EXEC review runs again) and DOCS (a fresh docs writer and no docs reviewer; it adds a changelog entry only when the configured docs file
-exists and never creates one, with one NOTE; a
+exists and never creates one, with one NOTE, and it does not run when there is no docs path it may write; a
 write outside the docs allowlist, a protected path included, is rolled back to the pre-DOCS tree;
 the rollback covers only what the docs writer turns themselves wrote (since v3.16.7 also an errored or discarded
 writer turn of the same request, rolled back before the re-dispatch when its evidence snapshots show the write is still
@@ -820,7 +820,8 @@ in the report and blocks nothing.
 NOTE names the rows. The opt-in quality writers and the advisory fix round are unchanged.
 
 **DOCS** is the docs writer alone and then SECURITY. It never HOLDs on its budget: once the DOCS cap is spent no docs writer
-runs and the receipt says `budget_spent: true`. The rollback, protected-path and git-guard HOLDs and a docs
+runs and the receipt says `budget_spent: true`. When the configured docs file does not exist and no other docs path is
+configured, there is nothing to write: no docs writer runs, a NOTE says so and the receipt says `writer_skipped: true`. The rollback, protected-path and git-guard HOLDs and a docs
 writer's HOLD answer stay HOLDs, and an operator code edit at a DOCS stop still goes to the EXEC reviewer. A docs-only fix
 (an operator fix that changes only docs) takes the same way.
 
@@ -845,14 +846,14 @@ one line each, under `## 其余未关闭的发现`, and BACKLOG.md is not create
 - A docs touch-up: one docs writer updates only the docs that describe behavior the fix changed.
   Before dispatch, each allowlisted destination must be a regular file reached without symlinks, or a missing file on such a path.
   An invalid destination triggers a HOLD naming the path.
-  Its writes outside the docs allowlist or to protected paths are rolled back. It is skipped (receipt `skipped`) when no
-  docs path is configured, nothing changed since the hold, only docs and tests changed, the DOCS cap has no room, or fewer
+  Its writes outside the docs allowlist or to protected paths are rolled back. It is skipped (receipt `skipped`) when there
+  is no docs path it may write, nothing changed since the hold, only docs and tests changed, the DOCS cap has no room, or fewer
   than two invocations are left. Its receipt is stage DOCS, `touchup: true`, route SECURITY.
 - SECURITY runs again; READY reaches DONE, and a new findings HOLD starts the next loop.
-- Cost: 5 calls with an author fix (4 without a docs path); 4 with an operator fix (3 when the touch-up is skipped).
+- Cost: 5 calls with an author fix (4 without a docs path to write); 4 with an operator fix (3 when the touch-up is skipped).
 - Limits: the author fixes at most `SECURITY_FIX_LOOPS` (2) times per run, scaled by counted rejections like the stage
   caps, and only while one more SECURITY review fits `BUDGET_CAPS['SECURITY']` (3 reviews per run) and the invocations
-  cover the loop (4, or 5 with a docs path). Otherwise the HOLD names the reason and ends with "fix them outside the run
+  cover the loop (4, or 5 with a docs path to write). Otherwise the HOLD names the reason and ends with "fix them outside the run
   and resume (narrow security loop), or abort", or with "the SECURITY budget is spent (…): change the workspace and
   resume (one more SECURITY review), or abort".
 - With the default caps the loop cap (2) and the SECURITY budget (3) run out together: after two failed author loops, the
@@ -1250,7 +1251,8 @@ plain `resume`. It applies at these stops, and each HOLD reason names both ways 
 
 Without `--finding` the ruling lists no finding and changes no ledger row. It is refused while a `test-failure` row is
 open (the message names the rows), when the tree is already waived, and in every other state. After `resume`, the review
-that stopped runs again on the same tree and still lists the commands it ran.
+that stopped runs again on the same tree and still lists the commands it ran. The stop in SECURITY keeps its finished
+review: `resume` checks only the result again.
 
 The ruling waives the configured-test evidence for the exact tree it was made on (`test_waiver` in `operator_rulings`). On
 that tree a failing sandbox run opens no `test-failure` row and causes no test-evidence HOLD in EXEC, the shadow, the gate

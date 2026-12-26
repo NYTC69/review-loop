@@ -32,6 +32,8 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
     def setUp(self):
         trc.RealCoordinatorTests.setUp(self)
         (self.workspace / '.gitignore').write_text(COVERING_GITIGNORE)
+        (self.workspace / 'CHANGELOG.md').write_text('# Changelog\n')   # without one the docs writer has nothing to write
+        rc.subprocess.run(['git', 'add', 'CHANGELOG.md'], cwd=self.workspace, check=True)
         rc.subprocess.run(['git', 'commit', '-qam', 'ignore sensitive files'], cwd=self.workspace, check=True)
 
     def existing_change(self):   # the change a --review-only run reviews
@@ -1941,10 +1943,6 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
             co.worktree_docs_turn()
 
     def test_docs_refuses_a_staged_deletion_or_rename_of_a_reserved_path(self):
-        git = ['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.test']
-        (self.workspace / 'CHANGELOG.md').write_text('# Changelog\n')
-        rc.subprocess.run(['git', 'add', 'CHANGELOG.md'], cwd=self.workspace, check=True)
-        rc.subprocess.run([*git, 'commit', '-qm', 'changelog'], cwd=self.workspace, check=True)
         for command in (['git', 'rm', '-q', 'CHANGELOG.md'], ['git', 'mv', 'CHANGELOG.md', 'HISTORY.md']):
             with self.subTest(command=command[1]):
                 self.run_dir = self.root / command[1]

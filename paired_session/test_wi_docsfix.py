@@ -248,7 +248,7 @@ class DocsOperatorEditTests(unittest.TestCase):
         request = {'request_id': 'doc-retry'}
         base = dict(rc.git_snapshot(self.workspace)[1])
         protected = 'docs/protocol/note.md'
-        link = 'CHANGELOG.md'
+        link = 'NOTES.md'
         (self.workspace / protected).parent.mkdir(parents=True)
         (self.workspace / protected).write_text('writer draft')
         (self.workspace / link).symlink_to('tracked.txt')

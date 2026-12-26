@@ -231,7 +231,8 @@ After the gate, the stages report instead of reopening EXEC (v3.17.0). In a deli
 correctness, data loss, security and money problems, and a finding never goes back to the author: a blocking one flagged or
 categorized as security goes to the SECURITY reviewer, a blocking one about correctness, data loss or money (or without a
 category) is listed for your decision, and every other one stays in the report. A review-only run (code-quality-loop) keeps
-the POLISH-Q fix leg. DOCS has no reviewer: a docs writer runs once, a write outside the docs is rolled back, and the run goes
+the POLISH-Q fix leg. DOCS has no reviewer: a docs writer runs once (not at all when the docs file does not exist and no other docs path is
+configured), a write outside the docs is rolled back, and the run goes
 on to SECURITY. DONE needs a passing result of the configured test on the final tree (a passing run, one with only declared
 known failures, or your waiver): the coordinator runs the command itself, or with `--host-tests off` the security reviewer
 runs it. The findings for your decision head the delivery report under `## 不阻塞、需要你决定` (and `open-findings.md` at DONE);

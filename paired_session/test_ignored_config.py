@@ -137,6 +137,8 @@ class IgnoredConfigRunTests(unittest.TestCase):
     def setUp(self):
         trc.RealCoordinatorTests.setUp(self)
         (self.workspace / '.gitignore').write_text(COVERING_GITIGNORE + '.vscode/\nbuild/\n')
+        (self.workspace / 'CHANGELOG.md').write_text('# Changelog\n')   # without one the docs writer has nothing to write
+        rc.subprocess.run(['git', 'add', 'CHANGELOG.md'], cwd=self.workspace, check=True)
         rc.subprocess.run(['git', 'commit', '-qam', 'ignore sensitive files and editor state'], cwd=self.workspace, check=True)
 
     def test_an_author_writing_an_ignored_task_config_is_reported_and_the_run_continues(self):

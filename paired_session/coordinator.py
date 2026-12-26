@@ -8677,7 +8677,7 @@ class Coordinator:
         EXEC: its write outside the allowlist is rolled back to the pre-DOCS tree and recorded (HOLD only when the rollback
         fails). WI-DOCSFIX: only the writer turn's own write is rolled back (WI-DOCSFIX2: an errored or discarded writer
         turn's too, before the re-dispatch); an operator edit outside the docs paths goes to the EXEC reviewer
-        (_docs_operator_route). A spent DOCS stage cap goes on to SECURITY without a writer (_docs_spent)."""
+        (_docs_operator_route). With a spent DOCS stage cap, or without a path it may write, no writer runs (_docs_spent)."""
         life, workspace = self.state['lifecycle'], self.workspace
         allow = set(self._docs_allowlist())
         request = worktree_lifecycle.stage_request(life, 'docs-writer')
@@ -8733,8 +8733,9 @@ class Coordinator:
             tree, manifest = git_snapshot(workspace)   # WI-DOCSFIX: an operator change at a DOCS HOLD, before any dispatch
             if self._docs_operator_route(dict(base), dict(manifest), tree, request):
                 return
-            if self._stage_calls('DOCS') + 1 > self._worktree_run_cap('DOCS'):
-                return self._docs_spent(request, worktree_lifecycle.manifest_delta(dict(base), dict(manifest)))
+            nothing = self._docs_nothing_to_write()
+            if nothing or self._stage_calls('DOCS') + 1 > self._worktree_run_cap('DOCS'):
+                return self._docs_spent(request, worktree_lifecycle.manifest_delta(dict(base), dict(manifest)), nothing)
         result = self._lifecycle_writer(request, 'docs writer', writer_prompt)
         self.render(result, 'docs-writer', 'DOCS')
         sequence = result['sequence']
@@ -8791,6 +8792,15 @@ class Coordinator:
                                            docs_approval=self._save_approval_manifest('docs'))
             self.state['next'] = 'security'
         self.save()
+
+    def _docs_nothing_to_write(self) -> Optional[str]:
+        """Why the docs writer has no path it may write (a missing changelog is not created), or None."""
+        name, allow = self.state['config'].get('docs_file'), self._docs_allowlist()
+        if not allow:
+            return 'no docs path configured'
+        if name and not (self.workspace / name).is_file() and allow == [Path(name).relative_to(self.workspace).as_posix()]:
+            return f'{allow[0]} does not exist and no other docs path is configured'
+        return None
 
     def _docs_writer_task(self, allow) -> str:
         """The docs writer's task. It adds a changelog entry only to a file that exists; a missing one is not created."""
@@ -8929,9 +8939,9 @@ class Coordinator:
         self.progress('docs-operator-change', paths=paths[:20])
         return True
 
-    def _docs_spent(self, request: dict, paths: list[str]) -> None:
-        """The DOCS stage cap has no room for another writer: DOCS completes without one and SECURITY binds the tree.
-        `paths`: the docs paths changed since the DOCS base."""
+    def _docs_spent(self, request: dict, paths: list[str], nothing: Optional[str] = None) -> None:
+        """The DOCS stage cap has no room for another writer, or there is no path it may write (`nothing`: why): DOCS completes
+        without one and SECURITY binds the tree. `paths`: the docs paths changed since the DOCS base."""
         tree, manifest = git_snapshot(self.workspace)
         current, allow = dict(manifest), set(self._docs_allowlist())
         life = self.state['lifecycle']
@@ -8940,7 +8950,7 @@ class Coordinator:
         written = {path: current.get(path) for path in paths if path in allow}
         life = lifecycle_spine.complete(life, {**request, 'status': 'READY', 'output_oid': tree, 'sequence': None,
                                                'docs_paths': list(paths), 'docs_written': written, 'route': 'SECURITY',
-                                               'budget_spent': True})
+                                               **({'writer_skipped': True} if nothing else {'budget_spent': True})})
         for key in ('writer_git', 'docs_feedback', 'docs_recheck', 'docs_skip', 'docs_only'):
             life.pop(key, None)
         life['docs_owned'] = {**life.get('docs_owned', {}), **written}
@@ -8949,8 +8959,9 @@ class Coordinator:
         life.update(stage='SECURITY', candidate_oid=tree, docs_approval=self._save_approval_manifest('docs'))
         self.state['next'] = 'security'
         self.save()
-        print('NOTE: the DOCS budget is spent; the docs writer does not run and DOCS moves on to SECURITY')
-        self.progress('docs-budget-spent')
+        print(f"NOTE: {nothing or 'the DOCS budget is spent'}; the docs writer does not run and DOCS moves on to SECURITY")
+        if not nothing:
+            self.progress('docs-budget-spent')
 
     def _docs_writer_skip(self, request: dict) -> bool:
         """v3.8.1 DOCS skip: when no non-doc path changed since the last DOCS approval, the writer is not dispatched again
@@ -9768,7 +9779,7 @@ class Coordinator:
             return f'the automatic security fix ran {len(loops)} times (its cap is {cap})'
         if self._stage_calls('SECURITY') + 1 > self._worktree_run_cap('SECURITY'):
             return 'no SECURITY review is left for a recheck'
-        need = 4 + bool(self._docs_allowlist())
+        need = 4 + (self._docs_nothing_to_write() is None)
         if need > (left := self.invocation_limit() - self.state.get('q_reserved', 0) - self.state['invocations_used']):
             return (f'the automatic security fix needs {need} more invocations ({left} left; a resume with a higher '
                     '--max-invocations lets the author fix them)')
@@ -9921,13 +9932,13 @@ class Coordinator:
                 raise RuntimeError('DOCS touch-up tree differs from the FINISH-approved tree; restore it or abort')
             docs = {*allow, *self._docs_owned()}
             left = self.invocation_limit() - self.state.get('q_reserved', 0) - self.state['invocations_used']
-            skip = ('no docs path configured' if not allow else
+            skip = (self._docs_nothing_to_write() or (
                     'no change since the security hold' if delta == [] else
                     'only docs and tests changed since the security hold' if delta and all(
                         path in docs or worktree_lifecycle.is_test_path(path) or path.lower().endswith(worktree_lifecycle.DOC_SUFFIXES)
                         for path in delta) else
                     'the DOCS budget has no room' if self._stage_calls('DOCS') + 1 > self._worktree_run_cap('DOCS') else
-                    'no invocation is left for it' if left < 2 else None)   # the writer and the SECURITY recheck
+                    'no invocation is left for it' if left < 2 else None))   # the writer and the SECURITY recheck
             if skip:
                 print(f'NOTE: docs touch-up skipped: {skip}')
                 return self._docs_touchup_done(request, tree, {'skipped': skip})

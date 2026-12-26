@@ -641,7 +641,8 @@ Add settings that turn each stage off; or remove the stages that rarely change a
 2. There is no docs review. The docs writer keeps its permissions, rollback and guards, and the run goes to SECURITY.
 3. DONE needs a passing result of the configured test on the final tree, or a waiver named in the report: the
    coordinator runs the command, or with host tests off the security reviewer does.
-4. A run writes a changelog entry only into a configured file that exists.
+4. A run writes a changelog entry only into a configured file that exists. Without any docs path to write, the docs
+   writer does not run (127 of the 202 saved runs with a docs writer would have been such a run).
 5. Accept writes into `BACKLOG.md` only the findings that need the owner's decision, and the automatic-split
    follow-ups; the report lists the others.
 6. No setting is added. A saved run goes on with plain `resume`.

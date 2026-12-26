@@ -1,6 +1,6 @@
 """WI-LATE-STAGES (v3.36.0): fewer stages after the gate. No pr-test-analyzer or python-reviewer outside a report run,
 no docs review, a passing test result for the tree that reaches DONE, no new changelog, and only owner decisions and
-auto-split follow-ups in BACKLOG.md. Runs saved by v3.34.0 continue with a plain resume. Fake provider CLIs only."""
+auto-split follow-ups in BACKLOG.md. Runs saved by v3.35.0 continue with a plain resume. Fake provider CLIs only."""
 import hashlib
 import json
 import subprocess
@@ -21,7 +21,7 @@ HOST_ONLY = ('--host-tests', 'only')   # only the coordinator's runs count, and 
 NARROW = 'Scope of this pass'
 DECISION = '## 不阻塞、需要你决定'
 OTHERS = '## 其余未关闭的发现'
-RELEASED = 'a72cd02'   # v3.34.0, the release before this change
+RELEASED = '4b4549b'   # v3.35.0, the release before this change
 RELEASED_MODULES = ('budget_policy', 'review_report', 'worktree_lifecycle')   # in import order, before coordinator
 LAUNCHER = """import os, sys, types
 sys.path[0] = {folder!r}
@@ -61,7 +61,7 @@ class LateHarness(th.HostHarness):
         return launcher
 
     def saved_by_release(self, *flags, env=None):
-        """Drive the run with v3.34.0; the current coordinator serves every later command."""
+        """Drive the run with v3.35.0; the current coordinator serves every later command."""
         self.released = self.release_launcher()
         try:
             return self.run_coordinator(*flags, env=env)
@@ -165,15 +165,27 @@ class TurnOrderTests(LateHarness, unittest.TestCase):
         self.assertFalse(self.prompts_with(NARROW))
 
     def test_no_changelog_without_the_file(self):
-        done = self.run_coordinator(*ON)
-        self.assert_done(done)
-        [writer] = self.prompts_with('Role: docs writer')
-        self.assertIn('do not create a changelog', writer)
-        self.assertNotIn('Add one entry', writer)
-        self.assertEqual(done.stdout.count('NOTE: CHANGELOG.md does not exist'), 1, done.stdout)
-        self.assertFalse((self.workspace / 'CHANGELOG.md').exists())
-        subprocess.run(['git', 'reset', '-q', '--hard'], cwd=self.workspace, check=True)
-        subprocess.run(['git', 'clean', '-qfd'], cwd=self.workspace, check=True)
+        subprocess.run(['git', 'rm', '-q', 'CHANGELOG.md'], cwd=self.workspace, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'no changelog'], cwd=self.workspace, check=True)
+        for name, flags, writers in (('alone', (), 0), ('guide', ('--docs-allowlist', 'docs/guide.md'), 1)):
+            with self.subTest(name):   # a missing changelog alone gives the docs writer nothing to do
+                self.run_dir = self.root / name
+                done = self.run_coordinator(*ON, *flags)
+                self.assert_done(done)
+                prompts = self.prompts_with('Role: docs writer')
+                self.assertEqual(len(prompts), writers)
+                for prompt in prompts:
+                    self.assertIn('do not create a changelog', prompt)
+                    self.assertNotIn('Add one entry', prompt)
+                [docs] = self.receipts('DOCS')
+                self.assertEqual((docs.get('writer_skipped', False), docs['route']), (not writers, 'SECURITY'))
+                self.assertNotIn('budget_spent', docs)
+                self.assertEqual(done.stdout.count('NOTE: CHANGELOG.md does not exist'), 1, done.stdout)
+                self.assertFalse((self.workspace / 'CHANGELOG.md').exists())
+                if not flags:
+                    self.assert_final_result()
+            subprocess.run(['git', 'reset', '-q', '--hard'], cwd=self.workspace, check=True)
+            subprocess.run(['git', 'clean', '-qfd'], cwd=self.workspace, check=True)
         self.commit('CHANGELOG.md', '# Changes\n')
         self.run_dir = self.root / 'present'
         done = self.run_coordinator(*ON)
@@ -181,6 +193,13 @@ class TurnOrderTests(LateHarness, unittest.TestCase):
         [writer] = self.prompts_with('Role: docs writer')
         self.assertIn('Add one entry', writer)
         self.assertNotIn('does not exist', done.stdout)
+
+    def test_a_security_fix_without_a_touch_up_needs_four_calls(self):
+        co = self.in_process(*ON)
+        co.state['invocations_used'] = co.invocation_limit() - 4
+        self.assertIn('needs 5 more invocations (4 left', co._security_author_block())
+        (self.workspace / 'CHANGELOG.md').unlink()
+        self.assertIsNone(co._security_author_block())
 
     def test_writer_outside_write_is_still_rolled_back(self):
         done = self.run_coordinator(*ON, env={**DOCS_ENV, 'FAKE_DOCS_CODE_ONCE': str(self.root / 'code')})

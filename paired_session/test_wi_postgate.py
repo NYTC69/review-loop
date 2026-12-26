@@ -564,12 +564,19 @@ class SecurityLoopTests(unittest.TestCase):
         self.assertTrue(any(item.get('id') == row['id'] for item in state['backlog']))
 
     def test_without_docs_config_the_loop_has_no_docs_touch_up(self):
-        self.assert_done(self.run_coordinator(*ON, '--docs-file', '', env=self.env()))
+        self.loop_without_touch_up('no docs path configured', '--docs-file', '')
+
+    def test_without_the_changelog_the_loop_has_no_docs_touch_up(self):
+        rc.subprocess.run(['git', 'rm', '-q', 'CHANGELOG.md'], cwd=self.workspace, check=True)
+        rc.subprocess.run(['git', 'commit', '-qm', 'no changelog'], cwd=self.workspace, check=True)
+        self.loop_without_touch_up('CHANGELOG.md does not exist and no other docs path is configured')
+
+    def loop_without_touch_up(self, why, *flags):
+        self.assert_done(self.run_coordinator(*ON, *flags, env=self.env()))
         state = self.state()
         self.assertEqual(self.after(state, self.first_security(state)), [step for step in LOOP if step != ('author', 'DOCS')])
         touchup = self.receipts(state, 'DOCS')[-1]
-        self.assertEqual((touchup['touchup'], touchup['skipped'], touchup['route']),
-                         (True, 'no docs path configured', 'SECURITY'))
+        self.assertEqual((touchup['touchup'], touchup['skipped'], touchup['route']), (True, why, 'SECURITY'))
 
     def test_the_security_fix_uses_no_exec_round(self):
         status, reason, out = self.drive(env=self.env(), SECURITY_FIX_LOOPS=0)

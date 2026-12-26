@@ -6,7 +6,7 @@
 - 交付运行的专项评审只报告正确性、数据丢失、安全、资金问题（不论严重级别）；风格、命名、注释、缺测试、重构建议不再报告。路由规则不变。
 - 取消文档评审：docs writer 之后直接进入 SECURITY；写权限、回滚和 HEAD/分支/索引保护不变，只改文档的修复短路径同样如此。DOCS 阶段上限由 7（按驳回最多 10）降为 4（最多 6）。
 - 到达 DONE 的树必须有配置测试的通过结果（通过、只失败在声明的已知失败上，或报告中写明的操作者豁免）：开启主机测试时由协调器在安全评审前运行，失败交给作者；`--host-tests off` 时由安全评审员运行；都没有则停在 `SECURITY: no passing result of the configured test on the final tree`，处理方式与 EXEC 缺测试结果相同。
-- changelog 条目只写入已存在的配置文件；不存在时不创建，打印一条 NOTE。
+- changelog 条目只写入已存在的配置文件；不存在时不创建，打印一条 NOTE。没有任何可写的文档时不启动 docs writer（跑过它的 202 个真实 run 里，127 个会是这种情况）。
 - accept 只把需要你决定的发现写入 `BACKLOG.md` 的 `## P1`（自动拆分的后续项照旧写入）；其余保留在 run 的 `backlog.md`，交付报告按来源逐条列出，且不为它们创建或改动 `BACKLOG.md`。
 - 旧版本保存的运行直接 `resume`：待执行的文档评审和两个已取消的专项评审跳过，其未关闭发现留在报告里、不再阻断。
 - 不新增设置。
@@ -114,7 +114,8 @@
         - `test_lifecycle_reviews_receive_transferred_scope`：评审阶段含 DOCS → 不含。
     - `test_wi_switch`
         - `test_reviewer_switch_to_gemini_binds_agy`：切换后须有 EXEC、DOCS、SECURITY 评审 → EXEC、SECURITY。
-- 新测试：`paired_session/test_late_stages.py`。
+    - 没有可写的文档就没有 docs writer：`test_worktree_lifecycle` 和 `test_ignored_config` 的公共准备步骤现在提交一个 `CHANGELOG.md`；`test_wi_docsfix` 的 `test_discarded_writer_rollback_includes_protected_paths_and_allowlisted_links` 改用 `NOTES.md` 作链接。
+- 新测试：`paired_session/test_late_stages.py`、`test_wi_postgate.test_without_the_changelog_the_loop_has_no_docs_touch_up`。
 
 ### v3.35.0：一条只读命令列出所有仓库里没做完的 run；主机测试少排队
 
