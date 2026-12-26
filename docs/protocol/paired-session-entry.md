@@ -341,6 +341,9 @@ work (the Claude skill's `--plan-only`, or a request on either host to stop afte
 add `--stop-after-plan` only to `run`. The run HOLDs after PLAN approval or a successful fast plan.
 Show `RUN_DIR/plan.md` and `resume` only on the user's request.
 
+When the user names a work-item id, pass `--wi <ID>` only to `run`; without it the key log takes the first `WI-` id in the
+work item's title.
+
 When the user opts in for a small delivery, pass `--fast-plan` only to `run`. The CLI freezes the
 opt-in at run creation. The work item needs one to three nonempty top-level list items without
 `*`, `?`, or `[` under `## Files to change`, and at least one nonempty list item under

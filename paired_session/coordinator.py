@@ -990,6 +990,7 @@ def abort_run(args: argparse.Namespace) -> int:
     co = Coordinator.__new__(Coordinator)   # the constructor reads the workspace; only what the writes below need is set
     co.args, co.state, co.run_dir, co.state_path = args, state, run_dir, run_dir / 'state.json'
     co.scratch_root = Path(state.get('scratch_root', str(run_dir)))
+    co.evidence = run_dir / 'evidence'
     co._save_lock = threading.Lock()
     if state.get('version') == STATE_VERSION:   # an older format may lack the keys these compare
         co._restore_operator_options()
@@ -1022,6 +1023,9 @@ def abort_run(args: argparse.Namespace) -> int:
         'timestamp': datetime.now().astimezone().isoformat(), 'status_before': status, 'reason': reason})
     state.pop('rate_limit_wait', None)
     state.pop('reviewer_retry', None)
+    if state.get('version') == STATE_VERSION:
+        co.abandon_stopped_turns()
+    keylog.append_driver(run_dir, 'abort')
     co.save()
     if state.get('version') == STATE_VERSION:   # a crashed run's derived files may lag its state; the key log copies them
         args.max_invocations = state['config'].get('max_invocations', args.max_invocations)
@@ -1628,6 +1632,7 @@ def stop_detached(run_dir: str, wait: float = 60) -> int:
         print('HOLD: a detached command for this run dir is starting; retry stop in a moment')
         return 2
     pid = held['pid']
+    keylog.append_driver(Path(run_dir).expanduser(), 'stop')
     try:   # the recorded session id guards against a pid reused after the holder exited between the read and the signal
         if os.getsid(pid) != held['sid']: raise ProcessLookupError(pid)
         os.kill(pid, signal.SIGTERM)
@@ -2768,8 +2773,9 @@ def codex_sessions_dir() -> Path:
 
 
 def codex_rollout_usage(session: Optional[str], start: float, end: float,
-                        lower_bound: Optional[float] = None) -> list[dict]:
-    """Read per-request last_token_usage records for this CLI interval."""
+                        lower_bound: Optional[float] = None, sent: Optional[set] = None) -> list[dict]:
+    """Read per-request last_token_usage records for this CLI interval. `sent` collects the counts the rows really carry:
+    an absent one is 0 in a usage row and null in the request ledger."""
     if not session:
         return []
     paths = list(codex_sessions_dir().rglob('*' + session + '*.jsonl'))
@@ -2793,6 +2799,8 @@ def codex_rollout_usage(session: Optional[str], start: float, end: float,
                     continue
                 seen.add(signature)
                 use = info['last_token_usage']
+                if sent is not None:
+                    sent.update(use)
                 found.append({'input': use.get('input_tokens', 0),
                               'cached': use.get('cached_input_tokens', 0),
                               'output': use.get('output_tokens', 0),
@@ -3000,6 +3008,9 @@ class Coordinator:
         if operator_aborted(saved_state) and args.action in OPERATOR_ABORTED_REFUSES:
             raise ValueError(OPERATOR_ABORTED_REFUSAL)
         map_replan_entry_paths(args, saved.parent, saved_state)
+        if (saved_state is not None and getattr(args, 'wi', None) is not None and args.action == 'run'
+                and args.wi != (saved_state.get('work_item') or {}).get('id')):
+            raise ValueError('resume configuration differs: wi')
         if (saved_state is not None and saved_state.get('version') != STATE_VERSION or   # V3-B6: before any key of it,
                 getattr(args, 'supersedes', None) and saved_state_is_old(Path(args.supersedes).resolve())):   # or of a parent, is read
             raise ValueError(OLD_STATE_REFUSAL)
@@ -3193,6 +3204,8 @@ class Coordinator:
                 'acceptance_state': 'IN_PROGRESS', 'approved_snapshot': None, 'rejected_digests': [],
                 'test_command_explicit': not isinstance(args.test_command, DefaultTestCommand),   # D09 §3
                 'env_present_at_start': secret_env_names_present(),
+                'work_item': {'id': getattr(args, 'wi', None) or keylog.title_work_id(keylog.work_item_title(
+                    (self.context / 'workitem.md').read_text(encoding='utf-8'))), 'branch': self._start_branch()},
             }
             if 'gemini_bin' in required_programs(args):   # WI-AGYBIN: later commands without --gemini-bin reuse it
                 self.state['gemini_bin'] = args.gemini_bin
@@ -4151,6 +4164,17 @@ class Coordinator:
     def save(self) -> None:
         with self._save_lock:
             atomic_json(self.state_path, self.state)
+            if getattr(self, '_driver_before', None) is not None and self._state_text() != self._driver_before:
+                self._driver_before = None
+                keylog.append_driver(self.run_dir, self.args.action)
+
+    def arm_driver(self) -> None:
+        """`run` and `resume`: the driving session is recorded with the first save that changes the run."""
+        self._driver_before = self._state_text()
+
+    def _state_text(self) -> str:
+        try: return json.dumps(self.state, sort_keys=True, default=str)
+        except (TypeError, ValueError): return repr(self.state)
 
     def _head_commit(self) -> Optional[str]:
         proc = candidate_tree.run_bounded(candidate_tree.git_command('rev-parse', '--verify', 'HEAD', cwd=self.workspace), cwd=self.workspace,
@@ -4159,6 +4183,11 @@ class Coordinator:
 
     def _head_ref(self) -> Optional[str]:   # the branch HEAD names, None when detached
         return self._git(['symbolic-ref', '-q', 'HEAD'], ok=(0, 1)).strip() or None
+
+    def _start_branch(self) -> Optional[str]:   # recording only: never a reason to stop a run
+        try: ref = self._head_ref()
+        except Exception: return None
+        return ref[len('refs/heads/'):] if ref and ref.startswith('refs/heads/') else ref
 
     def _index_digest(self, tree: Optional[str] = None) -> str:
         """The index entries (`ls-files -s`; a stat refresh changes nothing), or those `read-tree <tree>` would give."""
@@ -5156,6 +5185,9 @@ class Coordinator:
         common = ['--workspace', str(self.workspace), '--workitem', str(task_path), '--run-dir', str(target),
                   '--config', str(config_path), '--supersedes', str(self.run_dir)]
         if self.state['config'].get('exercise_revisions'): common.append('--exercise-revisions')
+        if wi := (self.state.get('work_item') or {}).get('id'):   # an explicit --wi is not in the successor's title
+            if wi != keylog.title_work_id(keylog.work_item_title(self.workitem.read_text(encoding='utf-8'))):
+                common += ['--wi', wi]
         entry = str(HERE.parent / 'bin/paired-session')
         command = lambda: 'Start: ' + shlex.join([entry, 'run', *common])
         if self.state['status'] == 'ABORTED':
@@ -5218,6 +5250,7 @@ class Coordinator:
         self.state.pop('rate_limit_wait', None)
         self.state.pop('reviewer_retry', None)
         self._reconcile_polish_reservation()
+        keylog.append_driver(self.run_dir, self.args.action)
         self.save(); self.write_comparison(); self.write_open_findings(); self.write_usage()
         self._cleanup_scratch()
         keylog.finish_run(self.run_dir, self.state)   # WI-KEYLOG: this route ends the run without _progress_terminal
@@ -5270,9 +5303,11 @@ class Coordinator:
         state['config'] = {**copy.deepcopy(old['config']), **resolved_docs}
         for key in ('item_uuid', 'started_at', 'invocations_used', 'wi_clock', 'rate_limit_wait_used', 'sequence',
                     'next_finding_id', 'item_blockers_complete', 'test_command_explicit', 'gemini_bin',
-                    'role_resume_changes', 'automatic_invocation_allowances'):
+                    'role_resume_changes', 'automatic_invocation_allowances', 'work_item'):
             if key in old:
                 state[key] = copy.deepcopy(old[key])
+        if 'work_item' not in old:   # the one just made names the private workspace's branch
+            state.pop('work_item', None)
         state['prior_counted_rejections'] = self._counted_rejections()
         # Re-review remaining findings in their owning phase, keeping identifiers monotone across generations.
         # Rows freshly adjudicated in this run supersede their inherited copy.
@@ -5426,6 +5461,7 @@ class Coordinator:
                'deliver_to': deliver_to, **({'any_author_turn': True} if lifecycle else {})}
         notes.append(row); self.state['pending_operator_note_id'] = note_id
         self.state.pop('terminal_hold_kind', None)
+        keylog.append_driver(self.run_dir, self.args.action)
         self.save(); self.write_comparison()
         return note_id
 
@@ -5507,6 +5543,7 @@ class Coordinator:
             *(['- 未提交的文件（请自行提交）：' + '、'.join(record['uncommitted'])] if record.get('uncommitted') else []),
             f"- 用量：调用 {self.state.get('invocations_used')} 次", '',
             review_report.delivery_section(self.state, waived_test_evidence(self.state))]))
+        keylog.append_driver(self.run_dir, self.args.action)
         self.save()
         self.write_comparison()
         self._progress_terminal('ACCEPTED')
@@ -5548,6 +5585,7 @@ class Coordinator:
             if (head := self._head_commit()) != life['parent']:   # W writers never move HEAD; someone else did
                 life.update(stage='SECURITY', candidate_oid=self.state['approved_snapshot'])
                 self.state['next'] = 'security'
+                keylog.append_driver(self.run_dir, self.args.action)
                 return self.hold(f'HEAD moved since the run started ({life["parent"][:12]} -> {str(head)[:12]}); restore '
                                  'HEAD and the approved tree and resume (SECURITY runs again), or abort')
             intent = self.operator_intent('accept', None, None, self.args.expect, True)
@@ -5561,6 +5599,7 @@ class Coordinator:
                 delivery['committed_untracked'] = [review_scope_path(name) for name in untracked]
         except WorktreeDeliveryHold as exc:   # resume is refused; only accept with the journaled digest finishes it
             self.state['delivery_pending'] = intent['digest']
+            keylog.append_driver(self.run_dir, self.args.action)
             return self.hold(f"{exc}; accept --expect {intent['digest']}")
         if record := self.state.get('review_only'):   # LG1-c: the commits since the base that were reviewed with the change
             span = self.state['config']['review_base'] + '..' + record['head_at_start']
@@ -5591,6 +5630,7 @@ class Coordinator:
         atomic_text(self.run_dir / 'delivery-report.md', worktree_lifecycle.delivery_report(
             self.state, self.run_dir.name, self.workitem.read_text(encoding='utf-8'), delivery, self._owner_decision_lines()) + '\n'
             + review_report.delivery_section(self.state, waived_test_evidence(self.state)))
+        keylog.append_driver(self.run_dir, self.args.action)
         self.save()
         self.write_comparison()
         self._progress_terminal('ACCEPTED')
@@ -5827,6 +5867,7 @@ class Coordinator:
         if allow_author and not self.rejected_tree(digest):
             self.state.pop('terminal_hold_kind', None)   # WI-GATE1: leaving the rejection-limit HOLD reviews again, no second gate
         if not allow_author and self.rejected_tree(digest):
+            self._driver_before = None   # a refused command records no driving session
             self.hold('rejected-tree', terminal_kind=self.state.get('terminal_hold_kind'))
             raise ValueError(self.state['hold_reason'])
         if (stale_done and not allow_author and self.state.get('acceptance_state') == 'PENDING'
@@ -5905,6 +5946,7 @@ class Coordinator:
         if (self.at_round_limit_hold() and self.state['round_limit_hold'].get('phase') == 'EXEC'
                 and self.state.get('next') == 'author' and not self.blocking_open_findings()):
             self.state.update(next='reviewer', delivered_review='')   # nothing is left for the author to repair
+        keylog.append_driver(self.run_dir, self.args.action)
         self.save()
         self.write_ledger()
         self.write_open_findings()
@@ -6108,11 +6150,13 @@ class Coordinator:
         if at_limit:
             # WI-GATE1: a tree that leaves this HOLD (an operator edit and resume, or a note) is reviewed again, never re-gated
             self.state['pending_rejection_id'] = rejection_id
+            keylog.append_driver(self.run_dir, self.args.action)
             return self.hold('rejected-tree', terminal_kind='rejection_limit')
         self.state['acceptance_state'] = 'REJECTED'
         self.state['pending_rejection_id'] = rejection_id
         self.state.update(status='ACTIVE', phase='EXEC', next='author',
                           delivered_review='')
+        keylog.append_driver(self.run_dir, self.args.action)
         self.save()
         self.write_comparison()
         return 'ACTIVE'
@@ -6146,21 +6190,42 @@ class Coordinator:
                 print('NOTE: global config changed during the uncertain ' + vendor + ' turn: ' +
                       ', '.join(f"{key} ({current.get(key, {}).get('path')})" for key in changed) +
                       '; the next turn starts from the new content')
+        self._reread_turn(receipt)
+        self._record_abandoned(receipt)
+
+    def _reread_turn(self, receipt: dict) -> None:
+        """Take a stopped turn's usage and provider id again from its evidence."""
+        sequence = receipt.get('sequence')
         # The child may have finished writing after the coordinator stopped. Rebuild from
         # the evidence rather than appending to the partial usage persisted before the stop.
         if sequence is not None and receipt.get('vendor') in ('claude', 'codex', 'gemini') and receipt.get('phase'):
             path = self.evidence / f'{sequence:03d}-{receipt["phase"].lower()}-{receipt["role"]}.stdout.jsonl'
-            recovered = {**receipt, 'usage_requests': [], 'model_requests': 0}
+            recovered = {**receipt, 'usage_requests': [], 'model_requests': 0, 'request_log': []}
+            recovered.pop('usage_keys', None)
             self._drain_usage_stream(path, 0, b'', None, recovered, final=True)
             if receipt['vendor'] == 'codex':
+                sent = set()
                 per_request = codex_rollout_usage(recovered.get('provider_session_id'),
                                                  receipt.get('start', 0), time.time(),
-                                                 receipt.get('usage_lower_bound'))
+                                                 receipt.get('usage_lower_bound'), sent)
                 if per_request:
                     recovered['usage_requests'] = per_request
                     recovered['model_requests'] = len(per_request)
+                    keylog.note_rollout(recovered, sent)
+            if recovered.get('provider_session_id'):
+                receipt['provider_session_id'] = recovered['provider_session_id']
             if recovered['usage_requests']:
                 receipt.update(usage_requests=recovered['usage_requests'], model_requests=recovered['model_requests'])
+                read = {entry['message_id']: entry['ts'] for entry in receipt.get('request_log', []) if entry['message_id']}
+                for entry in recovered['request_log']:   # the time the live turn read it
+                    entry['ts'] = read.get(entry['message_id'], entry['ts'])
+                receipt.update({key: recovered[key] for key in ('request_log', 'request_total', 'usage_keys', 'stream_model')
+                                if key in recovered})
+                if not receipt.get('usage_read_at') and recovered.get('usage_read_at'):
+                    receipt['usage_read_at'] = recovered['usage_read_at']
+    def _record_abandoned(self, receipt: dict) -> None:
+        sequence = receipt.get('sequence')
+        rows = self.state.setdefault('abandoned_turns', [])
         usage = receipt.get('usage_requests', [])
         provider_usage = 'reported' if usage else 'unknown'
         row = {**receipt, 'recovered_at': time.time(), 'group_gone': True,
@@ -6176,6 +6241,22 @@ class Coordinator:
             path = self.evidence / f'{sequence:03d}-abandoned.receipt.json'
             if not path.exists():
                 atomic_json(path, row)
+
+    def abandon_stopped_turns(self) -> None:
+        """`abort`: a stopped turn with recorded usage becomes abandoned usage, so usage.json totals what the request ledger
+        lists. A turn without usage stays as it is (unknown). Recording only: a failure is a warning."""
+        for key in ('active', 'uncertain_active'):
+            try:
+                receipt = copy.deepcopy(self.state.get(key))
+                if not isinstance(receipt, dict) or any(row.get('sequence') == receipt.get('sequence') for row in
+                                                        [*self.state.get('turns', []), *self.state.get('abandoned_turns', [])]):
+                    continue
+                self._reread_turn(receipt)
+                if receipt.get('usage_requests'):
+                    self._record_abandoned(receipt)
+                    self.state[key] = None
+            except Exception as exc:
+                print(f'WARNING: usage of a stopped turn not recorded: {type(exc).__name__}: {exc}', file=sys.stderr)
 
     def done(self, expected: Optional[str] = None, lifecycle_stage: Optional[str] = None) -> str:
         blocking = self.blocking_open_findings()
@@ -7436,6 +7517,7 @@ class Coordinator:
                 row = json.loads(raw)
             except (json.JSONDecodeError, UnicodeDecodeError):
                 continue
+            keylog.note_event(receipt, row)
             if receipt['vendor'] == 'claude' and row.get('type') == 'stream_event':
                 event = row.get('event', {})
                 if event.get('type') == 'message_start':
@@ -7474,6 +7556,7 @@ class Coordinator:
                     changed = True
             elif receipt['vendor'] == 'claude' and row.get('type') == 'user':   # V321-SUB r2: the Agent result's final output
                 changed = raise_subagent_final_output(receipt.setdefault('usage_requests', []), row) or changed
+                raise_subagent_final_output(receipt.get('request_log', []), row)
             elif receipt['vendor'] == 'codex' and row.get('type') == 'thread.started':
                 receipt['provider_session_id'] = row.get('thread_id')
                 changed = True
@@ -7489,6 +7572,9 @@ class Coordinator:
                 changed = True
             elif receipt['vendor'] == 'gemini' and row.get('event') == 'result' and isinstance(row.get('result'), dict):
                 receipt.setdefault('usage_requests', []).append(gemini_usage(row['result'], 'result-stream'))
+                # agy may name the conversation in its result only; a turn whose reply is refused keeps it too
+                if (conversation := row['result'].get('conversation_id')) and not receipt.get('provider_session_id'):
+                    receipt['provider_session_id'] = conversation
                 changed = True
         if changed:
             receipt['model_requests'] = len(receipt['usage_requests'])
@@ -7499,6 +7585,7 @@ class Coordinator:
         offset, buffered, active_request = 0, b'', None
         rollout_stream, rollout_line = None, 0
         rollout_seen, rollout_usage, next_scan = set(), [], 0.0
+        rollout_keys = set()
         def poll_rollout(final=False):
             nonlocal rollout_stream, rollout_line, next_scan
             session = receipt.get('provider_session_id')
@@ -7518,6 +7605,8 @@ class Coordinator:
                 try:
                     row = json.loads(raw)
                     payload, info = row.get('payload', {}), row.get('payload', {}).get('info')
+                    if row.get('type') == 'turn_context' and payload.get('model'):   # for the request ledger
+                        receipt['stream_model'] = payload['model']
                     if row.get('type') != 'event_msg' or payload.get('type') != 'token_count' or not isinstance(info, dict):
                         continue
                     stamp = datetime.fromisoformat(row['timestamp'].replace('Z', '+00:00')).timestamp()
@@ -7528,6 +7617,7 @@ class Coordinator:
                         continue
                     rollout_seen.add(signature)
                     use = info['last_token_usage']
+                    rollout_keys.update(use)
                     rollout_usage.append({'input': use.get('input_tokens', 0),
                                           'cached': use.get('cached_input_tokens', 0),
                                           'output': use.get('output_tokens', 0),
@@ -7537,6 +7627,7 @@ class Coordinator:
             if rollout_usage and receipt.get('usage_requests') != rollout_usage:
                 receipt['usage_requests'] = list(rollout_usage)
                 receipt['model_requests'] = len(rollout_usage)
+                keylog.note_rollout(receipt, rollout_keys)
                 return True
             return False
 
@@ -8035,7 +8126,8 @@ class Coordinator:
             raise RuntimeError('Codex argv lacks -c features.plugins=false, so cached plugin bundles would not be inert')   # the guard's premise
         now = time.time()
         receipt = {'sequence': seq, 'role': role, 'phase': phase, 'vendor': self._role_vendor(role),
-                   'model': self._model_effort(role)[0], 'command': command, 'snapshot_before': before,
+                   'model': self._model_effort(role)[0], 'effort': self._model_effort(role)[1], 'request_log': [],
+                   'command': command, 'snapshot_before': before,
                    'workspace': str(active_workspace), 'global_codex_home': str(self.global_codex_home), 'global_config_home': str(self.global_config_home),
                    **({'codex_plugin_bundles_inert': capability['plugin_bundles_inert']} if capability.get('plugin_bundles_inert') else {}),
                    'context_before': context_before,
@@ -8282,9 +8374,11 @@ class Coordinator:
             receipt['reported_model_source'] = model_source
             receipt['model_identity'] = model_identity_status(receipt['model'], reported_model)
             if receipt['vendor'] == 'codex':
-                per_request = codex_rollout_usage(session, receipt['start'], receipt['end'], receipt['usage_lower_bound'])
+                sent = set()
+                per_request = codex_rollout_usage(session, receipt['start'], receipt['end'], receipt['usage_lower_bound'], sent)
                 if per_request:
                     usage, requests = per_request, len(per_request)
+                    keylog.note_rollout(receipt, sent)
                 attempts, code_calls = codex_rollout_attempts(session, receipt['start'], receipt['end'])
                 native_commands = {row['command'] for row in observed_commands}
                 observed_commands.extend(row for row in attempts if row['command'] not in native_commands)
@@ -13706,6 +13800,8 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--wi-deadline', type=int, default=None, metavar='SECONDS',
                    help='optional whole work-item wall-clock deadline from the run start (off by default); once it has '
                         'passed the run HOLDs at the next dispatch, never mid-turn; fixed at run, kept across HOLD, resume and restart')
+    p.add_argument('--wi', metavar='ID', default=None,
+                   help='run: the work-item id of the key log (default: the first WI- id in the title); fixed at run start')
     p.add_argument('--test-command', default=DefaultTestCommand('npm test'))   # D09: a default is not an explicit command
     p.set_defaults(host_tests_explicit=False, host_test_max_load=None)   # the load limit is a profile-only key
     p.add_argument('--host-tests', choices=HOST_TEST_MODES, default=None, action=StoreExplicit,
@@ -14113,6 +14209,7 @@ def queue_gate(args: argparse.Namespace) -> str:
             row['gemini_bin'] = args.gemini_bin
         replaced = (run_dir / gate_queue.NAME).exists()
         queued = gate_queue.write(run_dir, atomic_json, **row)
+        keylog.append_driver(run_dir, 'queue-gate')
     return (f"QUEUED: gate {gate_queue.label(queued)}; the coordinator applies it just before the gate's first dispatch"
             + (' (replaces the earlier queued change)' if replaced else ''))
 
@@ -14383,6 +14480,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
             print('REPLAN: new PLAN awaiting author and independent reviewer; resume this run')
         else:
             print(Coordinator(args).replan(text, args.include_path))
+        keylog.append_driver(root, args.action)
         return 0
     if args.scope_change and args.action not in ('note', 'reject'):
         raise ValueError('--scope-change requires note or reject')
@@ -14426,6 +14524,8 @@ def _execute_locked(args: argparse.Namespace) -> int:
         print(f'WARNING: the run directory {co.run_dir} is inside the git repository {repo}; tools and test suites that refuse '
               'scratch space inside a repository may fall back to /tmp, which the Codex sandbox excludes. Put the run root '
               'outside any repository.', file=sys.stderr)
+    if args.action in ('run', 'resume'):
+        co.arm_driver()
     if args.scope_change:
         print(co.scope_change(args.text, args.file))
         return 0
@@ -14449,6 +14549,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
         return 0
     if args.action == 'attach-verification':
         print('VERIFICATION: ' + opv.attach(co, args, git_snapshot(co.workspace)[0], atomic_json))
+        keylog.append_driver(co.run_dir, args.action)
         if args.test_command and not command_invokes_test(args.command, args.test_command):
             guidance = (REPORT_TEST_EVIDENCE_GUIDANCE if co.state['config'].get('review_report') else
                         'To provide configured-test evidence, attach that exact command.')
@@ -14535,6 +14636,12 @@ def main(argv=None) -> int:
         refuse_removed_options(args)
         if args.fast_plan and args.action != 'run':
             raise ValueError('--fast-plan is only for run')
+        if args.wi is not None:
+            if args.action not in ('run', 'queue-gate'):   # queue_gate refuses every flag it does not use itself
+                raise ValueError('--wi is only for run')
+            args.wi = args.wi.strip()
+            if not args.wi:
+                raise ValueError('--wi needs a work-item id')
         if args.note is not None and args.action not in ('attach-verification', 'note', 'reject'):   # V3184; note/reject keep the V325-NOTE hint
             raise ValueError(NOTE_ARG_REFUSAL)
     except ValueError as exc:

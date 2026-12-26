@@ -70,7 +70,7 @@ class KeyLogTests(unittest.TestCase):
                      'evidence/acceptance.json'):
             self.assertIn(name, files)
         self.assertFalse([name for name in files if name.endswith(('.tar', '.txt', '.log', '.jsonl'))
-                          and name != 'progress.jsonl'])
+                          and name not in ('progress.jsonl', 'usage-requests.jsonl')])
         for name, data in files.items():
             self.assertNotIn(b'tree_snapshot', data, name)
         metrics = json.loads(files['metrics.json'])

@@ -96,10 +96,18 @@ def emit_claude(answer, session, extra_commands=None):
     model = os.environ.get('FAKE_CLAUDE_MODEL', 'claude-opus-5-5')
     print(json.dumps({'type': 'system', 'subtype': 'init', 'model': model,
                       'session_id': session}))
-    print(json.dumps({'type': 'stream_event', 'event': {'type': 'message_start',
-          'message': {'id': 'fake-message', 'usage': {'input_tokens': 10,
-          'cache_creation_input_tokens': 5, 'cache_read_input_tokens': 20, 'output_tokens': 0}}},
-          'session_id': session}))
+    start = {'id': 'fake-message', 'usage': {'input_tokens': 10,
+             'cache_creation_input_tokens': 5, 'cache_read_input_tokens': 20, 'output_tokens': 0}}
+    detailed = os.environ.get('FAKE_CLAUDE_REQUEST_EVENTS')   # model, request id and cache-write split, as Claude sends them
+    if detailed:
+        start = {**start, 'id': 'fake-message-' + uuid.uuid4().hex, 'model': model,
+                 'usage': {**start['usage'], 'cache_creation': {'ephemeral_5m_input_tokens': 3,
+                                                                'ephemeral_1h_input_tokens': 2}}}
+    print(json.dumps({'type': 'stream_event', 'event': {'type': 'message_start', 'message': start},
+                      'session_id': session}))
+    if detailed:
+        print(json.dumps({'type': 'assistant', 'request_id': 'req_' + start['id'], 'session_id': session,
+                          'message': {**start, 'content': [{'type': 'text', 'text': 'working'}]}}))
     print(json.dumps({'type': 'stream_event', 'event': {'type': 'message_delta',
           'usage': {'output_tokens': 12}}, 'session_id': session}))
     if os.environ.get('FAKE_STREAM_TWO_USAGE_THEN_HANG'):

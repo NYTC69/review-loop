@@ -1,5 +1,15 @@
 # Changelog
 
+### v3.37.0：做完的 run 记下模型会话、驱动会话和每个模型请求
+
+- 问题：新开的 Claude 轮次不留会话记录，它们的会话 id 和缓存写入的 5 分钟 / 1 小时拆分无处可查；谁驱动了 run 没有记录；中止后重开的工作项换了 `item_uuid`，费用无法累加。
+- 关键日志的 `metrics.json` 新增 `sessions`（模型会话，按角色和阶段计轮数）、`drivers`（驱动 run 的会话）、`work_item`（`uuid`、`id`、`branch`、`title`）。
+- 新增 `usage-requests.jsonl`：Claude 每个模型请求一行，Codex 和 Gemini 每轮一行。厂商没有报告的值为 null，不写 0。
+- `run` 新增可选参数 `--wi <ID>`；不给时取标题里的第一个 `WI-` 编号。
+- 改变 run 的命令把 `CLAUDE_CODE_SESSION_ID` 记到 run 目录的 `drivers.jsonl`；`status`、预览、被拒绝或什么都没改变的命令不记。
+- 只做记录：写入失败只报警告，不改变 run 的状态。state 版本不变；旧版本保存的 run 也能得到两个文件，缺的值为 null。
+- 有意改变的测试（旧 → 新）：`test_keylog` 的 `test_accept` 原来只允许关键日志里有 `progress.jsonl` 这一个 `.jsonl`，现在还允许 `usage-requests.jsonl`。
+
 ### v3.36.0：门审之后只保留能查出交付问题的步骤
 
 - 交付和 `--review-only` 运行的 POLISH-Q 不再启动 `pr-test-analyzer` 和 `python-reviewer`；report 运行保留全部 aspect 和 agent，`agents/*.md` 未改。

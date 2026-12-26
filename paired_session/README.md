@@ -492,6 +492,9 @@ list items at the smallest indentation count toward the file limit and glob chec
 Other drafts go to ordinary PLAN review. The CLI freezes the flag at creation and
 refuses it on review-only routes. `status` shows the decision and reason on stderr.
 
+`run --wi ID` names the work item in the key log. Without it the id is the first `WI-` id in the work item's title,
+else null. It is fixed when the run is created; other commands refuse the flag.
+
 `run --review-only` reviews the existing workspace change against `--base REF`
 (default HEAD, an ancestor of HEAD), skips PLAN and may dispatch author fixes.
 Add `--review-report` for a report without writers: it ends at REPORTED, writes
@@ -775,8 +778,42 @@ parent keeps a snapshot its successor can still read. `HOLD`, `DONE` and `ACTIVE
 if the key log cannot be written, nothing is deleted.
 
 The key log is `<repo>/.review-loop/keylog/<run-id>/` for a run in `<repo>/.review-loop/runs/`, otherwise
-`keylog/<run-id>/` next to the run directory. It holds `metrics.json`, `decisions.json` and copies of the decision files,
-and it ignores itself in Git.
+`keylog/<run-id>/` next to the run directory. It holds `metrics.json`, `usage-requests.jsonl`, `decisions.json` and
+copies of the decision files, and it ignores itself in Git. `metrics.json` is written last.
+
+**`metrics.json`** also names the run's model sessions, driving sessions and work item:
+
+```json
+{
+  "sessions": [{"vendor": "claude", "id": "0b6f6c0e-8a1d-4b9e-9a55-2f1f1d7c9a10", "role": "reviewer", "phase": "EXEC", "turns": 2}],
+  "drivers": [{"vendor": "claude", "id": "7c2a4f31-5d0e-4c7b-b1c8-1a9e3d5f6b22",
+               "from": "2026-12-26T09:00:00.000+08:00", "to": "2026-12-26T11:20:00.000+08:00"}],
+  "work_item": {"uuid": "e4d1a2b3-0c4f-4e8a-9d7b-6a5c4b3a2f10", "id": "WI-EXAMPLE", "branch": "wi-example",
+                "title": "Toy (WI-EXAMPLE)"}
+}
+```
+
+- `sessions`: one row per model session, role and phase, earlier generations of a replanned run included. `id` is the id
+  in the provider's own stream; turns without one are counted in a row with `"id": null`.
+- `drivers`: the sessions that drove the run. `run`, `resume`, `note`, `accept`, `reject`, `abort`, `stop`,
+  `withdraw-findings`, `attach-verification` and `queue-gate` add a line with `CLAUDE_CODE_SESSION_ID` to
+  `drivers.jsonl` in the run directory when they change something; `from` and `to` are a session's first and last line.
+  Without the variable `vendor` and `id` are null.
+- `work_item`: `uuid` stays the same across a replan and a scope change. `id` is `run --wi ID` or the first `WI-` id in
+  the title. `branch` is the branch at the start.
+
+**`usage-requests.jsonl`** has one line per Claude model request, and one line per Codex or Gemini turn with the sum of
+its usage:
+
+```json
+{"ts": "2026-12-26T09:01:02.345+08:00", "vendor": "claude", "session_id": "0b6f6c0e-8a1d-4b9e-9a55-2f1f1d7c9a10", "message_id": "msg_01", "request_id": "req_01", "model": "claude-opus-5-5", "effort": "medium", "input": 10, "cache_write_5m": 3, "cache_write_1h": 2, "cache_read": 20, "output": 12, "role": "reviewer", "phase": "EXEC", "turn": 4}
+```
+
+`input` excludes cache reads and writes, `output` includes thinking and reasoning tokens, `turn` is unique in the run and
+`ts` is when the coordinator read the event. A value the provider does not report is null, never 0. A Claude request that
+reports only the total of its cache writes has null `cache_write_5m` and `cache_write_1h` and an extra `cache_write`; a
+Claude turn that reported only a total has one line without `message_id`. In a run saved by an earlier release a Claude
+line has the input without cache reads only as one number, `uncached`, with `input` and both split fields null.
 
 To slim old runs, including runs made by older releases:
 
