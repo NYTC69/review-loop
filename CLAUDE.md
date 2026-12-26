@@ -108,5 +108,8 @@ role's sandbox and a JSON answer schema:
 - `python3 -m unittest discover -s paired_session -p 'test_*.py'` (the coordinator; fake CLIs, no provider call;
   the full suite is long, so run single modules while iterating).
 - `git diff --check`.
+- Before a release that changes what a run stores, or a command that reads it: `python3 scripts/rehearse_saved_runs.py status
+  <runs directory>... --release <candidate> --old <last release>`, and the same with `abort` and without `--old`. It works on
+  copies of real runs. (The first `abort` passed its tests and could not end 494 of 502 real unfinished runs.)
 
 paired-session runs on macOS and native Windows (efficient mode only; ADR-20); Linux is not supported.
