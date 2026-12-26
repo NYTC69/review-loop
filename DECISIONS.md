@@ -594,3 +594,29 @@ while each round closes the earlier problems.
 
 This replaces, in ADR-22, the rule that only an operator grant goes past the EXEC round limits (R1-R3), and the
 default of `auto_split_rounds` (on for new delivery runs). The older entries stay as written.
+
+## ADR-24: after a gate FAIL the gate's model checks its own items once (owner 2026-12-25)
+
+**Date** 2026-12-25. **Status** Accepted by Yuan.
+
+**Context**
+
+After a gate FAIL the reviewer that had approved the same tree confirmed the repair. The gate's model was asked by hand
+after nine such repairs and found items still not fixed in five. The gate also failed deliveries on the format of the
+plan, which cannot change after its approval.
+
+**Options considered**
+
+Run the gate again; let the reviewer alone confirm, as before; or let the gate's model look once at the items it failed.
+
+**Decision**
+
+1. The gate still runs once. After a FAIL, when the review of the repair passes, one fresh turn of the gate role checks
+   the failed items, and only what the repair itself broke can block besides them. There is no second recheck.
+2. `gate_recheck` is on by default for new runs, frozen with the run; a saved run without it behaves as off.
+3. The format of the plan is at most an advisory item of the gate.
+4. A FAIL with a usable item is used when only a label is missing.
+5. With host tests on, the configured test runs before the review of a gate repair; with no round left, the review runs
+   first and the result of the same run is routed after it.
+
+This adds to ADR-22 and ADR-23; the older entries stay as written.

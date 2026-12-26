@@ -9,6 +9,8 @@ a verdict: the gate turn is dispatched once more, then the run HOLDs. Round rule
 one automatic fix round and at most one more, wherever the EXEC cap stood; owner Q4: every operator rejection note reaches every later EXEC review round."""
 import json
 import os
+from pathlib import Path
+import re
 from unittest import mock
 import unittest
 
@@ -89,6 +91,15 @@ class GateContractTests(unittest.TestCase):
 
 class GateOnceTests(unittest.TestCase):
     locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in (*twl._HELPERS, 'setUp', 'args')})
+    # these pin the turns of a gate FAIL without the recheck (GateRecheckTests covers it), so every command turns it off
+    def run_coordinator(self, *extra, env=None):
+        return twl.WorktreeLifecycleActivationTests.run_coordinator(self, *extra, '--gate-recheck', 'off', env=env)
+
+    def run_operator_action(self, action, *extra, env=None):
+        return twl.WorktreeLifecycleActivationTests.run_operator_action(self, action, *extra, '--gate-recheck', 'off', env=env)
+
+    def args(self, *extra, action='run'):
+        return twl.WorktreeLifecycleActivationTests.args(self, *extra, '--gate-recheck', 'off', action=action)
 
     def state(self):
         return json.loads((self.run_dir / 'state.json').read_text())
@@ -455,6 +466,373 @@ class GateOnceTests(unittest.TestCase):
         self.assertNotEqual(tree, '0' * 64)
 
 
+HOST_CHECK = '''import json, unittest
+from pathlib import Path
+ROOT = Path.cwd().parent
+
+
+class Check(unittest.TestCase):
+    def test_check(self):
+        with open(ROOT / 'calls.log', 'a') as log:
+            log.write('run\\n')
+        self.assertNotIn(len((ROOT / 'calls.log').read_text().splitlines()), json.loads((ROOT / 'failing.json').read_text()))
+'''
+
+
+class GateRecheckTests(unittest.TestCase):
+    """After the review of a gate repair passes, the gate's model checks once whether its FAIL items now hold."""
+    locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in (*twl._HELPERS, 'setUp', 'args')})
+    state, prompts, clean = GateOnceTests.state, GateOnceTests.prompts, GateOnceTests.clean
+
+    def rechecks(self, state=None):
+        return [turn for turn in gates(state or self.state()) if turn.get('gate_recheck')]
+
+    def done_run(self, *flags, env=None):
+        result = self.run_coordinator(*flags, env=env)
+        self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
+        return self.state()
+
+    def evidence(self, turn, suffix='prompt.txt'):
+        return (self.run_dir / 'evidence' / f"{turn['sequence']:03d}-exec-{turn['role']}.{suffix}").read_text()
+
+    def recheck_env(self, kinds):
+        return {**FAIL, 'FAKE_GATE_RECHECK': kinds, 'FAKE_GATE_RECHECK_COUNT': str(self.root / (self.run_dir.name + '.rechecks'))}
+
+    def statuses(self, state, finding):
+        return [h['status'] for r in state['finding_ledger'] if r['id'] == finding for h in r['status_history']]
+
+    # --- the recheck and its answers --------------------------------------------------------------------------------------
+    def test_every_item_holds(self):
+        for mode in (OFF, ON):
+            with self.subTest(mode=mode[1]):
+                self.run_dir = self.root / ('holds-' + mode[1])
+                state = self.done_run(*mode, env=FAIL)
+                [gate, recheck] = gates(state)
+                self.assertTrue(recheck['gate_recheck'])
+                [item] = state['gate_fail_items']
+                self.assertEqual((state['gate_recheck']['status'], state['gate_recheck']['ids']), ('done', [item['id']]))
+                self.assertIn('closed_at', state['gate_fail_round'])
+                self.assertEqual(state['invocations_used'], len(state['turns']))
+                prompt = self.evidence(recheck)
+                for text in ('Item 1', 'Evidence: sum_ints.py:1 accepts bool input', 'Smallest change: reject bool',
+                             'Proof it is fixed: test_sum_ints rejects True', 'delta-since-gate.patch', 'delta.patch'):
+                    self.assertIn(text, prompt)
+                if mode is ON:
+                    self.assertEqual(state['lifecycle']['exec_convergence']['gate_sequence'], gate['sequence'])
+                self.clean()
+
+    def test_an_item_that_does_not_hold_is_reopened_once(self):
+        state = self.done_run(*OFF, env=self.recheck_env('open,open'))
+        [item] = state['gate_fail_items']
+        self.assertEqual(len(self.rechecks(state)), 1)
+        self.assertEqual(self.statuses(state, item['id']), ['open', 'fixed', 'reopened', 'fixed'])
+        after = [turn for turn in state['turns'] if turn['sequence'] > self.rechecks(state)[0]['sequence']]
+        self.assertEqual([turn['role'] for turn in after], ['author', 'reviewer'])
+        self.assertIn('The gate recheck found: sum_ints.py:1 still accepts bool', self.evidence(after[0]))
+
+    def test_a_broken_criterion_becomes_an_item(self):
+        state = self.done_run(*OFF, env=self.recheck_env('broken'))
+        first, added = state['gate_fail_items']
+        self.assertEqual((added['basis'], added['criterion'], added['added_by_recheck']),
+                         ('criterion', 'the error message names the argument', True))
+        self.assertEqual(self.statuses(state, first['id']), ['open', 'fixed'])
+        self.assertEqual(self.statuses(state, added['id']), ['open', 'fixed'])
+        self.assertEqual(len(self.rechecks(state)), 1)
+
+    def test_a_new_finding_outside_the_items_does_not_block(self):
+        state = self.done_run(*OFF, env=self.recheck_env('observe'))
+        self.assertEqual(state['gate_recheck']['observations'], ['a helper could be shorter'])
+        self.assertEqual(len(state['finding_ledger']), 1)
+        section = rc.review_report.delivery_section(state)
+        self.assertIn('a helper could be shorter', section)
+
+    def test_a_reopened_item_with_no_round_left_holds(self):
+        env = {**self.recheck_env('open'), 'FAKE_EXEC_WITHDRAW_GATE_ONCE': str(self.root / 'withdrawn')}
+        held = self.run_coordinator(*OFF, env=env)
+        self.assertIn('HOLD: ' + rc.GATE_SPLIT_REASON, held.stdout, held.stdout + held.stderr)
+        state = self.state()
+        self.assertEqual((state['exec_rounds'], len(self.rechecks(state))), (3, 1))
+        proposal = Path(state['round_limit_hold']['proposal']).read_text(encoding='utf-8')
+        self.assertIn('The gate recheck found: sum_ints.py:1 still accepts bool', proposal)
+        again = self.run_operator_action('resume', *OFF, env=env)
+        self.assertNotIn(DONE, again.stdout, again.stdout + again.stderr)
+        self.assertEqual(self.state()['status'], 'HOLD')
+        resumed = self.run_operator_action('resume', *OFF, '--add-rounds', '1', env=env)
+        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        self.assertEqual(len(self.rechecks()), 1)
+        author = next(turn for turn in self.state()['turns']
+                      if turn['sequence'] > state['sequence'] and turn['role'] == 'author')
+        for text in ('sum_ints.py:1 still accepts bool', 'Smallest change: reject bool', 'Proof it is fixed:'):
+            self.assertIn(text, self.evidence(author))
+
+    def test_no_recheck_outside_a_gate_fail(self):
+        state = self.done_run(*OFF)   # a gate PASS
+        self.assertEqual((len(gates(state)), state.get('gate_recheck')), (1, None))
+        for name, flags, env in (('off', (*OFF, '--gate-recheck', 'off'), FAIL),):
+            with self.subTest(name=name):
+                self.run_dir = self.root / name
+                self.clean()
+                state = self.done_run(*flags, env=env)
+                self.assertEqual((len(gates(state)), state.get('gate_recheck')), (1, None))
+        self.run_dir = self.root / 'rejected'
+        self.clean()
+        self.done_run(*OFF)
+        rejected = self.run_operator_action('reject', *OFF, '--text', 'Recheck integer inputs.')
+        self.assertIn(DONE, rejected.stdout, rejected.stdout + rejected.stderr)
+        self.assertEqual(self.rechecks(), [])
+        co = rc.Coordinator(self.args(*OFF, action='resume'))   # report mode never asks, whatever the config says
+        co.state['config'].update(gate_recheck='on', review_report=True)
+        self.assertFalse(co._recheck_enabled())
+
+    def test_a_malformed_recheck_answer_is_asked_once_more_then_holds(self):
+        for kinds, done in (('missing', True), ('text', True), ('missing,text', False)):
+            with self.subTest(kinds=kinds):
+                self.run_dir = self.root / ('malformed-' + kinds.replace(',', '-'))
+                result = self.run_coordinator(*OFF, env=self.recheck_env(kinds))
+                state = self.state()
+                self.assertEqual([bool(turn.get('gate_malformed')) for turn in self.rechecks(state)],
+                                 [True, False] if done else [True, True])
+                if done:
+                    self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
+                else:
+                    self.assertIn('HOLD: malformed gate recheck answer', result.stdout, result.stdout + result.stderr)
+                    resumed = self.run_operator_action('resume', *OFF, env=FAIL)
+                    self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+                    self.assertEqual(len(self.rechecks()), 3)
+                self.clean()
+
+    # --- crashes, stale trees ---------------------------------------------------------------------------------------------
+    def stopped_at_recheck(self):
+        """A run held by the invocation limit just before the recheck."""
+        held = self.run_coordinator(*OFF, '--max-invocations', '7', env=FAIL)
+        self.assertIn('HOLD: invocation limit reached', held.stdout, held.stdout + held.stderr)
+        state = self.state()
+        self.assertEqual((state['next'], state['gate_recheck']['status'], self.rechecks(state)), ('gate', 'pending', []))
+
+    def test_a_changed_tree_is_reviewed_before_the_recheck(self):
+        self.stopped_at_recheck()
+        with (self.workspace / 'sum_ints.py').open('a') as handle:
+            handle.write('# operator edit\n')
+        before = self.state()['sequence']
+        resumed = self.run_operator_action('resume', *OFF, '--max-invocations', '80', env=FAIL)
+        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        state = self.state()
+        after = [(turn['role'], bool(turn.get('gate_recheck'))) for turn in state['turns'] if turn['sequence'] > before]
+        self.assertEqual(after, [('reviewer', False), ('gate', True)])
+
+    def test_a_crash_after_the_answer_replays_it(self):
+        self.stopped_at_recheck()
+        co = rc.Coordinator(self.args(*OFF, '--max-invocations', '80', action='resume'))
+        co.state.update(status='ACTIVE')
+        with mock.patch.dict(os.environ, self.recheck_env('broken')), \
+                mock.patch.object(co, '_apply_recheck', side_effect=RuntimeError('stopped after the answer')):
+            self.assertEqual(co.drive(), 'HOLD')
+        self.assertEqual(len(self.rechecks()), 1)
+        resumed = self.run_operator_action('resume', *OFF, '--max-invocations', '80', env=FAIL)
+        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        state = self.state()
+        self.assertEqual((len(self.rechecks(state)), len(state['gate_fail_items']), len(state['finding_ledger'])), (1, 2, 2))
+
+    def test_a_finished_recheck_survives_a_tree_change(self):
+        """Scenario matrix, Partial failure and recovery: crash after the answer, then the tree changes | the new tree is
+        reviewed, the kept answer is applied once, its obligations stay and no second recheck is dispatched."""
+        for kind in ('broken', 'open', 'hold'):
+            with self.subTest(kind=kind):
+                self.run_dir = self.root / ('kept-' + kind)
+                self.stopped_at_recheck()
+                co = rc.Coordinator(self.args(*OFF, '--max-invocations', '80', action='resume'))
+                co.state.update(status='ACTIVE')
+                with mock.patch.dict(os.environ, self.recheck_env(kind)), \
+                        mock.patch.object(co, '_apply_recheck', side_effect=RuntimeError('stopped after the answer')):
+                    self.assertEqual(co.drive(), 'HOLD')
+                [answered] = self.rechecks()
+                with (self.workspace / 'sum_ints.py').open('a') as handle:
+                    handle.write('# operator edit\n')
+                resumed = self.run_operator_action('resume', *OFF, '--max-invocations', '80', env=FAIL)
+                self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+                state = self.state()
+                [kept] = self.rechecks(state)
+                self.assertEqual((kept['sequence'], kept['answer']), (answered['sequence'], answered['answer']))
+                after = [turn['role'] for turn in state['turns'] if turn['sequence'] > answered['sequence']]
+                self.assertEqual(after, ['reviewer'] if kind == 'hold' else ['reviewer', 'author', 'reviewer'])
+                count = 2 if kind == 'broken' else 1
+                self.assertEqual((len(state['gate_fail_items']), len(state['finding_ledger'])), (count, count))
+                self.assertEqual({row['status'] for row in state['finding_ledger']}, {'fixed'})
+                self.clean()
+
+    def test_a_broken_row_with_a_field_that_is_not_text_is_malformed(self):
+        """Scenario matrix, Input boundaries: a numeric criterion or object-valued evidence in a broken row | asked once
+        more, then HOLD, without an exception."""
+        for kinds, done in (('badcriterion', True), ('badevidence', True), ('badcriterion,badevidence', False)):
+            with self.subTest(kinds=kinds):
+                self.run_dir = self.root / ('typed-' + kinds.replace(',', '-'))
+                result = self.run_coordinator(*OFF, env=self.recheck_env(kinds))
+                self.assertNotIn('Traceback', result.stdout + result.stderr)
+                state = self.state()
+                self.assertEqual([bool(turn.get('gate_malformed')) for turn in self.rechecks(state)],
+                                 [True, False] if done else [True, True])
+                self.assertIn(DONE if done else 'HOLD: malformed gate recheck answer', result.stdout, result.stderr)
+                self.clean()
+
+    def test_an_unfinished_recheck_is_started_again(self):
+        limited = {**FAIL, 'FAKE_RATE_LIMIT': '1', 'FAKE_RATE_LIMIT_MATCH': 'You are rechecking the items',
+                   'FAKE_RATE_LIMIT_ONCE': str(self.root / 'limited')}
+        held = self.run_coordinator(*OFF, '--max-rate-limit-wait', '0', env=limited)
+        self.assertIn('HOLD:', held.stdout, held.stdout + held.stderr)
+        self.assertEqual(self.state()['gate_recheck']['status'], 'pending')
+        resumed = self.run_operator_action('resume', *OFF, env=FAIL)
+        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        state = self.state()
+        self.assertEqual([bool(turn.get('gate_recheck')) for turn in gates(state)], [False, True, True])
+
+    # --- identity and compatibility ---------------------------------------------------------------------------------------
+    def test_the_recheck_is_a_gate_turn_without_reviewer_text(self):
+        marker = 'REVIEWER-ONLY-MARKER'
+        responses = self.root / 'responses'
+        responses.mkdir()
+        (responses / 'reviewer-EXEC.json').write_text(json.dumps([{'verified_claims': [
+            {'claim': marker, 'file': 'tracked.txt', 'line': 1}]}] * 4))
+        state = self.done_run(*OFF, env={**FAIL, 'FAKE_CONVERGE_RESPONSES': str(responses)})
+        gate, recheck = gates(state)
+        for key in ('vendor', 'model', 'timeout_seconds', 'fresh'):
+            self.assertEqual(gate[key], recheck[key], key)
+        self.assertEqual(recheck['role'], 'gate')
+        prompt = self.evidence(recheck)
+        for text in (marker, 'Mandatory gate checks', '(gate FAIL item)'):
+            self.assertNotIn(text, prompt)
+        self.assertIsNone(re.search(r'\bF\d{3,}\b', prompt))
+
+    def test_a_saved_run_without_the_setting_has_no_recheck(self):
+        held = self.run_coordinator(*OFF, '--max-invocations', '5', env=FAIL)
+        self.assertIn('HOLD: invocation limit reached', held.stdout, held.stdout + held.stderr)
+        state = self.state()
+        self.assertEqual(state['config']['gate_recheck'], 'on')
+        with self.assertRaisesRegex(ValueError, 'resume configuration differs: gate_recheck'):
+            rc.Coordinator(self.args(*OFF, '--gate-recheck', 'off', action='resume'))
+        del state['config']['gate_recheck']
+        state.pop('role_dispatch_manifest', None)
+        (self.run_dir / 'state.json').write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, 'resume configuration differs: gate_recheck'):
+            rc.Coordinator(self.args(*OFF, '--gate-recheck', 'on', action='resume'))
+        resumed = self.run_operator_action('resume', *OFF, '--max-invocations', '80', env=FAIL)
+        self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
+        self.assertEqual((self.rechecks(), self.state().get('gate_recheck')), ([], None))
+
+    # --- what the operator reads -------------------------------------------------------------------------------------------
+    def test_every_surface_says_how_each_item_ended(self):
+        state = self.done_run(*OFF, env=self.recheck_env('broken'))
+        first, added = state['gate_fail_items']
+        status = self.run_operator_action('status', *OFF)
+        self.assertIn(f"Gate item {first['id']}: fixed in EXEC round 2; recheck confirmed", status.stderr)
+        self.assertIn(f"Gate item {added['id']}: fixed in EXEC round 3; added by the recheck", status.stderr)
+        log = [json.loads(line) for line in (self.run_dir / 'progress.jsonl').read_text().splitlines()]
+        self.assertEqual({row['id'] for row in log if row['kind'] == 'gate-item'}, {first['id'], added['id']})
+        section = rc.review_report.delivery_section(state)
+        self.assertIn('第 2 轮 EXEC 修复；复查确认', section)
+        self.assertIn('FAIL → 全部条目已修复', section)
+        self.assertNotIn('- gate：FAIL\n', section)
+
+    # --- missing labels and the plan's format ------------------------------------------------------------------------------
+    def test_a_fail_with_a_missing_label_is_used(self):
+        answer = {'verdict': 'FAIL', 'fail_items': [{**ITEM, 'context_reachability': 'unsure', 'reachability': 'call it'}],
+                  'criteria': [{'criterion': 'rejects bool', 'met': False, 'evidence': 'sum_ints.py:1'}],
+                  'verified_claims': [], 'self_run_evidence': []}
+        self.assertTrue(rc.gate_fill_labels(answer, scoped=True))
+        self.assertEqual(rc.gate_answer_error(answer, scoped=True), '')
+        self.assertEqual([item['basis'] for item in answer['fail_items']], ['blocking-class', 'criterion'])
+        self.assertEqual(answer['fail_items'][0]['context_reachability'], 'supported')
+        empty = {**answer, 'fail_items': [], 'criteria': [{'criterion': 'other', 'met': False, 'evidence': 'x.py:1'}]}
+        self.assertEqual(rc.gate_fill_labels(empty), [])
+        self.assertEqual(rc.gate_answer_error(empty), 'FAIL with no fail_items')
+
+    def test_a_missing_label_is_filled_in_both_item_arrays(self):
+        """Scenario matrix, Input boundaries: a scoped FAIL entry with an empty or unknown label, in fail_items or
+        advisory_items | used as supported; explicit theoretical stays advisory; other faults are still refused."""
+        real = {**ITEM, 'context_reachability': 'supported', 'reachability': 'call it'}
+        for key in ('fail_items', 'advisory_items'):
+            for label in ('', 'unsure', None, 'theoretical'):
+                with self.subTest(key=key, label=label):
+                    item = {**real, 'context_reachability': label}
+                    if label is None:
+                        del item['context_reachability']
+                    answer = {'verdict': 'FAIL', 'fail_items': [], 'advisory_items': [], 'criteria': [],
+                              'verified_claims': [], 'self_run_evidence': []}
+                    answer[key] = [item]
+                    rc.gate_fill_labels(answer, scoped=True)
+                    self.assertEqual(rc.gate_answer_error(answer, scoped=True), '')
+                    [(row, reason)] = rc.gate_items(answer, scoped=True)
+                    wanted = 'theoretical' if label == 'theoretical' else 'supported'
+                    self.assertEqual((row['context_reachability'], reason),
+                                     (wanted, rc.THEORETICAL_ADVISORY if label == 'theoretical' else ''))
+            for fault in ({'reachability': ''}, {'evidence': ''}, {'blocking_class': 'style'}):
+                with self.subTest(key=key, fault=fault):
+                    answer = {'verdict': 'FAIL', 'fail_items': [dict(real)], 'advisory_items': [], 'criteria': [],
+                              'verified_claims': [], 'self_run_evidence': []}
+                    answer[key] = [*answer[key], {**real, 'context_reachability': '', **fault}]
+                    rc.gate_fill_labels(answer, scoped=True)
+                    self.assertNotEqual(rc.gate_answer_error(answer, scoped=True), '')
+
+    def test_the_gate_prompt_does_not_fail_on_matrix_format(self):
+        template = rc.DEFAULT_GATE_PROMPT.read_text(encoding='utf-8')
+        self.assertNotIn('FAIL if\na non-trivial work item has no matrix', template)
+        for text in (template, rc.GATE_MATRIX_FORMAT_RULE):
+            flat = ' '.join(text.split())
+            self.assertIn('advisory item at most', flat)
+            self.assertIn('context_reachability "theoretical"', flat)
+            self.assertIn('stays a fail item', flat.lower())
+        # a scoped FAIL with one real item and a format advisory written as asked has one mandatory item
+        real = {**ITEM, 'context_reachability': 'supported', 'reachability': 'call it'}
+        noted = {**ITEM, 'basis': 'criterion', 'criterion': 'the plan has a matrix', 'blocking_class': '',
+                 'context_reachability': 'theoretical', 'reachability': ''}
+        answer = {'verdict': 'FAIL', 'fail_items': [dict(real)], 'advisory_items': [dict(noted)], 'criteria': [],
+                  'verified_claims': [], 'self_run_evidence': []}
+        self.assertEqual(rc.gate_fill_labels(answer, scoped=True), [])
+        self.assertEqual(rc.gate_answer_error(answer, scoped=True), '')
+        self.assertEqual([item['basis'] for item, reason in rc.gate_items(answer, scoped=True) if not reason],
+                         ['blocking-class'])
+
+
+    # --- the configured test before the review of a repair --------------------------------------------------------------
+    def prepare(self, *failing_calls):
+        """A configured test in the workspace that counts its runs beside it and fails the listed ones."""
+        (self.workspace / 'test_check.py').write_text(HOST_CHECK)
+        rc.subprocess.run(['git', 'add', 'test_check.py'], cwd=self.workspace, check=True)
+        rc.subprocess.run(['git', 'commit', '-qm', 'check'], cwd=self.workspace, check=True)
+        (self.root / 'failing.json').write_text(json.dumps(failing_calls))
+
+    def calls(self):
+        log = self.root / 'calls.log'
+        return len(log.read_text().splitlines()) if log.exists() else 0
+
+    def test_the_host_runs_before_the_review_of_a_repair(self):
+        self.prepare()
+        state = self.done_run(*OFF, env={**FAIL, 'FAKE_MISSING_OBSERVED': '1'})
+        [gate] = [turn for turn in gates(state) if not turn.get('gate_recheck')]
+        repair = next(turn for turn in state['turns'] if turn['sequence'] > gate['sequence'] and turn['role'] == 'reviewer')
+        self.assertIn('The configured test passed on this tree', self.evidence(repair))
+        self.assertIn('coordinator_test_evidence', repair)
+
+    def test_a_failed_host_run_before_the_repair_review_goes_to_the_author(self):
+        self.prepare(1)
+        state = self.done_run(*OFF, env={**FAIL, 'FAKE_AUTHOR_UNIQUE_TREE': '1'})
+        gate = gates(state)[0]
+        after = [turn['role'] for turn in state['turns'] if turn['sequence'] > gate['sequence']]
+        self.assertEqual(after[:3], ['author', 'author', 'reviewer'])
+        self.assertEqual({r['status'] for r in state['finding_ledger'] if r['source'] == 'test-failure'}, {'fixed'})
+
+    def test_a_failed_host_run_in_the_last_round_is_routed_after_the_review(self):
+        self.prepare(2)
+        env = {**FAIL, 'FAKE_EXEC_WITHDRAW_GATE_ONCE': str(self.root / 'withdrawn'), 'FAKE_AUTHOR_UNIQUE_TREE': '1'}
+        state = self.done_run(*OFF, env=env)
+        [item] = state['gate_fail_items']
+        [added] = [row for row in state['round_extensions'] if row.get('by') == 'coordinator']
+        failure = next(r for r in state['finding_ledger'] if r['source'] == 'test-failure')
+        fixed = next(h['round'] for r in state['finding_ledger'] if r['id'] == item['id']
+                     for h in r['status_history'] if h['status'] == 'fixed')
+        self.assertEqual(fixed, failure['origin_round'])   # the review closed the item and the same verdict got the failure
+        self.assertEqual(failure['status'], 'fixed')
+
+
 class LegacyGateResumeTests(unittest.TestCase):
     """R1 F1: states v3.8.6 saved around a gate FAIL resume into the gate-once contract without losing a blocker."""
     locals().update({name: getattr(twl.WorktreeLifecycleActivationTests, name) for name in twl._HELPERS})
@@ -617,7 +995,8 @@ class WriterReplayGateOnceTests(unittest.TestCase):
 
     def test_a_writer_replay_is_reviewed_by_the_reviewer_and_shadow_without_a_gate(self):
         self.change()
-        co, status = self.drive(FAKE_WRITER_WRITE='simplifier', FAKE_WRITER_FILE='writer_note.py', **FAIL)
+        co, status = self.drive(extra=('--gate-recheck', 'off'), FAKE_WRITER_WRITE='simplifier',
+                               FAKE_WRITER_FILE='writer_note.py', **FAIL)
         self.assertEqual(status, 'DONE', co.state.get('hold_reason'))
         state = self.state()
         self.assertEqual(len(gates(state)), 1)

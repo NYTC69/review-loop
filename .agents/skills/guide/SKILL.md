@@ -60,7 +60,9 @@ Not on Codex:
   itself while each author turn closes the earlier blockers ([rules](../../../paired_session/README.md#rounds-the-coordinator-adds-by-itself-v3310)).
   At a round-limit HOLD it writes a proposal file with the open findings and the choices, and `resume --add-rounds N`
   (1–10) extends the run on the operator's decision. `auto_split_rounds` is off by default; switched on, the run
-  delivers with open problems. The gate gives one PASS/FAIL verdict.
+  delivers with open problems. The gate gives one PASS/FAIL verdict; after a FAIL, when the review of the repair
+  passes, its model checks the failed items once
+  ([the recheck](../../../paired_session/README.md#the-recheck-of-the-gates-fail-items-v3340)).
   Advisory-only reviews can pass, with open findings recorded in the run backlog and carried to acceptance.
   An advisory fix round is available only through code-quality-loop. EXEC needs a passed configured test,
   own run evidence and the current tree. See [round rules and gate repair](../../../paired_session/README.md#acceptance-rejection-and-round-limits)

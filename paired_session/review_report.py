@@ -167,9 +167,64 @@ def _section(row: dict) -> str:
     return ALIASES.get(severity, severity if severity in dict(SECTIONS) else 'OTHER')
 
 
+def gate_item_outcomes(state: dict) -> list:
+    """How each item of the gate FAIL ended: the EXEC round in which it was fixed (None when it is not fixed) and what the
+    recheck said (confirmed, reopened, added by the recheck, or did not run)."""
+    ledger = {row.get('id'): row for row in state.get('finding_ledger') or []}
+    recheck = state.get('gate_recheck') or {}
+    results = recheck.get('results') or {} if recheck.get('status') == 'done' else {}
+    authored = sorted((row.get('sequence') or 0, row.get('round')) for row in state.get('author_rounds') or []
+                      if row.get('phase') == 'EXEC')
+    outcomes = []
+    for item in state.get('gate_fail_items') or []:
+        row = ledger.get(item.get('id')) or {}
+        status, fixed_round = row.get('status', 'open'), None
+        if status == 'fixed':
+            when = next((entry.get('round') or 0 for entry in reversed(row.get('status_history') or [])
+                         if entry.get('status') == 'fixed'), 0)
+            fixed_round = next((number for sequence, number in reversed(authored) if sequence < when), None)
+        if item.get('added_by_recheck'):
+            checked = 'added by the recheck'
+        elif item.get('id') in results:
+            checked = 'recheck confirmed' if results[item['id']].get('holds') else 'recheck reopened it'
+        else:
+            checked = 'recheck did not run'
+        ended = (('fixed in EXEC round ' + str(fixed_round) if fixed_round is not None else 'fixed')
+                 if status == 'fixed' else 'withdrawn by the operator' if status == 'withdrawn' else 'open')
+        outcomes.append({'id': item.get('id'), 'status': status, 'round': fixed_round, 'recheck': checked,
+                         'text': f'{ended}; {checked}'})
+    return outcomes
+
+
+def gate_item_lines(state) -> list:
+    """The status lines of the gate FAIL items."""
+    if not isinstance(state, dict):
+        return []
+    return [f"Gate item {row['id']}: {row['text']}" for row in gate_item_outcomes(state)]
+
+
+def _gate_item_section(state: dict) -> list:
+    """The delivery report's list of the gate FAIL items and what the recheck noted beside them."""
+    rows = gate_item_outcomes(state)
+    if not rows:
+        return []
+    words = {'recheck confirmed': '复查确认', 'recheck reopened it': '复查重新打开过', 'added by the recheck': '复查新增',
+             'recheck did not run': '复查未运行'}
+    lines = ['', '## 门审条目']
+    for row in rows:
+        ended = ((f"第 {row['round']} 轮 EXEC 修复" if row['round'] is not None else '已修复') if row['status'] == 'fixed'
+                 else '操作者撤回' if row['status'] == 'withdrawn' else '未关闭')
+        lines.append(f"- {row['id']}：{ended}；{words[row['recheck']]}")
+    if observations := (state.get('gate_recheck') or {}).get('observations'):
+        lines += ['', '复查的其它记录（不阻断）：', *('- ' + ' '.join(leak_scan.redact(str(text)).split()) for text in observations)]
+    return lines
+
+
 def _verdicts(state: dict) -> list:
     """The last EXEC round's reviewer, shadow and gate verdicts, the last POLISH-Q specialists' and every SECURITY review's."""
     life = state.get('lifecycle') or {}
+    items = gate_item_outcomes(state)
+    repaired = bool(items) and all(row['status'] == 'fixed' for row in items)
     polish = [receipt for receipt in life.get('receipts', []) if receipt.get('stage') == 'POLISH-Q']
     comparison = (state.get('exec_comparisons') or [{}])[-1]
     raw = (comparison.get('persistent') or {}).get('verdict')   # its turn's effective verdict, e.g. RF-5 APPROVE -> REVISE
@@ -178,9 +233,10 @@ def _verdicts(state: dict) -> list:
     return [('EXEC reviewer', f'{raw} → {effective}' if raw and effective and effective != raw else raw),
             *(('specialist ' + str(turn.get('name')), turn.get('status')) for turn in (polish[-1:] or [{}])[0].get('specialist_turns') or []),
             ('shadow', (comparison.get('shadow') or {}).get('verdict')),
-            ('gate', next((turn['effective_verdict'] for turn in state.get('turns', [])
-                           if turn.get('role') == 'gate' and 'effective_verdict' in turn),
-                          (comparison.get('gate') or {}).get('verdict'))),
+            ('gate', (lambda verdict: verdict + ' → 全部条目已修复' if repaired and verdict == 'FAIL' else verdict)(
+                next((turn['effective_verdict'] for turn in state.get('turns', [])
+                      if turn.get('role') == 'gate' and 'effective_verdict' in turn),
+                     (comparison.get('gate') or {}).get('verdict')) or ('FAIL' if items else None))),
             *(('security reviewer', (receipt.get('review') or {}).get('status')) for receipt in life.get('receipts', [])
               if receipt.get('stage') == 'SECURITY')]
 
@@ -219,6 +275,7 @@ def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str
                     if item['id'] in targets and item['basis'] == 'criterion']
         if criteria:
             lines += ['', '### Unmet criteria (gate FAIL)', *[f"- {criterion}" for criterion in criteria]]
+    lines += _gate_item_section(state)
     if known := known_failures.report_lines(state):   # WI-KIF
         lines += ['', KNOWN_FAILURES_HEADING, *known]
     if records := [row for row in state.get('operator_verifications', []) if row.get('status') == 'current']:

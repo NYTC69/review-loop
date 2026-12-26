@@ -286,14 +286,14 @@ class ThresholdRunTests(unittest.TestCase):
 
     def test_r2_a_gate_fail_gets_two_fix_rounds_then_a_split_hold_without_a_second_gate(self):
         keep = {**FAIL, 'FAKE_EXEC_STILL_OPEN': '[gate FAIL]'}
-        held = self.run_coordinator(*OFF, '--auto-split-rounds', 'false', '--max-exec-rounds', '1', env=keep)
+        held = self.run_coordinator(*OFF, '--gate-recheck', 'off', '--auto-split-rounds', 'false', '--max-exec-rounds', '1', env=keep)
         self.assertIn('HOLD: ' + rc.GATE_SPLIT_REASON, held.stdout, held.stdout + held.stderr)
         self.assertIn('NOTE: round rule R2 stopped the run', held.stdout)
         state = self.state()
         self.assertEqual((len(gates(state)), state['exec_rounds'], state['gate_fail_round']['round']), (1, 3, 1))
-        plain = self.run_operator_action('resume', *OFF, '--auto-split-rounds', 'false', '--max-exec-rounds', '1', env=keep)
+        plain = self.run_operator_action('resume', *OFF, '--gate-recheck', 'off', '--auto-split-rounds', 'false', '--max-exec-rounds', '1', env=keep)
         self.assertIn('HOLD: ' + rc.GATE_SPLIT_REASON, plain.stdout)   # only an extension continues
-        resumed = self.run_operator_action('resume', *OFF, '--auto-split-rounds', 'false', '--max-exec-rounds', '1', '--add-rounds', '1', env=FAIL)
+        resumed = self.run_operator_action('resume', *OFF, '--gate-recheck', 'off', '--auto-split-rounds', 'false', '--max-exec-rounds', '1', '--add-rounds', '1', env=FAIL)
         self.assertIn(DONE, resumed.stdout, resumed.stdout + resumed.stderr)
         self.assertEqual(len(gates(self.state())), 1)
 
@@ -302,7 +302,7 @@ class ThresholdRunTests(unittest.TestCase):
                             ('then-other', 'regression: the fix drops a case|every caller')):
             with self.subTest(case=name):
                 self.run_dir = self.root / ('post-' + name)
-                result = self.run_coordinator(*OFF, '--auto-split-rounds', 'false', env={**FAIL, 'FAKE_POST_GATE_FINDING': reach})
+                result = self.run_coordinator(*OFF, '--gate-recheck', 'off', '--auto-split-rounds', 'false', env={**FAIL, 'FAKE_POST_GATE_FINDING': reach})
                 state = self.state()
                 post = [r for r in state['finding_ledger'] if r['summary'].startswith('post-gate finding')]
                 self.assertEqual(len(gates(state)), 1)
@@ -330,7 +330,7 @@ class ThresholdRunTests(unittest.TestCase):
                 self.run_dir = self.root / confirm
                 marker = str(self.root / (confirm + '.gate'))
                 env = {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker, 'FAKE_CONFIRM_SHADOW': confirm}
-                result = self.run_coordinator('--lifecycle-mode', 'off', env=env)
+                result = self.run_coordinator('--lifecycle-mode', 'off', '--gate-recheck', 'off', env=env)
                 self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
                 state = self.state()
                 [row] = [r for r in state['finding_ledger'] if r['summary'] == 'shadow regression']
@@ -379,7 +379,7 @@ class ThresholdRunTests(unittest.TestCase):
         marker = str(self.root / 'gate-failed')
         env = {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker,
                'FAKE_CONFIRM_SHADOW': 'non_blocking', 'FAKE_REVIEW_PROMPT_LOG': str(self.root / 'reviews.jsonl')}
-        flags = ('--lifecycle-mode', 'off')
+        flags = ('--lifecycle-mode', 'off', '--gate-recheck', 'off')
         done = self.run_coordinator(*flags, env=env)
         self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
         state = self.state()
@@ -401,7 +401,7 @@ class ThresholdRunTests(unittest.TestCase):
         env = {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker,
                'FAKE_EXEC_WITHDRAW_GATE_ONCE': str(self.root / 'first-repair'),
                'FAKE_CONFIRM_SHADOW': 'non_blocking', 'FAKE_CONFIRM_SHADOW_REVISE': '1'}
-        result = self.run_coordinator('--lifecycle-mode', 'off', '--max-exec-rounds', '1', env=env)
+        result = self.run_coordinator('--lifecycle-mode', 'off', '--max-exec-rounds', '1', '--gate-recheck', 'off', env=env)
         state = self.state()
         self.assertEqual((state['exec_rounds'], len(self.authors(state)), len(gates(state))), (3, 3, 1))
         verdict = state['review_verdicts'][-1]

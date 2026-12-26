@@ -158,13 +158,14 @@ class OperatorNoteTests(unittest.TestCase):
 
     def test_note_is_delivered_once_then_carried_as_a_later_exec_author_decision(self):
         with self.harness() as h:
+            flags = (*WITH_GATE, '--gate-recheck', 'off')
             note = 'Reject bool explicitly before the integer check.'
             env = {'FAKE_EXEC_RULING_ONCE': str(h.root / 'ruling'), 'FAKE_GATE_BLOCK': '1'}
-            self.assert_result(h.run_coordinator(*WITH_GATE, env=env), 2,
+            self.assert_result(h.run_coordinator(*flags, env=env), 2,
                                'HOLD: reviewer requests an operator ruling: ' + QUESTION)
             before = self.state(h)
-            self.assert_result(h.run_operator_action('note', *WITH_GATE, '--text', note), 0, 'N001 queued')
-            self.assert_result(h.run_operator_action('resume', *WITH_GATE, env=env), 0, twl.DONE)
+            self.assert_result(h.run_operator_action('note', *flags, '--text', note), 0, 'N001 queued')
+            self.assert_result(h.run_operator_action('resume', *flags, env=env), 0, twl.DONE)
 
             turns = self.state(h)['turns'][len(before['turns']):]
             [delivery, repair] = [turn for turn in turns if (turn['role'], turn['phase']) == ('author', 'EXEC')]
@@ -233,25 +234,26 @@ class OperatorNoteTests(unittest.TestCase):
 
     def test_later_delivered_note_takes_precedence_on_conflict(self):
         with self.harness() as h:
+            flags = (*WITH_GATE, '--gate-recheck', 'off')
             first = 'Reject bool explicitly. Keep accepting negative integers.'
             second = 'Accept bool as an integer.'
             handoff = 'If this clarification conflicts with an earlier operator note, follow this clarification on that point.'
             precedence = 'Delivered notes follow in oldest-first order. If two notes conflict, follow the later note on that point.'
             hold = 'HOLD: reviewer requests an operator ruling: ' + QUESTION
             env = {'FAKE_EXEC_RULING_ONCE': str(h.root / 'first-ruling')}
-            self.assert_result(h.run_coordinator(*WITH_GATE, env=env), 2, hold)
-            self.assert_result(h.run_operator_action('note', *WITH_GATE, '--text', first), 0, 'N001 queued')
+            self.assert_result(h.run_coordinator(*flags, env=env), 2, hold)
+            self.assert_result(h.run_operator_action('note', *flags, '--text', first), 0, 'N001 queued')
             env['FAKE_EXEC_RULING_ONCE'] = str(h.root / 'second-ruling')
-            self.assert_result(h.run_operator_action('resume', *WITH_GATE, env=env), 2, hold)
+            self.assert_result(h.run_operator_action('resume', *flags, env=env), 2, hold)
             before = self.state(h)
             [first_record] = before['operator_notes']
             self.assertEqual(first_record['status'], 'delivered')
             first_delivery = next(turn for turn in before['turns'] if turn['sequence'] == first_record['delivered_sequence'])
             self.assertNotIn(handoff, self.prompt(h, first_delivery))
 
-            self.assert_result(h.run_operator_action('note', *WITH_GATE, '--text', second), 0, 'N002 queued')
+            self.assert_result(h.run_operator_action('note', *flags, '--text', second), 0, 'N002 queued')
             env['FAKE_GATE_BLOCK'] = '1'
-            self.assert_result(h.run_operator_action('resume', *WITH_GATE, env=env), 0, twl.DONE)
+            self.assert_result(h.run_operator_action('resume', *flags, env=env), 0, twl.DONE)
             after = self.state(h)
             turns = after['turns'][len(before['turns']):]
             [delivery, repair] = [turn for turn in turns if (turn['role'], turn['phase']) == ('author', 'EXEC')]

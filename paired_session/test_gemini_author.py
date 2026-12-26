@@ -204,7 +204,7 @@ class GeminiAuthorRunTests(unittest.TestCase):
 
     def test_gemini_author_repairs_the_default_gemini_gates_failure(self):
         done = self.run_coordinator(*GEMINI_AUTHOR, '--gemini-bin', str(self.fake_gemini_cli()),
-                                    '--lifecycle-mode', 'off', '--shadow', 'off', env={'FAKE_GATE_BLOCK': '1'})
+                                    '--lifecycle-mode', 'off', '--shadow', 'off', '--gate-recheck', 'off', env={'FAKE_GATE_BLOCK': '1'})
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         state = self.state()
         self.assertEqual(state['status'], 'DONE')

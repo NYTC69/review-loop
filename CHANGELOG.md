@@ -1,5 +1,29 @@
 # Changelog
 
+### v3.34.0：门审 FAIL 后，门审模型复查它打回的条目一次
+
+- 问题：门审 FAIL 之后只由原评审确认修复；事后手工让门审模型复查 9 次，有 5 次发现条目仍未修好。
+- 修复评审通过后、进入任何后续阶段之前，协调器让门审角色复查一次（同一厂商、模型、effort、沙箱和证据规则，计一次调用）。它只看 FAIL 条目、门审所判树之后的改动、整体改动、工作项和计划，不看评审或作者的结论。
+    - 全部成立且没弄坏别的：照常继续。否则不成立的条目按原编号重新打开，弄坏的验收标准或阻断类别成为同类条目，交给作者；轮次、自动追加轮次和带建议文件的停止规则不变；没有第二次复查。
+    - 条目之外的内容不阻断，只留在交付报告里。门审 PASS、report 模式、只有主机测试失败、操作者 reject 之后都不复查。
+- 新设置：`--gate-recheck on|off`、profile 键 `gate_recheck`，默认 `on`，随 run 冻结；旧版本保存的 run 视为 `off`。
+- `status`、进度日志和交付报告逐条写明门审条目在第几轮修复、复查确认、重新打开还是未运行；条目全部修复后不再以“gate：FAIL”结束。
+- 门审不再因为计划格式打回：缺场景矩阵小节或 `Trivial:` 写得不对最多是提示项；阻断类场景没有处理或没有测试仍是 FAIL。
+- 门审 FAIL 有可用条目、只缺标签时直接使用：没有对应条目的未达标准自动补成条目；`context_reachability` 为空或未知按 `supported`。
+- 门审修复的评审之前，若开启主机测试且当前树没有结果，协调器先运行配置的测试，失败直接交给作者；没有剩余轮次时先评审，再按同一次运行结果处理。这一条不受 `gate_recheck` 影响。
+- 有意改变的测试（旧 → 新）：以下测试的断言不变，只在准备步骤里加 `--gate-recheck off`。
+    - `test_gate_once`：`GateOnceTests` 全部、`WriterReplayGateOnceTests`。
+    - `test_block_class`（`test_the_single_gate_block_counts_once_and_the_repaired_approval_ends_review`）。
+    - `test_gemini_author`（`test_gemini_author_repairs_the_default_gemini_gates_failure`）。
+    - `test_l100`（`test_a_w_gate_hold_goes_to_the_fix_author_and_the_gate_does_not_run_again`；辅助函数 `w_hold_then_continue` 多一个 `extra` 参数）。
+    - `test_real_coordinator`（`test_lifecycle_gate_blocker_is_repaired_and_reviewed_without_a_second_gate`、`test_post_gate_review_ignores_already_fixed_disposition`）。
+    - `test_rounds_threshold`（`test_r2_a_gate_fail_gets_two_fix_rounds_…`、`test_r2_a_post_gate_finding_blocks_only_as_a_regression_of_the_fix`、`test_r2f2_…`、`test_r3f12_…`、`test_r4f14_…`）。
+    - `test_scenario_matrix`（`test_matrix_rows_reach_every_exec_review_shadow_and_gate`、`test_gate_exempts_a_legacy_plan_…`）。
+    - `test_v319`（`test_a_saved_gate_verdict_must_be_settled_by_plain_resume_first`；辅助函数 `malformed_gate_hold` 多接收参数）。
+    - `test_v319hold`（`test_a_tree_the_gate_rejected_is_reviewed_not_gated_again_after_its_repair`）。
+    - `test_wi_converge`（`test_gate_repair_late_supported_security_blocks_directly`、`test_gate_advisory_and_mandatory_items`、`test_saved_legacy_pending_shadow_and_gate_fail_resume`）。
+    - `test_wi_note`（`test_note_is_delivered_once_then_carried_as_a_later_exec_author_decision`、`test_later_delivered_note_takes_precedence_on_conflict`）。
+
 ### v3.33.0：找评审用词的检查不再停止运行，也不再花掉一轮
 
 - 问题：shadow 和 gate 本来就用全新会话、提示由程序拼装，协调器却还在工作项、note、计划、操作者理由和每一条新增代码行里找评审用词。实际运行里 69 条阻断发现只有 1 条是真的，约 20 次停止、37 次命令被拒，4 个完成的工作项没经过 gate 就交付。

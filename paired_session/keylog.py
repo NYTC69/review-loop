@@ -124,7 +124,8 @@ def _gate_turns(turns: list) -> list:
     """(turn, verdict) of every gate answer the coordinator acted on: a malformed one does not count, and the verdict it
     recorded as effective replaces the answer's own."""
     return [(turn, turn.get('effective_verdict') or turn['answer'].get('verdict')) for turn in turns
-            if turn.get('role') == 'gate' and isinstance(turn.get('answer'), dict) and not turn.get('gate_malformed')]
+            if turn.get('role') == 'gate' and isinstance(turn.get('answer'), dict) and not turn.get('gate_malformed')
+            and not turn.get('gate_recheck')]
 
 
 def _invocation_limit(state: dict):

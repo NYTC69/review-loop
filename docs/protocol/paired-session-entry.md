@@ -82,7 +82,8 @@ Direct `run` and `resume` print one NOTE when this conventional profile exists
 and `--config` was omitted. The coordinator uses the profile only when explicitly selected.
 Role/vendor/program/test-command settings belong in the operator profile,
 outside the workspace and run directory. CLI options override the profile.
-When a role would approve a tree without passing test evidence, the coordinator runs the explicitly configured test
+When a role would approve a tree without passing test evidence, or a gate repair is about to be reviewed without a
+result for its tree, the coordinator runs the explicitly configured test
 command itself on the host, outside the role sandboxes and with the operator's environment (`host_tests`: `auto` by
 default, `only` or `off`; `--host-tests` or the profile key; paired_session/README.md "Host test runs"). Do not ask
 the operator to run and attach a test that the coordinator can run.
@@ -146,7 +147,8 @@ on those observations can become PASS with every criterion met and passing proof
 EXEC approval that relied on host verification HOLDs for `attach-verification` if the current tree has
 no associated record. An earlier shadow counts toward the late-shadow threshold once it appears in an EXEC comparison.
 After FAIL, the EXEC reviewer checks the open items and regressions introduced by
-the repair. The automatic budget is one repair round and at most one more, within the 5-round hard cap; coordinator-added
+the repair, and when that review passes the gate's model checks the failed items once
+([the recheck](../../paired_session/README.md#the-recheck-of-the-gates-fail-items-v3340); `gate_recheck`, default on). The automatic budget is one repair round and at most one more, within the 5-round hard cap; coordinator-added
 rounds go on top.
 Open gate items at the repair limit trigger a split recommendation. The
 [operator reference](../../paired_session/README.md#acceptance-rejection-and-round-limits)

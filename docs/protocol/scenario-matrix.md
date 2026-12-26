@@ -34,16 +34,18 @@ that its named test exists and passes.
 
 The gate makes one verdict and audits coverage and gaps. An unmet acceptance
 criterion or a blocking-class defect is grounds for FAIL, including defects
-outside the written criteria. The gate checks passing evidence for each row,
-whether a trivial exemption is justified, and any blocking-class gap it spots.
+outside the written criteria. The format of the plan never fails a delivery: a missing matrix section or a
+`Trivial:` line that looks wrong is an advisory item at most. A blocking-class scenario that the code does not
+handle or that has no passing test is a FAIL item.
 The per-round reviewer and scheduled shadows own robustness and corner-case depth.
-The declared usage context informs reachability. Required rows and their passing evidence remain mandatory.
+The declared usage context informs reachability.
 Non-blocking corner cases go to BACKLOG.
 
 When the gate finds a missing row, add the supplemental row alongside its test
 (for example, in a test description or adjacent test documentation). The
 EXEC reviewer verifies the row, implementation, and passing test through the
-existing gate FAIL repair flow. The gate runs once.
+existing gate FAIL repair flow. The gate runs once. Its model then checks the failed items once
+(paired_session/README.md, "The recheck of the gate's FAIL items").
 
 Review-only, code-quality-loop, and review-pr review an existing change and
 have no approved plan. The matrix requirement and audit are skipped on those

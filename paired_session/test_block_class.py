@@ -58,7 +58,7 @@ class BlockClassTests(unittest.TestCase):
 
     def test_the_single_gate_block_counts_once_and_the_repaired_approval_ends_review(self):
         # WI-GATE1: the gate runs once per work item, so a gate block can no longer recur between reviewer approvals
-        co = self.coordinator('--shadow', 'off', '--polish-round', 'off', '--max-exec-rounds', '9')
+        co = self.coordinator('--shadow', 'off', '--polish-round', 'off', '--max-exec-rounds', '9', '--gate-recheck', 'off')
         co.state.update(phase='EXEC', next='gate', exec_rounds=1)
         co.state['config']['lifecycle_mode'] = 'on'
         with patch.object(co, '_author_tmp_isolated', return_value=True):

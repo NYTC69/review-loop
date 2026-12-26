@@ -4881,7 +4881,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
                 self.assertTrue(all(t['answer']['reviewed_snapshot'] == t['snapshot_before'] for t in reviews))
 
     def test_lifecycle_gate_blocker_is_repaired_and_reviewed_without_a_second_gate(self):
-        co = self.coordinator('--shadow', 'off', '--polish-round', 'off')
+        co = self.coordinator('--shadow', 'off', '--polish-round', 'off', '--gate-recheck', 'off')
         co.state.update(phase='EXEC', next='gate', exec_rounds=1)
         co.state['config']['lifecycle_mode'] = 'on'
         marker = self.root / 'gate-blocked-once'
@@ -4902,7 +4902,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertEqual(row['status'], 'fixed')
 
     def test_post_gate_review_ignores_already_fixed_disposition(self):
-        co = self.coordinator('--shadow', 'off', '--polish-round', 'off')
+        co = self.coordinator('--shadow', 'off', '--polish-round', 'off', '--gate-recheck', 'off')
         co.state.update(phase='EXEC', next='gate', exec_rounds=1, sequence=2)
         co.state['config']['lifecycle_mode'] = 'on'
         co.record_findings('persistent-reviewer', 'EXEC', 1, [

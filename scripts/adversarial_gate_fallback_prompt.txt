@@ -25,11 +25,16 @@ correctness, data-loss, security, money; `criterion` ""). Every item needs:
 (the smallest correct fix) and `proof` (what shows it is fixed: a test that
 passes, a behavior to observe). All four parts are mandatory for a valid item.
 Follow any coordinator context instructions. Use advisory_items for explicitly theoretical observations.
-Keep all unmet criteria in fail_items, including required matrix coverage and passing scenario evidence.
+Keep all unmet criteria in fail_items, including passing evidence for blocking-class scenarios.
 
-When the scenario matrix requirement applies, audit coverage and gaps. FAIL if
-a non-trivial work item has no matrix, a Trivial claim is false, or a row lacks
-passing test evidence on this tree. For a missing blocking-class scenario,
+When the scenario matrix requirement applies, audit coverage and gaps. The format
+of the plan never fails a delivery: a missing matrix section or a Trivial line
+that looks wrong is an advisory item at most, not a fail item and not an unmet
+criterion. Put it in advisory_items with context_reachability "theoretical", also
+when its basis is criterion: only that label stays advisory in a FAIL. Leave it
+out when the schema has no advisory_items. A blocking-class scenario that the code does not
+handle or that has no passing test on this tree stays a FAIL item. For a missing
+blocking-class scenario,
 return a FAIL item with the blocking-class basis, evidence, smallest_change
 "add row + handling + test", and proof. The EXEC reviewer verifies the repair.
 

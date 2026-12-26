@@ -263,7 +263,7 @@ class HoldExitTests(unittest.TestCase):
                     self.run_dir = self.root / f'gate-repair-{mode[1]}-{limit}'
                     rounds = ('--max-exec-rounds', '1') if limit else ()
                     env = {'FAKE_GATE_BLOCK_ONCE': str(self.run_dir) + '.blocked'}
-                    result = self.run_coordinator(*mode, *rounds, env=env)
+                    result = self.run_coordinator(*mode, *rounds, '--gate-recheck', 'off', env=env)
                     self.assertIn(twl.DONE, result.stdout, result.stdout + result.stderr)   # no HOLD: the extra round
                     state = self.state()
                     [gate] = [turn for turn in state['turns'] if turn['role'] == 'gate']

@@ -272,8 +272,9 @@ Set it with `--host-tests`, or the `host_tests` key of the operator or workspace
 - **What runs where.** `/bin/sh -c` (Git Bash `-c` on Windows) in the workspace, outside every sandbox, with your
   environment, `TMPDIR` included. **Tests written by a role therefore run outside its sandbox with your
   environment**, as they do when you run them by hand. Use `--host-tests off` if that is not acceptable.
-- **When.** Only after a role read the tree and would approve it; once per tree. Never in report mode, never while
-  blocking findings are open (they go to the author instead), and only for a test command you set with
+- **When.** After a role read the tree and would approve it, and before the review of a gate repair
+  ([the recheck](#the-recheck-of-the-gates-fail-items-v3340)); once per tree. After an approval it does not run while
+  blocking findings are open (they go to the author instead). Never in report mode, and only for a test command you set with
   `--test-command` or the profile key `test_command`: the built-in `npm test` default is never run on the host.
 - **Result.** It is stored like an operator record, with `actor: coordinator`: bound to the tree and command, void
   when the tree changes, carried over a docs-only change (a failed run is not), with its log in `evidence/`. A pass
@@ -1123,9 +1124,42 @@ reviews after an approval each add new blockers. `resume --add-rounds N` resets 
 writes, writer replay and rollback, CLI failures and timeouts, and an approval held for host test evidence. A
 state saved by v3.8.x is recounted on resume (stage writes and POLISH-Q fixes uncharged, a saved FAIL gets its 1 + 1).
 A gate answer that is not a verdict (a reply that is not JSON, a FAIL item without its basis, evidence, smallest change
-or proof, an unmet criterion without its own item, or missing evidence claims) is dispatched once more, one retry for
+or proof, a FAIL with no item, or missing evidence claims) is dispatched once more, one retry for
 all of these, then HOLDs (`malformed gate verdict`); resume starts a new attempt of the same bound and keeps the earlier
-receipts.
+receipts. A FAIL that has a usable item is used as it is when only a label is missing (v3.34.0): an unmet criterion
+without its own item becomes an item made from its evidence, and an empty or unknown `context_reachability` of a
+blocking-class item counts as `supported`.
+
+The gate does not fail a delivery on the format of the plan: a missing scenario matrix section or a `Trivial:` line
+that looks wrong is an advisory item at most. A blocking-class scenario that the code does not handle, or that has no
+test, stays a FAIL item.
+
+### The recheck of the gate's FAIL items (v3.34.0)
+
+After a gate FAIL, when the review of the repair passes and before any later stage, the gate role takes one more
+fresh turn (its vendor, model, effort, sandbox and evidence rules; one invocation). It gets every FAIL item in full,
+the change since the tree the gate judged, the whole change, the work item and the plan, and nothing that the reviewer
+or the author concluded. It says per item whether the item holds, with evidence, and may name an acceptance criterion
+or blocking class that the repair itself broke. Everything else it reports does not block and stays in the delivery
+report.
+
+- Every item holds and nothing is broken: the run goes on.
+- Otherwise the items that do not hold are open again under their old numbers, each broken criterion or class becomes
+  an item of the same kind, and the author gets them like the items of a gate FAIL. The rounds left after the FAIL,
+  the automatic rounds and the stop with a proposal apply unchanged. The reviewer confirms that repair, and there is no
+  second recheck. Items the operator withdrew are not asked about.
+- There is no recheck after a gate PASS, in report mode, for a failed host test alone or after an operator rejection.
+- An unusable answer is asked for once more, then the run HOLDs (`malformed gate recheck answer`). A quota wait, a
+  crash and a resume behave as for the gate: a finished recheck is not repeated, an unfinished one starts again.
+- `--gate-recheck on|off` or the profile key `gate_recheck`; default `on`, frozen with the run. A run saved without it
+  behaves as `off`.
+- `status`, the progress log and the delivery report say for every gate item in which round it was fixed and whether
+  the recheck confirmed it, reopened it or did not run.
+
+The review of a gate repair and the recheck see a result of the configured test for the current tree. With host tests
+on (`auto` or `only`) and no record for the tree, the coordinator runs the command before that review; a failure goes
+to the author at once. When no EXEC round is left, the review runs first, so that it can close the repaired items, and
+the failure of the same run is routed after it.
 At a round-limit HOLD, `run` and `resume` print `NEXT: resume --add-rounds N`; after `reject --expect`,
 inspect whether `round_limit_hold.hold_reason` equals the current `hold_reason`.
 Other exits are `note --scope-change` or `abort`. Ordinary notes cannot extend a cap.

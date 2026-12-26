@@ -224,7 +224,8 @@ reviewer, the shadow or the gate goes back to the author; FINISH fixes what bloc
 FINISH or POLISH-Q write returns to EXEC review without using an EXEC round. The gate runs once per work item: it answers PASS
 or FAIL, each FAIL item names an unmet acceptance criterion or a blocking-class defect (correctness, data loss, security,
 money) with evidence, the smallest change and its proof, and every later EXEC review checks the open items until they are
-fixed.
+fixed. When the review of that repair passes, the gate's model checks the failed items once
+([the recheck](paired_session/README.md#the-recheck-of-the-gates-fail-items-v3340); `--gate-recheck off` turns it off).
 
 After the gate, the stages report instead of reopening EXEC (v3.17.0). In a delivery run a POLISH-Q specialist finding never
 goes back to the author: a blocking one flagged or categorized as security goes to the SECURITY reviewer, a blocking one
@@ -461,7 +462,7 @@ uses the author's vendor, and the test command is the one the skill confirms wit
 
 **Who runs the tests.** When a role would approve a tree without a passing test run of its own (its sandbox cannot
 start a database, say), the coordinator runs your configured test command itself on the host, once for that tree,
-after the role has read it (`host_tests`: `auto` by default; `only` when roles should not try; `off` for the
+after the role has read it, or before the review of a gate repair (`host_tests`: `auto` by default; `only` when roles should not try; `off` for the
 behaviour before 3.30.0, from `--host-tests` or either profile). **Tests written by a role then run outside its
 sandbox with your environment**, as they do when you run them by hand. Files the run changes in the workspace are put
 back. See [host test runs](paired_session/README.md#host-test-runs-v3300).

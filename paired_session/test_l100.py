@@ -83,8 +83,8 @@ class AddRoundsTests(unittest.TestCase):
                 self.assertEqual((state['exec_rounds'], state['config']['max_exec_rounds']), (2, 1))
                 self.assertIn('操作员追加轮次（resume --add-rounds）：EXEC +1', review_report.delivery_section(state))
 
-    def w_hold_then_continue(self, env, reason, resume_env=None):
-        flags = ('--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--max-exec-rounds', '1', '--lifecycle-mode', 'on', '--max-invocations', '60')
+    def w_hold_then_continue(self, env, reason, resume_env=None, extra=()):
+        flags = ('--auto-split-rounds', 'false', '--auto-exec-rounds', '0', '--max-exec-rounds', '1', '--lifecycle-mode', 'on', '--max-invocations', '60', *extra)
         held = self.run_coordinator(*flags, env=env)
         self.assertEqual(held.stdout.strip().splitlines()[-1], 'HOLD: ' + reason, held.stdout + held.stderr)
         before = self.state()
@@ -99,7 +99,8 @@ class AddRoundsTests(unittest.TestCase):
         # WI-GATE1 R2: the FAIL got its two post-gate fix rounds; the REVISE holds with the split advice, and the
         # extension goes to the fix author
         before, state, after = self.w_hold_then_continue({'FAKE_GATE_BLOCK': '1', 'FAKE_EXEC_STILL_OPEN': '[gate FAIL]'},
-                                                         rc.GATE_SPLIT_REASON, {'FAKE_GATE_BLOCK': '1'})
+                                                         rc.GATE_SPLIT_REASON, {'FAKE_GATE_BLOCK': '1'},
+                                                         extra=('--gate-recheck', 'off'))
         self.assertEqual((before['next'], before['exec_rounds']), ('reviewer', 3))
         roles = [(turn['role'], turn['phase']) for turn in after]
         self.assertIn(('author', 'EXEC'), roles)

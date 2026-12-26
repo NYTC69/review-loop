@@ -20,8 +20,10 @@
 # run start, so each root must stay in place until the run ends.
 # Profile key host_tests (paired-session.json or --config, not this file; default "auto"; --host-tests): "auto" lets the
 # coordinator run your configured test command on the host, outside the role sandboxes, when a role would approve a tree
-# without a passing run; "only" makes it the only runner; "off" keeps the pre-3.30.0 behaviour. Profile key
+# without a passing run or a gate repair is about to be reviewed; "only" makes it the only runner; "off" keeps the pre-3.30.0 behaviour. Profile key
 # host_test_max_load (operator --config only): wait while the one-minute load average is above this number.
+# Profile key gate_recheck (paired-session.json or --config, not this file; default "on"; --gate-recheck): after a gate
+# FAIL, when the review of the repair passes, the gate's model checks its failed items once; "off" skips that turn.
 # Entry for fresh `/review-loop <work item>` (Claude) or the review-loop skill (Codex); default paired-session from v2.10.0.
 # "paired-session" (exact values only: since v2.13.0 "legacy" is refused, and anything else is warned about and treated as absent).
 # Fresh work, an existing plan (as the work item) and review-only requests (run --review-only) are routed; a legacy

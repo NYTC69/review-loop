@@ -487,8 +487,8 @@ class ToAuthorTests(unittest.TestCase):
                             'holds in FINISH', 'plain resume delivers a queued note')
         self.assertEqual((self.run_dir / 'state.json').read_bytes(), saved)
 
-    def malformed_gate_hold(self):
-        held = self.run_coordinator('--auto-split-rounds', 'false', env={'FAKE_GATE_MALFORMED': 'evidence'})
+    def malformed_gate_hold(self, *extra):
+        held = self.run_coordinator('--auto-split-rounds', 'false', *extra, env={'FAKE_GATE_MALFORMED': 'evidence'})
         self.assertIn('HOLD: malformed gate verdict', held.stdout, held.stdout + held.stderr)
         state = self.state()
         self.assertEqual((state['phase'], state['next'], state['turns'][-1]['role']), ('EXEC', 'gate', 'gate'))
@@ -506,7 +506,7 @@ class ToAuthorTests(unittest.TestCase):
         self.assertEqual(state['exec_rounds'], before['exec_rounds'] + 1)
 
     def test_a_saved_gate_verdict_must_be_settled_by_plain_resume_first(self):   # review R1 #1
-        before = self.malformed_gate_hold()
+        before = self.malformed_gate_hold('--gate-recheck', 'off')
         state = self.state()   # a stop after the gate's FAIL receipt was saved and before its findings were recorded
         gate = state['turns'][-1]
         gate.pop('gate_malformed')

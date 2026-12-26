@@ -294,6 +294,7 @@ DECISION_NOTE = ('to fix them in this run: reject --text "<what to fix>" (EXEC r
                  '(open findings are carried at their backlog priority).')   # WI-POSTGATE F
 SECURITY_FIX_LOOPS = 2   # WI-POSTGATE E (owner Q2): automatic author fixes of SECURITY-reviewer findings per run
 SECURITY_HOLD_PATCH = 'delta-since-security-hold.patch'   # the narrow loop's fix delta, in the review context
+GATE_DELTA_PATCH = 'delta-since-gate.patch'   # the gate recheck only: the change since the tree the gate judged
 # WI-GATE1 S3 (owner 2026-11-19, item 5): one blocking threshold for every reviewer-type role. A row blocks only when its
 # severity blocks AND its category is one of these four AND it says how normal use reaches it; everything else is reported
 # and goes to the BACKLOG.
@@ -2500,6 +2501,12 @@ def review_context_error(answer: dict) -> str:
 
 
 GATE_BLOCKING_CLASSES = ('correctness', 'data-loss', 'security', 'money')
+GATE_MATRIX_FORMAT_RULE = ('The format of the plan never fails a delivery: a missing matrix section or a Trivial: line that '
+                           'looks wrong is an advisory item at most, not a fail item and not an unmet criterion. Put it in '
+                           'advisory_items with context_reachability "theoretical", also when its basis is criterion: only '
+                           'that label stays advisory in a FAIL. Leave it out when the schema has no advisory_items. A '
+                           'blocking-class scenario that the code does not handle or that has no passing test stays a fail '
+                           'item.')
 GATE_ITEM_FIELDS = ('evidence', 'smallest_change', 'proof')
 
 
@@ -2636,6 +2643,95 @@ def gate_effective_verdict(answer: dict, scoped=False) -> str:
         if items and all(reason == THEORETICAL_ADVISORY for _, reason in items):
             return 'PASS'
     return answer['verdict']
+
+
+def gate_recheck_schema() -> dict:
+    """The recheck of a gate FAIL: per numbered item whether it holds, and only what the repair itself broke."""
+    def closed(properties: dict) -> dict:
+        return {'type': 'object', 'properties': properties, 'required': list(properties), 'additionalProperties': False}
+    text = {'type': 'string'}
+    rows = lambda properties: {'type': 'array', 'items': closed(properties)}
+    return closed({
+        'items': rows({'number': {'type': 'integer'}, 'holds': {'type': 'boolean'}, 'evidence': text}),
+        'broken': rows({'basis': {'type': 'string', 'enum': ['criterion', 'blocking-class']}, 'criterion': text,
+                        'blocking_class': text, 'evidence': text, 'smallest_change': text, 'proof': text}),
+        'observations': {'type': 'array', 'items': text},
+        'verified_claims': verified_claims_schema(),
+        'self_run_evidence': rows({'command': text}),
+    })
+
+
+def gate_recheck_answer_error(answer, count: Optional[int] = None) -> str:
+    """Why a recheck answer is not usable ('' when it is). `count`: the number of items it was asked about."""
+    if not isinstance(answer, dict):
+        return 'the answer must be an object'
+    for key in ('items', 'broken', 'observations', 'verified_claims', 'self_run_evidence'):
+        if not isinstance(answer.get(key), list):
+            return f'{key} must be an array'
+    numbers = []
+    for index, row in enumerate(answer['items']):
+        if (not isinstance(row, dict) or type(row.get('number')) is not int or type(row.get('holds')) is not bool
+                or not isinstance(row.get('evidence'), str) or not row['evidence'].strip()):
+            return f'items[{index}] needs its number, holds true/false and evidence'
+        numbers.append(row['number'])
+    expected = list(range(1, (len(numbers) if count is None else count) + 1))
+    if sorted(numbers) != expected:
+        return f'items needs exactly one entry for each item number 1 to {len(expected)}'
+    for index, row in enumerate(answer['broken']):
+        label = f'broken[{index}]'
+        if not isinstance(row, dict) or row.get('basis') not in ('criterion', 'blocking-class'):
+            return f'{label} needs basis criterion or blocking-class'
+        key = 'criterion' if row['basis'] == 'criterion' else 'blocking_class'
+        if wrong := [name for name in (key, *GATE_ITEM_FIELDS) if not isinstance(row.get(name, ''), str)]:
+            return f'{label} needs strings: ' + ', '.join(wrong)
+        if not row.get(key, '').strip() or (key == 'blocking_class' and row[key] not in GATE_BLOCKING_CLASSES):
+            return f'{label} needs its {key}'
+        if not row.get('evidence', '').strip():
+            return f'{label} has no evidence'
+    return ''
+
+
+def gate_recheck_passes(answer, count: Optional[int] = None) -> bool:
+    """Every item holds and the repair broke nothing."""
+    return (not gate_recheck_answer_error(answer, count) and not answer['broken']
+            and all(row['holds'] for row in answer['items']))
+
+
+def gate_fill_labels(answer, scoped=False) -> list[str]:
+    """A FAIL with a usable item is used when only a label is missing: an unmet criterion without an item of its own gets
+    one from its evidence, and an empty or unknown context_reachability of a blocking-class item, fail or advisory, counts
+    as supported (an explicit 'theoretical' is kept). Changes `answer` in place and returns what was filled in; every
+    other fault stays for gate_answer_error."""
+    if not isinstance(answer, dict) or answer.get('verdict') != 'FAIL':
+        return []
+    items, criteria = answer.get('fail_items'), answer.get('criteria')
+    if not isinstance(items, list) or not isinstance(criteria, list):
+        return []
+    advisories = answer.get('advisory_items') if scoped and isinstance(answer.get('advisory_items'), list) else []
+    rows = [row for row in [*items, *advisories] if isinstance(row, dict)]
+    if not any(row.get('basis') in ('criterion', 'blocking-class')
+               and all(str(row.get(key) or '').strip() for key in GATE_ITEM_FIELDS) for row in rows):
+        return []
+    filled = []
+    if scoped:
+        for row in rows:
+            if row.get('context_reachability') not in CONTEXT_REACHABILITY:
+                wanted = 'supported' if row.get('basis') == 'blocking-class' else ''
+                if row.get('context_reachability') != wanted:
+                    row['context_reachability'] = wanted
+                    filled.append(f"context_reachability '{wanted}'")
+    flat = lambda value: ' '.join(str(value or '').split())
+    claimed = {flat(row.get('criterion')) for row in rows if row.get('basis') == 'criterion'}
+    for row in criteria:
+        if (isinstance(row, dict) and row.get('met') is False and flat(row.get('criterion'))
+                and flat(row.get('evidence')) and flat(row['criterion']) not in claimed):
+            claimed.add(flat(row['criterion']))
+            items.append({'basis': 'criterion', 'criterion': row['criterion'], 'blocking_class': '',
+                          'evidence': row['evidence'], 'smallest_change': 'make this criterion hold: ' + row['criterion'],
+                          'proof': 'the criterion holds on the current tree: ' + row['criterion'],
+                          **({'context_reachability': '', 'reachability': ''} if scoped else {})})
+            filled.append('an item for the unmet criterion: ' + flat(row['criterion'])[:200])
+    return filled
 
 
 def gate_evidence_file(evidence: str) -> str:
@@ -2786,7 +2882,7 @@ def render_markdown(actor: str, phase: str, payload: dict, snapshot: str,
     if 'body' in payload:
         lines += ['## Body', '', payload['body'], '']
     for key in ('verified_claims', 'prior_findings', 'full_review', 'findings', 'observed_commands',
-                'self_run_evidence', 'discarded_blocking'):
+                'self_run_evidence', 'discarded_blocking', 'items', 'broken', 'observations'):
         if key in payload:
             title = 'Claimed Self Run Evidence' if key == 'self_run_evidence' else key.replace('_', ' ').title()
             value = payload[key]
@@ -3011,6 +3107,10 @@ class Coordinator:
             if getattr(args, 'auto_exec_rounds_explicit', False) and args.auto_exec_rounds != (saved_auto or 0):
                 raise ValueError('resume configuration differs: auto_exec_rounds')
             args.auto_exec_rounds = saved_auto
+            saved_recheck = self.state['config'].get('gate_recheck')
+            if getattr(args, 'gate_recheck_explicit', False) and args.gate_recheck != (saved_recheck or 'off'):
+                raise ValueError('resume configuration differs: gate_recheck')
+            args.gate_recheck = saved_recheck
             self._review_only_args(self.state['config'])
             saved_wait = resolve_max_rate_limit_wait(self.state['config'].get(
                 'max_rate_limit_wait', DEFAULT_MAX_RATE_LIMIT_WAIT))
@@ -3059,6 +3159,8 @@ class Coordinator:
                 self.args.auto_split_rounds = False
             if self.args.auto_exec_rounds is None:
                 self.args.auto_exec_rounds = DEFAULT_AUTO_EXEC_ROUNDS
+            if getattr(self.args, 'gate_recheck', None) is None:
+                self.args.gate_recheck = 'on'
             frozen_config = self._config()
             self.run_dir.mkdir(parents=True, exist_ok=True)
             self.rounds.mkdir(exist_ok=True)
@@ -3443,6 +3545,8 @@ class Coordinator:
             config['auto_split_rounds'] = self.args.auto_split_rounds
         if self.args.auto_exec_rounds is not None:   # a run saved without the key stops at the limit (0)
             config['auto_exec_rounds'] = self.args.auto_exec_rounds
+        if getattr(self.args, 'gate_recheck', None) is not None:   # a run saved without the key has no recheck
+            config['gate_recheck'] = self.args.gate_recheck
         config.update({key: (getattr(self.args, key, None) or '').strip() for key, _ in GUIDANCE_KEYS})   # L105
         if getattr(self.args, 'wi_deadline', None) is not None: config['wi_deadline'] = self.args.wi_deadline   # F2: only a run with a deadline saves the key
         if getattr(self.args, 'review_only', None): config.update(review_only=True, review_base=self.args.review_base)   # D-LG1, as F2
@@ -4222,7 +4326,7 @@ class Coordinator:
         return tracked + ''.join(additions), untracked
 
     @candidate_tree.in_filter_scope
-    def materialize_review_context(self) -> None:
+    def materialize_review_context(self, gate_recheck: bool = False) -> None:
         """Create program-owned, read-only review views without reviewer Git Bash access."""
         base = self.state.get('base_commit')
         stat = self._git(['-c', 'core.quotepath=false', 'diff', *candidate_tree.NO_EXT_DIFF, *STAT_FULL_PATHS, base, '--'] if base else
@@ -4235,10 +4339,15 @@ class Coordinator:
         atomic_text(self.context / 'status.txt', self._git(['-c', 'core.quotepath=false', 'status', '--short', '--untracked-files=all']))
         since = self.context / 'delta-since-last-review.patch'
         baseline = self._baseline('last-review')
-        if self.state.get('reviews_completed', 0) and baseline.exists():
+        if self.state.get('reviews_completed', 0) and baseline.exists() and not gate_recheck:
             atomic_text(since, self._mirror_diff(baseline))
         elif since.exists():
             since.unlink()
+        gate_patch = self.context / GATE_DELTA_PATCH
+        if gate_recheck and self.state.get('gate_judged_baseline') and (judged := self._baseline('gate-judged')).exists():
+            atomic_text(gate_patch, self._mirror_diff(judged))
+        elif gate_patch.exists():
+            gate_patch.unlink()
         hold = self.context / SECURITY_HOLD_PATCH   # WI-POSTGATE E: the narrow SECURITY loop reviews the fix delta
         fix = self._security_fix_active()
         if fix and fix.get('mirror') and (baseline := self._baseline('security-hold')).exists():
@@ -4549,6 +4658,8 @@ class Coordinator:
     def _progress_terminal(self, status: str, reason: str = '') -> None:
         if status in ('ACCEPTED', 'REPORTED', 'ABORTED'):
             self._cleanup_scratch()
+        if status != 'REFUSED' and self.state.get('gate_fail_items'):
+            self._progress_gate_items()
         reason = ' '.join(reason.split())
         if reason.startswith('implementer: '): reason = reason.split(':')[0] + ': (author text withheld)'
         self.progress('terminal', status=status, reason=brief_reason(reason), invocations_used=self.state['invocations_used'], invocation_cap=self.invocation_limit())
@@ -4956,13 +5067,16 @@ class Coordinator:
         refused = [row for row in rows if row['source'] == 'test-failure' or self._withdraw_refusal(row)]
         movable = [row for row in rows if row not in refused]
         lines = ['# Round limit: what is open and what you can do', '', f"Stopped: {held['hold_reason']}", '', '## Still open']
+        rechecked = {item['id']: item['recheck_evidence'] for item in self.state.get('gate_fail_items') or []
+                     if item.get('recheck_evidence')}
         for row in rows:
             where = (row.get('file') or '(no file)') + (f":{row['line_start']}" if row.get('line_start') else '')
             effect = ' '.join(str(row.get('failure_scenario') or row.get('body') or 'not stated').split())
             since = self._since_round(row)
             lines += [f"- {row['id']} [{row['severity']}] since {f'round {since}' if since else 'an unknown round'}"
                       + (' — has to be fixed in this run' if row in refused else ''),
-                      f"  - Wrong: {' '.join(str(row['summary']).split())}", f'  - Where: {where}', f'  - Effect: {effect}']
+                      f"  - Wrong: {' '.join(str(row['summary']).split())}", f'  - Where: {where}', f'  - Effect: {effect}',
+                      *([f"  - The gate recheck found: {' '.join(rechecked[row['id']].split())}"] if row['id'] in rechecked else [])]
         if not rows:
             lines.append('- no open blocking finding')
         draft = self._followup_draft(rows) if rows else ''
@@ -6692,7 +6806,7 @@ class Coordinator:
             matrix_audit = '\n\nThis plan was approved before scenario matrices were required. Skip the scenario matrix audit.'
         else:
             matrix_audit = ('\nScenario matrix audit applies. Audit the "## Scenario matrix" section of the plan '
-                            f'as the template says (checklist: {scenario_matrix.CHECKLIST}).')
+                            f'as the template says (checklist: {scenario_matrix.CHECKLIST}).\n' + GATE_MATRIX_FORMAT_RULE)
             excerpt = self._matrix_plan_excerpt()
         scoped = ('\nFor blocking-class items, provide context_reachability and reachability. Use advisory_items for '
                   'theoretical blocking-class observations. A blocking-class fail_items entry, and a supported blocking-class '
@@ -7800,7 +7914,9 @@ class Coordinator:
                 _, out_of_phase = self.normalize_plan_findings(findings)
                 if findings and out_of_phase == len(findings):
                     effective = {**answer, 'status': 'APPROVE'}
-            if role == 'gate' and scoped and not gate_answer_error(answer, scoped=True):
+            if role == 'gate' and self.state['turns'][-1].get('gate_recheck'):
+                effective = {**answer, 'verdict': 'PASS' if gate_recheck_passes(answer) else 'FAIL'}
+            elif role == 'gate' and scoped and not gate_answer_error(answer, scoped=True):
                 effective = {**answer, 'verdict': gate_effective_verdict(answer, scoped=True)}
             error = context_error or verified_claims_error(effective)
             if not error:
@@ -7933,6 +8049,8 @@ class Coordinator:
             not fresh and self.state['sessions'].get(role)) else now - 1
         if role == 'reviewer':
             receipt['open_finding_ids'] = [row['id'] for row in self._reviewer_open_findings()]
+        if role == 'gate' and (self.state.get('gate_recheck') or {}).get('status') == 'pending':
+            receipt['gate_recheck'] = True   # from the start, so a crash leaves no unmarked turn
         if rejection:
             receipt['rejection_id'] = rejection['id']
             receipt['rejection_sha256'] = rejection['sha256']
@@ -8202,7 +8320,12 @@ class Coordinator:
                                for field in ('prior_findings', 'full_review', 'self_run_evidence'))):
                     raise UnusableReply('invalid reduced PLAN review schema')
             scoped = bool(self._usage_context())
-            gate_pass = role == 'gate' and not gate_answer_error(answer, scoped) and gate_effective_verdict(answer, scoped) == 'PASS'
+            recheck = bool(receipt.get('gate_recheck'))
+            if role == 'gate' and not recheck and (filled := gate_fill_labels(answer, scoped)):
+                receipt['gate_labels_filled'] = filled
+            gate_pass = role == 'gate' and (gate_recheck_passes(answer, len(self.state['gate_recheck']['ids'])) if recheck
+                                            else not gate_answer_error(answer, scoped)
+                                            and gate_effective_verdict(answer, scoped) == 'PASS')
             effective = {**answer, 'verdict': 'PASS'} if gate_pass else answer
             approves_exec = (phase == 'EXEC' and not verified_claims_error(effective) and
                              ((role in ('reviewer', 'shadow') and answer.get('status') == 'APPROVE') or
@@ -9580,7 +9703,10 @@ class Coordinator:
             if scoped and role in ('reviewer', 'shadow') and review_context_error(answer):
                 continue
             if phase == 'EXEC':
-                if role == 'gate':
+                if role == 'gate' and turn.get('gate_recheck'):
+                    if gate_recheck_answer_error(answer):
+                        continue
+                elif role == 'gate':
                     if gate_answer_error(answer, scoped) or (scoped and verified_claims_error({
                             **answer, 'verdict': gate_effective_verdict(answer, scoped=True)})):
                         continue
@@ -11621,6 +11747,8 @@ class Coordinator:
                 self.save()
         if reduced and result is None and (failure := self._reduced_review_failure()):
             return self._hold_reduced_plan(failure)
+        if result is None and phase == 'EXEC' and self._gate_repair_host_run():
+            return
         for attempt in range(int(bool(retry)), 1 if reduced else 2):
             if result is None:
                 if issue := self._review_only_start_issue():   # D-LG1: first review sees the frozen change
@@ -12065,6 +12193,14 @@ class Coordinator:
             self.state['next'] = 'gate'
             self._allow_initial_gate()
         else:
+            if post_gate and self._recheck_due():   # the repair passed: the gate's model looks once at its items
+                self.state['gate_recheck'] = {**(self.state.get('gate_recheck') or {}),   # keeps the numbered items:
+                                              'status': 'pending', 'review_sequence': result['sequence'],   # a finished
+                                              'tree': answer['reviewed_snapshot']}   # recheck is used, never asked again
+                self._structural_block_hold('reviewer', result['sequence'], [])
+                self.state.update(delivered_review='', next='gate', pending_reviewer_result_sequence=None)
+                self.save()
+                return
             if post_gate and (fail := self.state.get('gate_fail_round')) and fail.get('closed_at') is None:
                 fail['closed_at'] = result['sequence']   # S3 R2 F2: the gate repair review passed (a narrow SECURITY loop
                 # review, WI-POSTGATE E, may follow no gate FAIL)
@@ -12137,7 +12273,8 @@ class Coordinator:
     def _gate_turns(self) -> list[dict]:
         """WI-GATE1: the error-free EXEC gate turns, in order (a malformed answer is marked `gate_malformed`)."""
         return [turn for turn in self.state.get('turns', []) if turn.get('role') == 'gate' and turn.get('phase') == 'EXEC'
-                and not turn.get('error') and not turn.get('verified_claims_error') and isinstance(turn.get('answer'), dict)]
+                and not turn.get('error') and not turn.get('verified_claims_error') and isinstance(turn.get('answer'), dict)
+                and not turn.get('gate_recheck')]
 
     def _gate_verdict_turn(self) -> Optional[dict]:
         """The one gate turn whose answer is a verdict: a valid answer, or one an earlier version recorded (old schema)."""
@@ -12257,7 +12394,9 @@ class Coordinator:
         if not items:
             return ''
         rows = '\n'.join(f"- {item['id']} (gate FAIL item):\n  " + (
-            gate_item_text(item) if item.get('basis') != 'legacy' else 'Evidence: ' + item['evidence']).replace('\n', '\n  ')
+            (gate_item_text(item) if item.get('basis') != 'legacy' else 'Evidence: ' + item['evidence'])
+            + ('\nThe gate recheck found: ' + item['recheck_evidence'] if item.get('recheck_evidence') else '')
+            ).replace('\n', '\n  ')
             for item in items)
         return ('## Mandatory gate checks\nThe adversarial gate ran once and failed this work item on the items below. Each is a '
                 'blocking check in this review: verify the fix against its evidence and its proof. Dispose each as fixed only '
@@ -12367,23 +12506,33 @@ class Coordinator:
                     'snapshot': recorded.get('snapshot_before')}
         if not gate_queue.gate_dispatched(self.state) and not self._apply_queued_gate():
             return None
-        start = self.state.get('gate_attempt_from', 0)   # R1 F2: a resume after the HOLD below starts a new bounded attempt
+        scoped = bool(self._usage_context())
+        return self._gate_dispatch(self._gate_prompt_parts, gate_schema(scoped=scoped),
+                                   lambda answer: gate_answer_error(answer, scoped))
+
+    def _gate_dispatch(self, prompt_parts, schema: dict, check, recheck: bool = False) -> Optional[dict]:
+        """One gate-role answer: a new dispatch with one fresh re-dispatch after a malformed one. None after a HOLD."""
+        since = 'gate_recheck_attempt_from' if recheck else 'gate_attempt_from'
+        source = 'gate-recheck' if recheck else 'gate'
+        noun = 'gate recheck answer' if recheck else 'gate verdict'
+        start = self.state.get(since, 0)   # R1 F2: a resume after the HOLD below starts a new bounded attempt
         malformed = [turn for turn in self.state.get('turns', []) if turn.get('role') == 'gate' and turn.get('phase') == 'EXEC'
-                     and turn.get('gate_malformed') and turn['sequence'] > start]
+                     and bool(turn.get('gate_recheck')) == recheck and turn.get('gate_malformed') and turn['sequence'] > start]
         while len(malformed) < 2:   # R2 F9: one budget for an undecodable reply, a schema error and an evidence error
-            self.materialize_review_context()
+            self.materialize_review_context(gate_recheck=recheck)
             snapshot, _ = git_snapshot(self.workspace)
-            prompt = self._gate_prompt_parts(snapshot)
+            prompt = prompt_parts(snapshot)
             if malformed:
-                retry_note = ('\n\nNote from the coordinator: your previous answer was not a valid verdict ('
-                              + malformed[-1]['gate_malformed'][:500] + '). Review again and answer with a complete verdict.')
+                retry_note = ('\n\nNote from the coordinator: your previous answer was not a valid '
+                              + ('answer (' if recheck else 'verdict (') + malformed[-1]['gate_malformed'][:500]
+                              + ('). Check again and answer completely.' if recheck
+                                 else '). Review again and answer with a complete verdict.'))
                 if malformed[-1].get('verified_claims_error'):   # the evidence contract, as other roles' one retry states it
                     retry_note += '\nEvidence contract retry: ' + self.verified_claims_prompt()
                 prompt = prompt.append(retry_note)
             sequence = self.state['sequence']
             try:
-                result = self.invoke('gate', 'EXEC', prompt, gate_schema(scoped=bool(self._usage_context())),
-                                     fresh=True, evidence_retry=False)
+                result = self.invoke('gate', 'EXEC', prompt, schema, fresh=True, evidence_retry=False)
             except RuntimeError as exc:   # a completed reply that does not decode (R3 F13: a timeout or failed turn HOLDs as before)
                 cause = exc.__cause__
                 receipt = self.state['turns'][-1] if self.state.get('turns') else {}
@@ -12393,18 +12542,18 @@ class Coordinator:
                 result, error = None, 'unusable reply: ' + str(exc)
             else:
                 receipt = next(turn for turn in self.state['turns'] if turn.get('sequence') == result['sequence'])
-                error = gate_answer_error(result['answer'], bool(self._usage_context())) or result.get('evidence_error', '')
+                error = check(result['answer']) or result.get('evidence_error', '')
                 if not error:
                     return result
             receipt['gate_malformed'] = error
             atomic_json(self.evidence / f"{receipt['sequence']:03d}-exec-gate.receipt.json", receipt)
             if result is not None:
-                self.render(result, 'adversarial-malformed', 'EXEC')
-            self.progress('verdict', verdict='MALFORMED', source='gate', open=self._progress_open())
+                self.render(result, ('adversarial-recheck' if recheck else 'adversarial') + '-malformed', 'EXEC')
+            self.progress('verdict', verdict='MALFORMED', source=source, open=self._progress_open())
             self.save()
             malformed.append(receipt)
-        self.state['gate_attempt_from'] = self.state['sequence']   # the receipts stay; resume dispatches the gate afresh
-        self.hold('malformed gate verdict: ' + malformed[-1]['gate_malformed'] + '; fix the gate model or prompt and resume '
+        self.state[since] = self.state['sequence']   # the receipts stay; resume dispatches the gate afresh
+        self.hold(f'malformed {noun}: ' + malformed[-1]['gate_malformed'] + '; fix the gate model or prompt and resume '
                   '(a new attempt: one try and one re-dispatch), or abort')
         return None
 
@@ -12526,6 +12675,14 @@ class Coordinator:
     def gate_turn(self) -> None:
         if scope := (self.state.get('replan') or {}).get('scope'):
             replan.check_source(scope, git_snapshot)
+        recheck = self.state.get('gate_recheck') or {}
+        if recheck.get('status') == 'pending':
+            return self.gate_recheck_turn()
+        fail = self.state.get('gate_fail_round') or {}
+        if (recheck.get('status') == 'done' and fail.get('closed_at') is None and (still := self.gate_fail_open_items())):
+            ids = {item['id'] for item in still}   # entered again after a limit stop: the open items never reach DONE
+            return self._route_gate_fail([row for row in self.state['finding_ledger'] if row['id'] in ids],
+                                         fail.get('sequence'), None)
         verdict = self._gate_verdict_turn()
         reviewed = self._last_exec_review_sequence()
         if pending_legacy := self._pending_legacy_verdict():
@@ -12608,16 +12765,7 @@ class Coordinator:
             if not proven and not host_failed:
                 return self.hold(TEST_EVIDENCE_HOLD)
         items = gate_items(answer, scoped)
-        rows = [{'severity': 'high', 'file': gate_evidence_file(item['evidence']),
-                 'category': item['blocking_class'] if item['basis'] != 'criterion' and item['blocking_class'] in BLOCKING_CATEGORIES
-                 else 'correctness', 'reachability': item.get('reachability') or item['evidence'],
-                 'summary': ('[gate advisory] ' if reason else '[gate FAIL] ') + ' '.join(
-                     (item['criterion'] if item['basis'] == 'criterion'
-                      else item['blocking_class'] + ': ' + item['smallest_change']).split())[:200],
-                 'body': gate_item_text(item),
-                 **({'context_reachability': item['context_reachability']}
-                    if scoped and (item['basis'] == 'blocking-class' or (reason and item.get('context_reachability'))) else {}),
-                 **({'advisory_reason': reason} if reason else {})} for item, reason in items]
+        rows = [self._gate_row(item, reason, scoped) for item, reason in items]
         all_recorded = self.record_findings('adversarial-gate', 'EXEC', result['sequence'], rows)
         mandatory = [(row, item) for row, (item, reason) in zip(all_recorded, items) if not reason]
         recorded = [row for row, _ in mandatory]
@@ -12626,6 +12774,9 @@ class Coordinator:
                                           **({key: item[key] for key in ('context_reachability', 'reachability')}
                                              if scoped and item['basis'] == 'blocking-class' else {}),
                                           'sequence': result['sequence']} for row, item in mandatory]
+        if recorded and self._recheck_enabled() and git_snapshot(self.workspace)[0] == snapshot:
+            self._capture_baseline('gate-judged')
+            self.state['gate_judged_baseline'] = result['sequence']
         if scoped:
             receipt = next(turn for turn in self.state['turns'] if turn['sequence'] == result['sequence'])
             receipt.update(raw_verdict=answer['verdict'], effective_verdict=effective)
@@ -12673,6 +12824,186 @@ class Coordinator:
             return
         self._route_gate_fail(recorded, result['sequence'], structural)
 
+    @staticmethod
+    def _gate_row(item: dict, reason: str, scoped: bool) -> dict:
+        """The ledger finding of one gate item; `reason`: why it is advisory, or '' for a mandatory one."""
+        return {'severity': 'high', 'file': gate_evidence_file(item['evidence']),
+                'category': item['blocking_class'] if item['basis'] != 'criterion' and item['blocking_class'] in BLOCKING_CATEGORIES
+                else 'correctness', 'reachability': item.get('reachability') or item['evidence'],
+                'summary': ('[gate advisory] ' if reason else '[gate FAIL] ') + ' '.join(
+                    (item['criterion'] if item['basis'] == 'criterion'
+                     else item['blocking_class'] + ': ' + item['smallest_change']).split())[:200],
+                'body': gate_item_text(item),
+                **({'context_reachability': item['context_reachability']}
+                   if scoped and item.get('context_reachability') and (item['basis'] == 'blocking-class' or reason) else {}),
+                **({'advisory_reason': reason} if reason else {})}
+
+    # --- the one recheck of the gate's FAIL items -------------------------------------------------------------------------
+    def _recheck_enabled(self) -> bool:
+        config = self.state.get('config') or {}
+        return config.get('gate_recheck') == 'on' and not config.get('review_report')
+
+    def _recheck_items(self) -> list[dict]:
+        """The FAIL items the recheck is asked about: all of them, except those the operator withdrew."""
+        status = {row['id']: row['status'] for row in self.state.get('finding_ledger', [])}
+        return [item for item in self.state.get('gate_fail_items') or [] if status.get(item['id']) != 'withdrawn']
+
+    def _recheck_due(self) -> bool:
+        """A gate FAIL with items whose repair no review has passed yet, and no finished recheck."""
+        fail = self.state.get('gate_fail_round')
+        return bool(self._recheck_enabled() and fail and fail.get('closed_at') is None
+                    and not self.state.get('rejection_repair') and not self._security_fix_active()
+                    and (self.state.get('gate_recheck') or {}).get('status') != 'done' and self._recheck_items())
+
+    def _recorded_recheck(self) -> Optional[dict]:
+        count = len((self.state.get('gate_recheck') or {}).get('ids') or [])
+        for turn in self.state.get('turns', []):
+            answer = turn.get('answer')
+            if (turn.get('gate_recheck') and not turn.get('error') and not turn.get('gate_malformed')
+                    and not turn.get('verified_claims_error') and not gate_recheck_answer_error(answer, count)
+                    and not verified_claims_error({**answer, 'verdict': 'PASS' if gate_recheck_passes(answer) else 'FAIL'})):
+                return {'answer': copy.deepcopy(answer), 'sequence': turn['sequence'], 'snapshot': turn.get('snapshot_before')}
+        return None
+
+    def _gate_recheck_prompt_parts(self, snapshot: str) -> GatePromptParts:
+        by_id = {item['id']: item for item in self.state.get('gate_fail_items') or []}
+        items = '\n'.join(f"Item {number}\n{gate_item_text(by_id[key])}\n"
+                          for number, key in enumerate(self.state['gate_recheck']['ids'], 1))
+        patch = self.context / GATE_DELTA_PATCH
+        since = (f'The change since the tree the gate judged: {patch}' if patch.is_file() else
+                 'The change since the tree the gate judged is not available; use the whole change.')
+        before = '\n'.join([
+            'You are rechecking the items on which the adversarial gate failed this work item. Phase: EXEC.',
+            'You see no history. The gate is not run again: judge only whether each numbered item holds on the current tree.',
+            f'Workspace: {self.workspace}', f'Work item: {self.context / "workitem.md"}',
+            f'Plan: {self.context / "plan.md"}',
+            f'The whole change: {self.context / "delta.patch"}, delta.stat, status.txt in {self.context}', since,
+            'For every item number give one entry in items: holds true only when its proof holds on the current tree, '
+            'with the evidence you checked (file:line, or a test id with its output).',
+            'In broken, name only an acceptance criterion or a blocking class (' + ', '.join(GATE_BLOCKING_CLASSES)
+            + ') that the repair itself broke, with evidence, the smallest change and the proof. Anything else you notice '
+            'does not block: put it in observations.',
+            self._docs_reserved_note('review'), self._test_instruction(snapshot), self.allowed_command_prompt(),
+            self.inspection_prompt('gate'), self.verified_claims_prompt(),
+            'Do not add cd, pipes, semicolons, &&, redirection, echo wrappers, or other text to a Bash call.',
+            'Do not report exit codes; the coordinator reads tool results directly. ' + MISSING_HOST_TEST_RULE,
+            'Never edit, commit, push, or load skills. Return only JSON matching the supplied schema.',
+        ]) + self._context_review_guidance() + self._guidance(REVIEW_GUIDANCE) + self.operator_rulings_prompt('fresh')
+        attached = opv.prompt_block_parts(self, snapshot, atomic_json)
+        # the items are the gate's own words: in the excerpt slot they are masked like any other written text
+        return GatePromptParts(before + attached.text + '\n\nThe items:\n', items, verbatim=attached.log_tails)
+
+    def gate_recheck_turn(self):
+        """The gate's model looks once at the items it failed, after the review of their repair passed."""
+        recheck = self.state['gate_recheck']
+        live = git_snapshot(self.workspace)[0]
+        if live != recheck['tree']:
+            return self._rereview_stale_exec_approval(live, 'stale EXEC approval: the reviewer did not review the current tree')
+        result = self._recorded_recheck()
+        if result is None:
+            items = self._recheck_items()
+            if not items:
+                self.state.pop('gate_recheck')
+                self.state['gate_fail_round']['closed_at'] = recheck['review_sequence']
+                return self.start_polish_or_done()
+            recheck['ids'] = [item['id'] for item in items]
+            self.save()
+            result = self._gate_dispatch(
+                self._gate_recheck_prompt_parts, gate_recheck_schema(),
+                lambda answer: gate_recheck_answer_error(answer, len(recheck['ids'])), recheck=True)
+            if result is None:
+                return
+        return self._apply_recheck(result)
+
+    def _apply_recheck(self, result: dict):
+        recheck, answer, sequence = self.state['gate_recheck'], result['answer'], result['sequence']
+        entries = sorted(answer['items'], key=lambda row: row['number'])
+        results = {key: {'holds': row['holds'], 'evidence': row['evidence']} for key, row in zip(recheck['ids'], entries)}
+        passed = gate_recheck_passes(answer, len(recheck['ids']))
+        host_failed = []
+        # an answer kept across a changed tree has no evidence to show: the review of the new tree just established it
+        if passed and result['snapshot'] == recheck['tree'] and (self._usage_context() or self._host_mode() != 'off'):
+            if self._host_mode() != 'off':
+                proven, host_failed = self._host_evidence(result['snapshot'], result)
+            else:
+                proven = self._test_proof(result['snapshot'], result=result)
+            if not proven and not host_failed:
+                return self.hold(TEST_EVIDENCE_HOLD)
+        self.render(result, 'adversarial-recheck', 'EXEC')
+        self.progress('verdict', verdict='PASS' if passed else 'FAIL', source='gate-recheck', open=self._progress_open())
+        outcome = {'results': results, 'observations': [str(row) for row in answer['observations']], 'sequence': sequence}
+        if passed:
+            recheck.update(status='done', **outcome)
+            self._progress_gate_items()
+            if host_failed:
+                return self._route_host_failure(host_failed, sequence)
+            self.state['gate_fail_round']['closed_at'] = recheck['review_sequence']
+            return self.start_polish_or_done()
+        scoped = bool(self._usage_context())
+        flat = lambda value: ' '.join(str(value).split())
+        ledger = {row['id']: row for row in self.state['finding_ledger']}
+        items = {item['id']: item for item in self.state['gate_fail_items']}
+        reopened = [key for key, row in results.items() if not row['holds']]
+        for key in reopened:
+            entry = ledger[key]
+            entry['status'] = 'open'
+            entry['status_history'].append({'round': sequence, 'status': 'reopened', 'evidence':
+                                            'gate recheck: the item does not hold. ' + results[key]['evidence']})
+            items[key]['recheck_evidence'] = results[key]['evidence']
+            self._progress_finding(entry)
+        named = {flat(items[key]['criterion']) for key in reopened if items[key].get('basis') == 'criterion'}
+        broken = []
+        for row in answer['broken']:
+            if row['basis'] == 'criterion' and flat(row['criterion']) in named:
+                continue
+            evidence = row['evidence']
+            broken.append({'basis': row['basis'],
+                           'criterion': row['criterion'] if row['basis'] == 'criterion' else '',
+                           'blocking_class': row['blocking_class'] if row['basis'] == 'blocking-class' else '',
+                           'evidence': evidence,
+                           'smallest_change': str(row.get('smallest_change') or '').strip() or 'repair: ' + evidence,
+                           'proof': str(row.get('proof') or '').strip() or 'no longer true: ' + evidence,
+                           **({'context_reachability': 'supported', 'reachability': evidence}
+                              if scoped and row['basis'] == 'blocking-class' else {})})
+        added = self.record_findings('adversarial-gate', 'EXEC', sequence,
+                                     [self._gate_row(item, '', scoped) for item in broken])
+        for row, item in zip(added, broken):
+            if row['id'] not in items:
+                self.state['gate_fail_items'].append({'id': row['id'], **item, 'sequence': sequence, 'added_by_recheck': True})
+        self.write_ledger()
+        recheck.update(status='done', **outcome)
+        self._progress_gate_items()
+        ids = {*reopened, *(row['id'] for row in added)}
+        return self._route_gate_fail([row for row in self.state['finding_ledger'] if row['id'] in ids], sequence, None)
+
+    def _progress_gate_items(self) -> None:
+        for row in review_report.gate_item_outcomes(self.state):
+            self.progress('gate-item', id=row['id'], outcome=row['text'])
+
+    def _gate_repair_host_run(self) -> bool:
+        """The review of a gate repair sees a result of the configured test for its tree. True when a failed run went to
+        the author instead of the review. With no round left the review runs first: it closes the repaired items, and the
+        same record is then routed by the usual rules."""
+        fail = self.state.get('gate_fail_round')
+        if (not fail or fail.get('closed_at') is not None or not self.state.get('gate_fail_items')
+                or not self._post_gate_review('EXEC') or self._security_fix_active() or self._host_mode() == 'off'):
+            return False
+        tree = git_snapshot(self.workspace)[0]
+        if self._test_proof(tree):
+            return False
+        records = opv.current_test_records(self, tree, self._is_test_command)
+        if any(row.get('actor', 'operator') == 'operator' for row in records):
+            return False
+        record = records[-1] if records else self._run_host_test(tree, TEST_EVIDENCE_HOLD)
+        sequence = self.state['sequence']
+        if record['exit_code'] == 0 or self._record_inherited(record):
+            self._close_test_failures(sequence, f"coordinator test run {record['id']}: the configured test passed on this tree")
+            return False
+        if self.state['exec_rounds'] >= self.exec_round_limit():
+            return False
+        self._route_host_failure(self._host_failure_findings(record, sequence), sequence)
+        return True
+
     def _gate_report_transition(self, snapshot: str) -> None:
         """Report mode: the gate verdict is reported, never delivered; POLISH-Q runs next."""
         self.state.setdefault('report_progress', {})['gate'] = True
@@ -12692,9 +13023,12 @@ class Coordinator:
             self.round_limit_hold(self._exec_limit_reason())
             return
         advisory = self.nonblocking_open_findings()
+        notes = {item['id']: '\nThe gate recheck found: ' + item['recheck_evidence']
+                 for item in self.state.get('gate_fail_items') or [] if item.get('recheck_evidence')}
         self.state['delivered_review'] = json.dumps({
             'source': 'adversarial-gate', 'status': 'FAIL',
-            'findings': [{'id': row['id'], 'severity': 'HIGH', 'file': row['file'], 'body': row['body']} for row in recorded],
+            'findings': [{'id': row['id'], 'severity': 'HIGH', 'file': row['file'],
+                          'body': row['body'] + notes.get(row['id'], '')} for row in recorded],
             'advisory': self.advisory_rows(advisory),
         }, ensure_ascii=False)
         self.state['next'] = 'author'
@@ -13467,6 +13801,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--auto-exec-rounds', type=int, choices=range(0, MAX_AUTO_EXEC_ROUNDS + 1), default=None, action=StoreExplicit,
                    metavar='N', help=f'EXEC rounds (0-{MAX_AUTO_EXEC_ROUNDS}) the coordinator adds by itself at a round limit while '
                    f'the last author turn closed every earlier blocker (default {DEFAULT_AUTO_EXEC_ROUNDS}; fixed with the run)')
+    p.set_defaults(gate_recheck_explicit=False)
+    p.add_argument('--gate-recheck', choices=['on', 'off'], default=None, action=StoreExplicit,
+                   help="after the review of a gate repair passes, the gate's model checks its FAIL items once "
+                        '(default on; fixed with the run)')
     p.set_defaults(max_exec_rounds_explicit=False)
     p.add_argument('--max-exec-rounds', type=int, default=3, action=StoreExplicit)   # WI-GATE1 R1
     p.set_defaults(max_invocations_explicit=False)
@@ -13567,6 +13905,7 @@ CONFIGURABLE_DESTS = {
     'lifecycle_mode', 'docs_file', 'docs_allowlist', 'skip_quality_polish', 'auto_commit', 'external_delivery',
     'safety_mode', 'quality_writers', 'advisory_fix_round', 'review_focus', 'review_style', 'quality_focus',
     'extra_writable_roots', 'auto_split_rounds', 'auto_exec_rounds', 'usage_context', 'host_tests', 'host_test_max_load',
+    'gate_recheck',
 }
 
 
@@ -14144,7 +14483,7 @@ def status_brief(run_dir: Path, count: int) -> int:
     if written:   # F3
         print('WARNING: ignored executable-config files written by the author: ' + ', '.join(written))
     for summary in (pending_note_summary(state), gate_queue.summary(run_dir, state), *waiver_summary_lines(state),
-                    *round_status_lines(state)):
+                    *round_status_lines(state), *review_report.gate_item_lines(state)):
         if summary: print(summary)
     return 0
 
@@ -14179,7 +14518,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
         try: state = json.loads(saved)
         except ValueError: state = {}
         for summary in (pending_note_summary(state), gate_queue.summary(Path(args.run_dir), state), *waiver_summary_lines(state),
-                        *round_status_lines(state)):
+                        *round_status_lines(state), *review_report.gate_item_lines(state)):
             if summary: print(summary, file=sys.stderr)
         if isinstance(state, dict) and (decision := state.get('fast_plan')):
             print(f"Fast PLAN: {decision['outcome']} ({decision['reason']})", file=sys.stderr)

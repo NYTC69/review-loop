@@ -297,7 +297,7 @@ class ScenarioMatrixRunTests(unittest.TestCase):
                 self.assertEqual(state['phase'], 'EXEC')
 
     def test_matrix_rows_reach_every_exec_review_shadow_and_gate(self):
-        result = self.run_coordinator('--lifecycle-mode', 'off', '--shadow', 'on',
+        result = self.run_coordinator('--lifecycle-mode', 'off', '--shadow', 'on', '--gate-recheck', 'off',
                                       env={'FAKE_GATE_MATRIX_FINDING': 'gap'})
         self.assertIn(tgo.DONE, result.stdout, result.stdout + result.stderr)
         state = self.state()
@@ -412,7 +412,7 @@ class ScenarioMatrixRunTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.run_dir = self.root / name
                 env = {'FAKE_FIRST_PLAN_MATRIX': draft, 'FAKE_GATE_MATRIX_FINDING': 'missing' if name == 'legacy' else name}
-                stopped = self.run_coordinator(*tgo.OFF, '--stop-after-plan', env=env)
+                stopped = self.run_coordinator(*tgo.OFF, '--gate-recheck', 'off', '--stop-after-plan', env=env)
                 self.assertIn(tgo.rc.PLAN_STOP_REASON, stopped.stdout, stopped.stdout + stopped.stderr)
                 if name != 'trivial':
                     for path in (self.run_dir / 'plan.md', self.run_dir / 'context' / 'plan.md'):
@@ -422,7 +422,7 @@ class ScenarioMatrixRunTests(unittest.TestCase):
                     state = self.state()
                     state.pop('round_rules')
                     (self.run_dir / 'state.json').write_text(json.dumps(state))
-                result = self.run_operator_action('resume', *tgo.OFF, '--stop-after-plan', env=env)
+                result = self.run_operator_action('resume', *tgo.OFF, '--gate-recheck', 'off', '--stop-after-plan', env=env)
                 self.assertIn(tgo.DONE, result.stdout, result.stdout + result.stderr)
                 [gate] = tgo.gates(self.state())
                 if name == 'legacy':

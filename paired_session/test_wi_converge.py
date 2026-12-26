@@ -459,7 +459,7 @@ class ConvergeTests(TestCase):
         self.scope()
         security = finding('Routine staging exposes saved prompts', 'security', severity='SECURITY')
         env = {**self.script(shadow_EXEC=[{}, review(security)]), 'FAKE_GATE_BLOCK_ONCE': str(self.root / 'gate-failed')}
-        self.assert_done(self.run_coordinator(*OFF, env=env))
+        self.assert_done(self.run_coordinator(*OFF, '--gate-recheck', 'off', env=env))
         state = self.state()
         self.assertEqual(state['exec_rounds'], 3)
         self.assertEqual(len(self.role_turns('gate')), 1)
@@ -552,7 +552,7 @@ class ConvergeTests(TestCase):
                 env = self.script(gate_EXEC=[{'verdict': 'FAIL', 'fail_items': items, 'criteria': criteria}],
                                   reviewer_EXEC=[{}, review(status='APPROVE', dispositions_by_summary={
                                       '[gate advisory]': {'disposition': 'still_open', 'evidence': 'Keep for later.'}})])
-                self.assert_done(self.run_coordinator(*OFF, env=env))
+                self.assert_done(self.run_coordinator(*OFF, '--gate-recheck', 'off', env=env))
                 [gate] = self.role_turns('gate')
                 self.assertEqual((gate['answer']['verdict'], gate['raw_verdict'], gate['effective_verdict']),
                                  ('FAIL', 'FAIL', effective))
@@ -746,7 +746,7 @@ class ConvergeTests(TestCase):
         co._verify_frozen_role_dispatch()
 
     def test_saved_legacy_pending_shadow_and_gate_fail_resume(self):
-        flags = ('--lifecycle-mode', 'off', '--auto-split-rounds', 'false')
+        flags = ('--lifecycle-mode', 'off', '--auto-split-rounds', 'false', '--gate-recheck', 'off')
         marker = str(self.root / 'gate-failed')
         env = {'FAKE_GATE_BLOCK_ONCE': marker}
         with saved_legacy_policy(rc):

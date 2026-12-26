@@ -269,6 +269,40 @@ def login_status(vendor):
     return 1 if logged_out else 0
 
 
+RECHECK_OPENING = 'You are rechecking the items'
+
+
+def recheck_answer(prompt: str, configured_test: str):
+    """The gate recheck's reply. FAKE_GATE_RECHECK is a comma list, one kind per call (FAKE_GATE_RECHECK_COUNT names the
+    counter file), then 'hold': hold (every item holds), open (item 1 does not), broken (items hold, the repair broke a
+    criterion), observe (items hold, one note), missing (no entry for an item), badcriterion, badevidence, text (not
+    JSON)."""
+    kinds = os.environ.get('FAKE_GATE_RECHECK', 'hold').split(',')
+    index = 0
+    if name := os.environ.get('FAKE_GATE_RECHECK_COUNT'):
+        counter = Path(name)
+        index = int(counter.read_text()) if counter.exists() else 0
+        counter.write_text(str(index + 1))
+    kind = kinds[index] if index < len(kinds) else 'hold'
+    if kind == 'text':
+        return 'I checked the items.'
+    numbers = [int(line[5:]) for line in prompt.partition('The items:\n')[2].splitlines()
+               if line.startswith('Item ') and line[5:].isdigit()]
+    items = [{'number': number, 'holds': not (kind == 'open' and number == 1),
+              'evidence': 'sum_ints.py:1 still accepts bool' if kind == 'open' and number == 1 else 'sum_ints.py:1'}
+             for number in numbers]
+    broken = [{'basis': 'criterion', 'criterion': 'the error message names the argument', 'blocking_class': '',
+               'evidence': 'sum_ints.py:2 lost the name', 'smallest_change': 'name the argument',
+               'proof': 'the message holds the name'}] if kind == 'broken' else []
+    if kind in ('badcriterion', 'badevidence'):   # a broken row whose required field is not a string
+        broken = [{'basis': 'criterion', 'criterion': 7 if kind == 'badcriterion' else 'names the argument',
+                   'blocking_class': '', 'evidence': {'line': 2} if kind == 'badevidence' else 'sum_ints.py:2',
+                   'smallest_change': 'name it', 'proof': 'named'}]
+    return {'items': items[1:] if kind == 'missing' else items, 'broken': broken,
+            'observations': ['a helper could be shorter'] if kind == 'observe' else [],
+            'self_run_evidence': [{'command': configured_test}]}
+
+
 def main():
     args = sys.argv[1:]
     if args in (['login', 'status'], ['auth', 'status']):
@@ -463,6 +497,8 @@ def main():
                     module.write_text(module.read_text() + f'# {seen.group(1)}\n')   # WI-GATE1: one new tree per rejection
             if os.environ.get('FAKE_AUTHOR_WRITE_NEW_TREE'):
                 module.write_text(module.read_text() + '# resumed author output\n')
+            if os.environ.get('FAKE_AUTHOR_UNIQUE_TREE'):   # another tree after every author turn
+                module.write_text(module.read_text() + f'# output {uuid.uuid4().hex}\n')
             if 'docs entry still wrong' in prompt:   # worktree-lifecycle: the EXEC author fixes a DOCS-owned entry
                 changelog = Path.cwd() / 'CHANGELOG.md'
                 changelog.write_text(changelog.read_text() + '# corrected entry\n')
@@ -596,6 +632,11 @@ def main():
                   {'status': 'HOLD', 'body': 'Fake finisher held.'} if os.environ.get('FAKE_FINISH_HOLD') else
                   {'status': 'READY', 'body': 'Checked readiness; ' + ('fixed a defect.' if
                    os.environ.get('FAKE_FINISH_WRITE') else 'nothing needed changing.')})
+    elif prompt.startswith(RECHECK_OPENING):
+        configured_test = (prompt.split('Run this test command exactly as written in one Bash call: ', 1)[1].splitlines()[0]
+                           if 'Run this test command exactly as written' in prompt else 'git status --short')
+        answer = recheck_answer(prompt, configured_test)
+        command_events = [{'command': configured_test, 'exit_code': 0, 'output': 'OK'}] if vendor == 'codex' else None
     elif prompt.startswith('You are an adversarial reviewer'):
         configured_test = (prompt.split('Run this test command exactly as written in one Bash call: ', 1)[1].splitlines()[0]
                            if 'Run this test command exactly as written' in prompt else 'git status --short')   # LG2-b2: no-test
@@ -995,8 +1036,10 @@ def main():
                                         if os.environ.get('FAKE_REVIEW_HOLD_EVIDENCE') else [])}
     if 'Role: persistent' not in prompt:
         role = ('gate' if prompt.startswith('You are an adversarial reviewer') else
+                'recheck' if prompt.startswith(RECHECK_OPENING) else
                 'shadow' if 'Role: shadow,' in prompt else 'reviewer')
-        answer['verified_claims'] = [{'claim': 'Checked existing source contract', 'file': 'tracked.txt', 'line': 1}]
+        if isinstance(answer, dict):
+            answer['verified_claims'] = [{'claim': 'Checked existing source contract', 'file': 'tracked.txt', 'line': 1}]
         if (os.environ.get('FAKE_EMPTY_CLAIMS') == role and
                 ('Evidence contract retry:' not in prompt or os.environ.get('FAKE_ALWAYS_EMPTY_CLAIMS'))):
             answer['verified_claims'] = []

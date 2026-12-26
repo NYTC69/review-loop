@@ -52,7 +52,8 @@ def refuse_saved(state, args):
 def reviewed_turns(turns):
     """The last error-free EXEC reviewer and gate turns; their snapshot_before is the tree they inspected."""
     return tuple(next((turn for turn in reversed(turns)
-                       if turn.get('role') == role and turn.get('phase') == 'EXEC' and not turn.get('error')), {})
+                       if turn.get('role') == role and turn.get('phase') == 'EXEC' and not turn.get('error')
+                       and not turn.get('gate_recheck')), {})
                  for role in ('reviewer', 'gate'))
 
 
@@ -380,5 +381,7 @@ def latest_review_fields(row: dict) -> dict:
 def delivered_findings(source, rows):
     """The delivered review for an author repair turn (same shape as the gate's)."""
     fields = ('id', 'severity', 'file', 'summary', 'failure_scenario')
-    findings = [{**{key: row.get(key, '') for key in fields}, **latest_review_fields(row)} for row in rows]
+    findings = [{**{key: row.get(key, '') for key in fields}, **latest_review_fields(row),
+                 **({'body': row.get('body', '')} if row.get('source') == 'adversarial-gate' else {})}   # the item in full
+                for row in rows]
     return json.dumps({'source': source, 'status': 'REVISE', 'findings': findings}, ensure_ascii=False)
