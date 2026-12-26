@@ -31,16 +31,19 @@ class Field25Tests(unittest.TestCase):
         self.assertIn('2 untracked file(s) in the review scope: .compass/CHECKPOINT.md, sum_ints.py', done.stdout)
         self.assertIn('add it to .gitignore or remove it, then start a new run', done.stdout)
         self.assertEqual(self.state()['review_only']['untracked_at_start'], ['.compass/CHECKPOINT.md', 'sum_ints.py'])
-        bare = self.command('--review-only', '--skip-probe', '--reason', 'looks good')
-        bare[2] = 'accept'
-        refused = self.run_cli(bare)
+        unreasoned = self.command('--review-only', '--skip-probe')
+        unreasoned[2] = 'accept'
+        refused = self.run_cli(unreasoned)
         self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
         self.assertIn('intent is stale or missing: accept needs --expect', refused.stdout)
+        self.assertIn('or accept in one step: ', refused.stdout)
+        two_step = json.loads(self.run_cli([*unreasoned, '--intent-only']).stdout)['next_command']
+        self.assertIn('run: ' + two_step, refused.stdout)   # the refusal names the same command
+        bare = [*unreasoned, '--reason', 'looks good']
         issued = self.run_cli([*bare, '--intent-only'])
         self.assertEqual(issued.returncode, 0, issued.stdout + issued.stderr)
         intent = json.loads(issued.stdout)
         self.assertIn('NEXT: ' + intent['next_command'], issued.stderr)
-        self.assertIn('run: ' + intent['next_command'], refused.stdout)   # the bare refusal names the same command
         argv = shlex.split(intent['next_command'])
         self.assertEqual((argv[-2:], '--intent-only' in argv, argv[argv.index('--reason') + 1]),
                          (['--expect', intent['digest']], False, 'looks good'))

@@ -175,7 +175,8 @@ legacy workflow was removed in v2.13.0.
 
 Operator commands (`accept`, `reject`, `withdraw-findings`) follow the shared
 entry contract: pass the action, `--run-dir` and its own arguments only. At DONE, apply its default acceptance rule (accept after the reviewer's approval
-and the gate's pass, and report it) and its exceptions. Run `withdraw-findings` only on the user's explicit decision
+and the gate's pass, and report it) and its exceptions. Accepting takes one command,
+`accept --run-dir RUN --reason TEXT`; two steps remain only when it names something left to decide. Run `withdraw-findings` only on the user's explicit decision
 naming the findings and a nonempty reason, never on the host's own judgment or
 in handsfree mode. Issue `--intent-only --finding ID --reason TEXT` first
 (repeat `--finding` for each named id), show the digest, then submit the same

@@ -17,6 +17,8 @@ At DONE, after the EXEC reviewer's approval and the gate's pass, the agent accep
 It waits for your decision on changes affecting production, production database data, user assets or payments,
 and when you asked for manual sign-off. It may raise the call cap and create a dedicated worktree without asking,
 and reports both.
+Accepting takes one command, `accept --run-dir RUN --reason TEXT`; two steps (`--intent-only`, then `--expect`) remain only
+when a waived test has no passing result for the approved tree or a blocking finding is still open.
 `accept` prints four short answers for the owner from the top of `delivery-report.md`; pass them on completely, putting lines that are
 not in the user's language into it. A problem
 found after the delivery is recorded with `paired-session missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none`.

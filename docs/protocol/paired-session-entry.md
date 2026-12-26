@@ -159,7 +159,7 @@ cover the shared threshold and backlog at acceptance. Delivery plans use the
 
 Every command on an existing run takes the action, `--run-dir` and the action's own
 arguments, for example `resume --run-dir RUN` or
-`accept --run-dir RUN --reason TEXT --intent-only`. The workspace, the work item and
+`accept --run-dir RUN --reason TEXT`. The workspace, the work item and
 every other option come from the saved run, and a profile (the operator's or the
 workspace's) neither changes nor refuses anything. An option given on the command line
 behaves as before; a `--workspace` or `--workitem` other than the recorded one is refused.
@@ -337,7 +337,7 @@ For entries other than review-pr, when the user selects the stop-after-gate rout
 The removed `--adversarial-gate off`, `--override-rejection`, `--accept-unverified-claude-author` and
 `--accept-probe-skip` options are refused; `--accept-unverified-codex-cli` prints a NOTE and is ignored.
 
-For an operator-requested uncommitted acceptance, pass `--auto-commit false` on both the intent request and its matching accept command.
+For an operator-requested uncommitted acceptance, pass `--auto-commit false` on the `accept` command (with the two steps, on both).
 
 Use the enabled gate, and `resume --add-rounds N` or `note --scope-change` at HOLD.
 `--lifecycle-mode off` is the supported stop-after-gate route: PLAN -> EXEC -> GATE -> DONE (acceptance pending). The operator then handles FINISH, POLISH-Q, docs, security review and merging. Accept never commits on this route: it hands back the uncommitted tree. New runs default to `on` (the full lifecycle); CLI, operator/workspace profiles and Python entry points may select `off`, and saved off runs resume, accept, reject, note and abort normally.
@@ -440,14 +440,16 @@ acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
 - For any other DONE run (an exception above, or no reviewer approval and gate PASS), offer `accept` or `reject`
   and wait for the user's decision; under handsfree leave it pending. Never reject or withdraw findings under handsfree.
 - For default acceptance, give the reviewer and gate verdicts as the `--reason TEXT`. For explicit
-  acceptance, use the user's reason if supplied. Run `accept --intent-only`, show the digest, then run
-  `accept --expect <digest>` with the same reason arguments. Relay its `COMMIT:`
+  acceptance, use the user's reason if supplied. Run `accept --reason TEXT`: it accepts in one step. Relay its `COMMIT:`
   (the local commit, never pushed) or `UNCOMMITTED:` (the files to commit
   yourself) line verbatim, and show the delivery report named by its
   `REPORT:` line (`RUN_DIR/delivery-report.md`, written only at ACCEPTED).
   `accept` prints the report's four answers for the owner (`## 做成了什么`, `## 审查抓到并修好了什么`,
   `## 还剩什么`, `## 要你做什么`) before its last line; pass them on completely. Open problems in `## 还剩什么` and
   `## 要你做什么` keep the reviewer's words, which are English: put every line that is not in the user's language into it.
+- Two steps remain only when something is left to decide: a waived test without a passing result for the approved tree,
+  or an open finding of a blocking severity and category. Then `accept --reason TEXT` accepts nothing, names what is open
+  and prints the command that shows the intent; to accept, run `accept --expect <digest>` with the same reason arguments.
 - When a problem shows up after a delivery, record it on that run:
   `missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none` (the stage that should have seen it;
   `late` is a step after the gate, `none` means no stage could have).

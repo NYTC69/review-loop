@@ -5606,8 +5606,12 @@ class Coordinator:
             fix = 'resume --retry-uncertain'   # resume returns early on DONE
             raise ValueError(f"accept refused: CLI turn {turn.get('sequence', '?')} is active or uncertain; settle it first "
                              f'({fix} once its process group is gone) or abort')
+        one_step = (self.state.get('status') == 'DONE' and bool((self.args.reason or '').strip())   # one command: the intent is
+                    and self.args.expect is None and not self.args.override_rejection)   # computed here, under this lease
+        if one_step:
+            self._refuse_open_decisions()
         if worktree_lifecycle.is_worktree(self.state):   # W3b DELIVERY; no accept may skip FINISH-SECURITY
-            return self._worktree_accept()
+            return self._worktree_accept(one_step)
         if self.state.get('status') == 'ACCEPTED' and not self.args.override_rejection:
             return 'ACCEPTED'
         if self.state.get('status') != 'DONE' and not (
@@ -5615,7 +5619,8 @@ class Coordinator:
                 (self.state.get('terminal_hold_kind') == 'rejection_limit' or self.args.override_rejection)):
             raise ValueError('accept requires a DONE run')
         record = {'author': 'operator', 'timestamp': datetime.now().astimezone().isoformat(),
-              'intent': self.operator_intent('accept', None, None, self.args.expect, not self.args.override_rejection),
+              'intent': self.operator_intent('accept', None, None, self.args.expect,
+                                             not (self.args.override_rejection or one_step)),
                   'accepted_state': self.state['status'], 'acceptance_state': 'ACCEPTED'}
         record.update(reason=self.args.reason, override_rejection=self.args.override_rejection,
                       rationale=self.state.get('rejected_tree_hold', {}).get('rationale_evidence'))
@@ -5660,9 +5665,28 @@ class Coordinator:
         self._progress_terminal('ACCEPTED')
         return 'ACCEPTED'
 
-    def _worktree_accept(self) -> str:
-        """W3b DELIVERY (doc 6, D-1): the operator accepts a W DONE with --expect over an intent that also binds the
-        stage receipts. auto_commit (frozen; default false, true for review-only) decides whether a local commit is made; external
+    def _refuse_open_decisions(self) -> None:
+        """One-step accept only when nothing is left to decide: no waived test of the approved tree that still lacks a passing
+        result, and no open finding of a blocking severity and category, wherever it was found. Reads the saved state only."""
+        evidence = waived_test_evidence(self.state)
+        rows = [f"waived test {row['id']} without a passing result: {waiver['test_command']}"
+                for row in self.state.get('operator_rulings') or [] if (waiver := row.get('test_waiver'))
+                and waiver['tree_sha256'] == self.state.get('approved_snapshot') and not evidence[row['id']]]
+        rows += [f"finding {row['id']} {row.get('severity')} {row.get('category') or ''}: {row.get('summary', '')}"
+                 for row in self.open_findings() if blocks_by_severity(row)]
+        if not rows:
+            return
+        show = saved_command(self.run_dir, 'accept', '--reason', self.args.reason,
+                             *command_args(list(getattr(self.args, 'raw_argv', None) or []), ('--auto-commit',)),
+                             *call_profile_args(self.args), '--intent-only')
+        lines = [' '.join(leak_scan.redact(row).split())[:200] for row in rows[:5]]
+        more = [f'and {len(rows) - 5} more'] if len(rows) > 5 else []
+        raise ValueError('\n'.join(['nothing was accepted: something is left to decide', *lines, *more,
+                                    f'to see the intent of this accept, run: {show}']))
+
+    def _worktree_accept(self, one_step: bool = False) -> str:
+        """W3b DELIVERY (doc 6, D-1): the operator accepts a W DONE over an intent (shown first and named by --expect, or
+        computed here when nothing is left to decide) that also binds the stage receipts. auto_commit (frozen; default false, true for review-only) decides whether a local commit is made; external
         delivery is refused (D8), and no held tree is accepted (no --override-rejection)."""
         if self.state.get('status') == 'ACCEPTED':
             return 'ACCEPTED'
@@ -5679,10 +5703,13 @@ class Coordinator:
         receipts = hashlib.sha256(json.dumps(life['receipts'], sort_keys=True).encode()).hexdigest()
         if journal and self.accept_without_commit:
             raise ValueError('a journaled commit delivery must finish with its original accept intent')
-        if journal and self.args.expect == journal['intent']['digest'] and life.get('stage') == 'DONE' and (
+        if journal and (one_step or self.args.expect == journal['intent']['digest']) and life.get('stage') == 'DONE' and (
                 self.state.get('status') in ('DONE', 'HOLD')) and (   # never ABORTED: a superseded run stays superseded
                 journal['intent'].get('receipts_sha256') == receipts) and not self.state.get('scope_change_intent'):
             intent = journal['intent']   # a replay of a journaled commit (HEAD may already be the commit)
+            if one_step and hashlib.sha256(self.args.reason.encode()).hexdigest() != intent['payload_sha256']:
+                raise ValueError('a journaled commit delivery must finish with its original reason: run the interrupted accept '
+                                 'again with the same --reason')   # the record's reason is the one its intent binds
             digest, current = git_snapshot(self.workspace)
             scoped_commit = bool((self.state.get('replan') or {}).get('scope') and self._head_commit() == journal['commit'])
             expected_files = {name: value for name, value in intent['tree_snapshot'] if value != 'missing'}
@@ -5699,7 +5726,7 @@ class Coordinator:
                 keylog.append_driver(self.run_dir, self.args.action)
                 return self.hold(f'HEAD moved since the run started ({life["parent"][:12]} -> {str(head)[:12]}); restore '
                                  'HEAD and the approved tree and resume (SECURITY runs again), or abort')
-            intent = self.operator_intent('accept', None, None, self.args.expect, True)
+            intent = self.operator_intent('accept', None, None, self.args.expect, not one_step)
             journal = None
         commit = config.get('auto_commit') and not self.accept_without_commit
         untracked = self._git_names(['ls-files', '-z', '--others', '--exclude-standard']) if commit else []
@@ -5987,8 +6014,12 @@ class Coordinator:
             raise ValueError('override requires HOLD rejected-tree or a round-limit HOLD, unchanged held tree, and non-empty --reason')
         if not override and action != 'withdraw-findings': self.refuse_rejected_tree(stale_done=not replaying_backlog)
         if required and not expected:   # FIELD-25: name the full next command, digest filled in
-            raise ValueError(f'intent is stale or missing: {action} needs --expect with the digest of {action} --intent-only; '
-                             f'to {action} the run as it is now, run: {self.next_intent_command(data["digest"], action)}')
+            message = (f'intent is stale or missing: {action} needs --expect with the digest of {action} --intent-only; '
+                       f'to {action} the run as it is now, run: {self.next_intent_command(data["digest"], action)}')
+            if action == 'accept' and not (self.args.reason or '').strip():
+                auto = command_args(list(getattr(self.args, 'raw_argv', None) or []), ('--auto-commit',))
+                message += '\nor accept in one step: ' + self._operator_command('accept', '--reason', '<why you accept>', *auto)
+            raise ValueError(message)
         if required and expected != data['digest']: raise ValueError('intent is stale or missing')
         return {**data, 'tree_snapshot': tree_snapshot}
     def next_intent_command(self, digest: str, action: str) -> str:
@@ -13997,7 +14028,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--accept-unverified-codex-cli', action='store_true', help=argparse.SUPPRESS)   # removed in v3.7.0: a NOTE and no-op (CODEX_CLI_WAIVER_NOTE)
     p.add_argument('--accept-unverified-claude-author', action='store_true', help=argparse.SUPPRESS)   # removed in v3.7.0 (refuse_removed_options)
     p.add_argument('--accept-probe-skip', action='store_true', help=argparse.SUPPRESS)
-    p.add_argument('--reason', help='operator reason for acceptance or withdraw-findings')
+    p.add_argument('--reason', help='operator reason for acceptance or withdraw-findings; accept with a reason and without --expect accepts a DONE run in one step')
     p.add_argument('--text', help='operator note text for note or reject, including --scope-change; for missed, the problem')   # V325-NOTE
     p.add_argument('--stage', choices=tuple(MISSED_STAGES),
                    help='missed: the stage that should have seen the problem; none: no stage could have')
@@ -14011,7 +14042,7 @@ def parser() -> argparse.ArgumentParser:
     av.add_argument('--log-sha256', help='sha256 of that log; a mismatch is refused')
     av.add_argument('--note', help='non-empty operator note')
     p.add_argument('--finding', action='append', help='withdraw-findings: open finding ID; repeat to withdraw several at DONE (acceptance pending), PLAN/EXEC round-limit HOLD or rejected-tree HOLD, or a test-failure row at a test-evidence stop; omit it at a test-evidence stop with no such row open to waive the configured test for this tree; requires --reason and intent/--expect')
-    p.add_argument('--expect', help='operator intent digest required by accept/reject/withdraw-findings')
+    p.add_argument('--expect', help='operator intent digest required by reject/withdraw-findings, and by accept when something is left to decide')
     p.add_argument('--intent-only', action='store_true', help='print an operator intent for confirmation')
     p.add_argument('--replan', action='store_true', help='replace the plan of this parked run and require fresh review')
     p.add_argument('--include-path', action='append', default=[], help='existing changed file to include on the new Git base (repeatable)')

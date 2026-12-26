@@ -308,6 +308,8 @@ A review-pr run follows EXEC review, shadow, GATE, POLISH-Q and SECURITY to REPO
 
 A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and says why). Nothing is delivered at DONE:
 - **accept** — at DONE, after the EXEC reviewer's approval and the gate's pass, the agent accepts by itself and reports it.
+  It takes one command, `accept --run-dir RUN --reason TEXT`. Two steps (`--intent-only`, then `--expect <digest>`) remain
+  only when a waived test has no passing result for the approved tree or a blocking finding is still open.
   It waits for your decision on anything affecting production, production database data, user assets or payments,
   and when you asked for manual sign-off. It may raise the call cap and create a dedicated worktree without asking,
   and reports both. Lifecycle on requires SECURITY to pass; lifecycle off stops after the gate. It shows the delivery

@@ -456,7 +456,7 @@ with its exits: rename or remove the file and resume, or abort. Such a file over
 A file that passes through a Git filter, for example Git LFS, or an end-of-line conversion counts as changed.
 DOCS records supported changes and observed results. Final review, security and commit facts belong to the delivery report.
 Nonexistent test, check or result claims by any author are also at least MAJOR.
-Other pre-existing inaccuracies use normal severity judgment. `accept --expect` on a W DONE accepts it without touching refs or
+Other pre-existing inaccuracies use normal severity judgment. `accept` on a W DONE accepts it without touching refs or
 the index, or with an operator `auto_commit: true` makes one hook-free local
 commit of exactly the accepted tree (never a push; `auto_commit` defaults to
 true for a `--review-only` W run and to false otherwise, and an explicit CLI or
@@ -1329,7 +1329,13 @@ role prompts drop the statement; the ruling itself stays. Until the next `resume
 still asks for a host run or a waiver, while the command output and the status summary say that plain `resume` is enough. Withdrawing a
 `test-failure` row in any other allowed state waives nothing. Report mode has no waiver.
 
-Before accepting or rejecting, request an operator intent for the exact action.
+`accept --reason TEXT` accepts a DONE run in one step: it computes the operator intent itself, under the run's leases,
+and prints no preview. Two steps remain when something is left to decide, which is one of two things: a waived test without
+a passing result for the approved tree, or an open finding of a blocking severity and category, wherever it was found. Then
+the one step accepts nothing, names what is open (at most five lines), prints the command that shows the intent and exits
+with 2. Other open findings do not stop it. A one step that was interrupted after its commit was journaled finishes only
+with the same `--reason`. Before rejecting, and before accepting in two steps, request an operator intent
+for the exact action.
 It prints the digest and bound run/item, worktree, DONE-approved snapshot, HEAD,
 index, state and rejection text hashes; accept refuses a changed approved tree,
 and the mutation rechecks the intent under both leases. `resume --polish` was
@@ -1337,15 +1343,16 @@ removed in 3.0.0; the option remains parsed only to refuse it. Lifecycle EXEC re
 after writes remains in place.
 
 ```sh
-bin/paired-session accept --intent-only --run-dir "$RUN"
-bin/paired-session accept --run-dir "$RUN" --expect <digest>
+bin/paired-session accept --run-dir "$RUN" --reason 'reviewer APPROVE, gate PASS'
+bin/paired-session accept --intent-only --run-dir "$RUN" --reason 'why it is accepted'
+bin/paired-session accept --run-dir "$RUN" --reason 'why it is accepted' --expect <digest>
 bin/paired-session reject --intent-only --run-dir "$RUN" --text 'Recheck this detail.'
 bin/paired-session reject --run-dir "$RUN" --text 'Recheck this detail.' --expect <digest>
 ```
 
 `accept --reason TEXT` records the operator's acceptance reason; the intent
-digest covers it, so give the same `--reason` to `accept --intent-only` and to
-`accept`. `accept` refuses `--text` and `--file` (they belong to `reject` and
+digest covers it, so in two steps give the same `--reason` to `accept --intent-only` and to
+`accept --expect`. An `accept` with neither a reason nor `--expect` is refused. `accept` refuses `--text` and `--file` (they belong to `reject` and
 `note`). `accept` also refuses while a CLI turn is active or uncertain: once its process group is gone,
 settle it with `resume --retry-uncertain` (a probe turn saved by an earlier release too; a DONE run stays DONE),
 or abort.
@@ -1364,7 +1371,7 @@ before review. Status includes the author's rationale, truncated to 2,000 charac
 and a pointer to that author receipt. The operator may add `note` guidance, change
 the workspace and resume a new author ingest, or start a scope-change successor.
 After the rejection limit, such an author ingest is reviewed again before DONE, on every route (the gate ran once).
-Ordinary accept/reject require `--expect`; acceptance requires DONE.
+Reject requires `--expect`, and so does an accept that has something left to decide or no reason; acceptance requires DONE.
 Rejection's login pre-flight checks the bound binaries with the run's saved gate prompt.
 Retry-uncertain with no receipt follows plain resume; a fresh author ingest is required for rejected trees.
 
@@ -1568,7 +1575,7 @@ before the run, leaving conflicts in the worktree; the author only edits files.
 Ordinary runs with lifecycle on or off do not refuse `MERGE_HEAD` and can accept
 the resulting tree with `--auto-commit false`; acceptance leaves the index and
 merge state for the operator to stage and complete the merge afterwards.
-At acceptance, pass `--auto-commit false` on both `--intent-only` and `--expect` to leave a committing run uncommitted. The intent binds this choice. A commit already journaled must finish its original replay.
+At acceptance, pass `--auto-commit false` to leave a committing run uncommitted (in two steps, on both `--intent-only` and `--expect`). The intent binds this choice. A commit already journaled must finish its original replay.
 
 In an ordinary lifecycle-on run (lifecycle off never commits), an explicit `--auto-commit true` refuses an index that differs
 from HEAD; every auto-commit is a single-parent commit and would drop the merge
