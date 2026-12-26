@@ -8,8 +8,6 @@
 
 Year-end review 2026-12-25, approved by the owner; its P1 items are shipped. Evidence: `.compass/results/2026-12-25_yearend-feedback/` (local).
 
-- WI-LATE-STAGES — drop pr-test-analyzer, python-reviewer and the docs review from the default stages; leftovers stay in the report instead of the repository's BACKLOG.md. (added 2026-12-25)
-  - Blocking categories are reported whatever their severity. A changelog is written only where one exists. SECURITY stays.
 - WI-PLAN-QUESTIONS — PLAN review asks for a simpler design and for the source of each unusual requirement; at most one question to the operator, no extra round. (added 2026-12-25)
   - First a two-week trial through `review_focus` in two repositories, without code.
 - WI-ONE-COMMAND — after `run`, later commands need only `--run-dir`; `wait` returns at a decision with at most ten lines; accept in one step. (added 2026-12-25)
@@ -24,7 +22,6 @@ Year-end review 2026-12-25, approved by the owner; its P1 items are shipped. Evi
 
 - Host test gaps left by WI-HOST-TESTS. (added 2026-12-26)
   - With `auto_split_rounds` on, a host test that fails at the split sends the author only that failure, not the other open blockers; a gate PASS whose own sandbox failed the test still stops for the operator.
-  - After the last docs review that asks for changes, the tree goes on to SECURITY without passing test evidence and without a note.
 - Operator controls follow-ups (poker-news-bot run d96cf0be, poker-tools run f618f99c, WI-OPQUEUE, WI-TEWITHDRAW). (added 2026-12-12, updated 2026-12-15)
   - `abort` ignores other explicit settings such as --max-plan-rounds without changing a later resume.
   - Waiver drift check: the gate can still dispatch on a changed tree when only the shadow relied on the waiver and the workspace changes during a gate quota wait (`_refuse_waiver_drift` checks only the reviewer receipt).
@@ -44,8 +41,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-NO-FALSE-STOPS — a check that only saw another process's change is a note (global config, new variable names, links in the temp folder, a tree change during PLAN, missing `.gitignore` patterns); the call cap is 45; the session accepts after the reviewer and the gate; `evidence_guard.py` and `author_write_guard.py` are gone.~~ (closed 2026-12-26, v3.32.0)
 - ~~WI-WORD-SCAN — the search for review-history words is gone: work items, notes, reasons, plans, code and logs are no longer refused, held or sent back for a rewrite; the shadow and the gate stay fresh, and this run's own finding numbers are masked in their prompts; `--fresh-for` and `history-scan-subject` only print a note.~~ (closed 2026-12-26, v3.33.0)
 - ~~WI-GATE-RECHECK — after the review of a gate repair passes, the gate's model checks once whether the items it failed hold and whether the repair broke something; the reports say how each gate item ended; the format of the plan no longer fails a delivery (`gate_recheck` on or off).~~ (closed 2026-12-26, v3.34.0)
 - ~~WI-WAITING-LIST — `scripts/list_runs.py [--json] [--days N] [PATH ...]` lists, over all repositories, the runs that are stopped or wait for acceptance, the accepted ones that are not on main, and those in work.~~ (closed 2026-12-26, v3.35.0)
 - ~~WI-REAL-DATA-REHEARSAL — `scripts/rehearse_saved_runs.py` runs `status` or `abort` of a candidate on copies of real saved runs before a release that changes stored data.~~ (closed 2026-12-26, v3.35.0)
+- ~~WI-LATE-STAGES — delivery runs start neither pr-test-analyzer nor python-reviewer and no docs review; DONE needs a passing test result of the final tree; accept writes only findings that need the owner's decision into BACKLOG.md.~~ (closed 2026-12-26, v3.36.0)
