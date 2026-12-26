@@ -20,7 +20,7 @@
 # run start, so each root must stay in place until the run ends.
 # Profile key host_tests (paired-session.json or --config, not this file; default "auto"; --host-tests): "auto" lets the
 # coordinator run your configured test command on the host, outside the role sandboxes, when a role would approve a tree
-# without a passing run or a gate repair is about to be reviewed; "only" makes it the only runner; "off" keeps the pre-3.30.0 behaviour. Profile key
+# without a passing run, a gate repair is about to be reviewed or the final tree has no passing run before the security review; "only" makes it the only runner; "off" keeps the pre-3.30.0 behaviour. Profile key
 # host_test_max_load (operator --config only): wait while the one-minute load average is above this number.
 # Profile key gate_recheck (paired-session.json or --config, not this file; default "on"; --gate-recheck): after a gate
 # FAIL, when the review of the repair passes, the gate's model checks its failed items once; "off" skips that turn.
@@ -42,7 +42,7 @@
                                 # accepted change uncommitted (with lifecycle on: normally one local commit at accept, never a push);
                                 # lifecycle off stops after the gate; acceptance returns the uncommitted tree;
                                 # main pipeline: not applied (true prints a warning; the operator profile decides)
-# docs_file: CHANGELOG.md       # --docs-file; "" skips the docs entry
+# docs_file: CHANGELOG.md       # --docs-file; entry only when the file exists; "" skips it
 # handsfree: false              # true: a stage A question fails the entry; reject/withdraw-findings are never run
 
 # Project-specific review priorities (--review-focus), frozen at run start, for the reviewer, the shadow and the gate.

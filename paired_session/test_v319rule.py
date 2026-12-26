@@ -104,39 +104,8 @@ class RulePlacementTests(unittest.TestCase):
         self.assertEqual(prompt, base.replace('gets 3600000 for a long command.', 'gets 6600000 for a long command.'))
 
 
-class DocsReviewCauseTests(unittest.TestCase):
-    locals().update({name: getattr(trc.RealCoordinatorTests, name) for name in twl._HELPERS})
-    prepare = cap.DispatchBudgetTests.prepare
-    PREFIX = 'DOCS reviewer did not observe a successful run of the configured test command'
-
-    def docs_hold(self, row):
-        co = self.prepare()
-        co.args.test_command = 'python3 -m unittest'
-        tree = rc.git_snapshot(self.workspace)[0]
-        answer = {'status': 'APPROVE', 'full_review': [], 'observed_commands': [{'command': co.args.test_command, **row}]}
-
-        def invoke(role, phase, prompt, schema, fresh=False):
-            co.state['turns'].append({'sequence': 99, 'role': role, 'phase': phase, 'snapshot_before': tree})
-            return {'sequence': 99, 'answer': answer}
-        with patch.object(co, 'invoke', side_effect=invoke), patch.object(co, 'materialize_review_context'), \
-                patch.object(co, '_docs_budget'), self.assertRaises(RuntimeError) as caught:
-            co._docs_review_turn(tree, ['docs/guide.md'])
-        return str(caught.exception)
-
-    def test_command_tool_timeout_is_named_like_the_exec_approval_hold(self):
-        reason = self.docs_hold({'exit_code': -1, 'error': True, 'output': TIMEOUT_OUTPUT,
-                                 'source': 'Bash tool_use/tool_result'})
-        self.assertEqual(reason, self.PREFIX + " (the command timed out after 10m 0s in the role's command tool)"
-                         '; resume reviews again')
-
-    def test_unfinished_and_failed_runs_keep_their_reasons(self):
-        self.assertEqual(self.docs_hold({'exit_code': None, 'output': '', 'source': 'item.started'}),
-                         self.PREFIX + ' (the configured test was not observed to completion: no exit status when the turn '
-                         'ended); resume reviews again')
-        self.assertEqual(self.docs_hold({'exit_code': 1, 'output': 'FAILED (failures=1)\n', 'source': 'item.completed'}),
-                         self.PREFIX + '; resume reviews again')
-
-    def test_shared_cause_matches_both_holds(self):
+class TestShortfallCauseTests(unittest.TestCase):
+    def test_only_the_configured_command_names_a_cause(self):
         configured = 'python3 -m unittest'
         timed_out = {'command': configured, 'exit_code': -1, 'error': True, 'output': TIMEOUT_OUTPUT,
                      'source': 'Bash tool_use/tool_result'}

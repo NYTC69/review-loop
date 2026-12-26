@@ -1,5 +1,121 @@
 # Changelog
 
+### v3.36.0：门审之后只保留能查出交付问题的步骤
+
+- 交付和 `--review-only` 运行的 POLISH-Q 不再启动 `pr-test-analyzer` 和 `python-reviewer`；report 运行保留全部 aspect 和 agent，`agents/*.md` 未改。
+- 交付运行的专项评审只报告正确性、数据丢失、安全、资金问题（不论严重级别）；风格、命名、注释、缺测试、重构建议不再报告。路由规则不变。
+- 取消文档评审：docs writer 之后直接进入 SECURITY；写权限、回滚和 HEAD/分支/索引保护不变，只改文档的修复短路径同样如此。DOCS 阶段上限由 7（按驳回最多 10）降为 4（最多 6）。
+- 到达 DONE 的树必须有配置测试的通过结果（通过、只失败在声明的已知失败上，或报告中写明的操作者豁免）：开启主机测试时由协调器在安全评审前运行，失败交给作者；`--host-tests off` 时由安全评审员运行；都没有则停在 `SECURITY: no passing result of the configured test on the final tree`，处理方式与 EXEC 缺测试结果相同。
+- changelog 条目只写入已存在的配置文件；不存在时不创建，打印一条 NOTE。
+- accept 只把需要你决定的发现写入 `BACKLOG.md` 的 `## P1`（自动拆分的后续项照旧写入）；其余保留在 run 的 `backlog.md`，交付报告按来源逐条列出，且不为它们创建或改动 `BACKLOG.md`。
+- 旧版本保存的运行直接 `resume`：待执行的文档评审和两个已取消的专项评审跳过，其未关闭发现留在报告里、不再阻断。
+- 不新增设置。
+- 删除的测试（原因：只覆盖已取消的步骤）：
+    - `test_worktree_lifecycle`：`test_a_docs_review_without_the_retest_holds_and_resume_reviews_again`、`test_a_docs_finding_goes_to_the_docs_writer_not_the_exec_author`、`test_docs_review_verdicts_follow_the_ledger_blocking_rule`（辅助 `docs_review_with`）、`test_the_docs_budget_caps_writer_and_review_dispatches`、`test_a_docs_review_revise_goes_to_the_docs_writer_then_only_the_docs_review_and_security`、`test_an_unresolved_docs_row_goes_back_to_the_docs_writer_without_an_exec_round`、`test_a_docs_revise_at_the_exec_round_limit_needs_no_extension`、`test_the_docs_reviewer_disposes_its_open_rows`（辅助 `docs_review_owned`）。
+    - `test_wi_postgate`：`test_docs_spends_its_budget_and_moves_on_with_the_leftover_rows`、`test_a_docs_writer_runs_only_with_room_for_its_review`、`test_docs_security_finding_reaches_its_owning_reviewer`、`test_spent_review_only_and_skipped_writer_routes`、`test_a_budget_spent_after_a_writer_keeps_the_rollback_and_carried_records`。
+    - `test_wi_docsfix`：`test_docs_budget_hold_names_the_route_and_one_recheck_runs_per_operator_tree`、`test_no_docs_writer_takes_the_last_docs_slot_and_with_room_its_review_runs`、`test_a_revise_of_the_last_docs_review_moves_on_to_security_without_another_docs_writer`、`test_review_past_the_docs_stage_cap_still_requires_an_invocation`（辅助 `review_block_env`、`docs_turns`）。
+    - `test_gate_once`：`test_a_docs_finding_on_a_path_the_docs_writer_cannot_edit_goes_to_the_run_backlog`、`test_a_docs_only_review_revise_goes_to_the_docs_writer`、`test_a_docs_review_revise_goes_back_to_the_docs_writer`。
+    - `test_dispid`：`test_docs_unknown_id_without_test_proof`。`test_rounds_threshold`：`test_field_case_a_changelog_wording_finding_never_blocks_and_a_false_behavior_doc_does`。
+    - `test_operator_verification`：`test_a_docs_finding_fixed_by_the_docs_writer_keeps_the_record_for_the_next_docs_review`。
+    - `test_v319rule`：`test_command_tool_timeout_is_named_like_the_exec_approval_hold`、`test_unfinished_and_failed_runs_keep_their_reasons`（辅助 `docs_hold`）。
+    - `test_v302w`：`test_docs_reviewer_prompt_makes_false_or_unsupported_statements_at_least_major`。`test_v304`：`test_reviewer_scopes_major_rule_and_keeps_nonexistent_results_blocking`。`test_winfield`：`test_a_docs_reviewer_hold`。
+- 改动的已有测试（逐个列出，旧 → 新；改名的写 `旧名` ⇒ `新名`）：
+    - `test_worktree_lifecycle`
+        - `test_a_no_op_worktree_run_goes_through_every_stage_and_reaches_done_only_after_security`：仓库没有 changelog、四个专项评审、检查 Python agent 正文 → 预置 `CHANGELOG.md`、两个专项评审、检查 code-reviewer 正文。
+        - `test_lifecycle_writers_see_current_operator_evidence`：docs writer 提示按 `docs_prompt` 加评审反馈拼出 → 按 `_docs_writer_task` 拼出。
+        - `test_a_specialist_blocker_goes_to_the_fix_leg_and_only_its_owner_can_close_it`：阻断之后还有两个专项 → 还有一个。
+        - `test_a_specialist_without_tool_calls_is_retried_once_then_holds`：重试计数看 python-reviewer → code-reviewer。
+        - `test_a_specialist_hold_or_unknown_severity_never_passes`：未知级别由 pr-test-analyzer 给出 → 由 code-reviewer 给出。
+        - `test_a_polish_q_replay_after_a_mid_stage_hold_reuses_completed_specialists`：HOLD 时已完成 code-reviewer 和 python-reviewer → 只有 code-reviewer。
+        - `test_mid_polish_downgrade`：同上，已完成集合只有 code-reviewer。
+        - `test_an_allowlisted_docs_write_gets_a_fresh_docs_review_with_an_observed_test_and_advances` ⇒ `test_an_allowlisted_docs_write_is_owned_by_docs_and_goes_on_to_security`：文档评审 APPROVE 并自己跑测试 → 写入归 DOCS，下一步直接是安全评审。
+        - `test_a_docs_only_reject_keeps_the_operator_record_for_the_docs_review` ⇒ `test_a_docs_only_reject_keeps_the_operator_record_for_security`：带过去的记录由文档评审使用 → 由安全评审使用（主机测试关闭）。
+        - `test_fresh_stage_reviewers_see_operator_rulings`：专项、DOCS、SECURITY → 专项、SECURITY。
+        - `test_withdrawing_a_shared_specialist_row_leaves_no_open_attached_claim`：两个所有者 python-reviewer、code-reviewer → code-reviewer、silent-failure-hunter。
+        - `test_a_later_polish_q_pass_reviews_only_the_paths_changed_since_the_last_pass`：四个专项 → 两个。
+        - `test_a_delta_pass_held_mid_stage_resumes_with_the_same_scope`：调用序列含 python-reviewer、pr-test-analyzer → 只含两个保留的专项。
+        - `test_the_docs_writer_is_not_dispatched_again_when_only_docs_or_nothing_changed`：只改文档时做一次文档评审 → 不派发任何模型，直接到 SECURITY。
+        - `test_docs_own_entry_is_kept_when_a_code_write_beside_it_is_rolled_back`：另断言文档评审 APPROVE → 不再有该断言。
+        - `test_a_reject_at_the_limit_still_reopens_exec_and_budgets_grow_with_rejects`：DOCS 上限 21 → 12。
+        - `test_specialist_reservations_are_reconciled_and_the_budget_is_preflighted`：POLISH-Q 至少需要 3 次调用 → 2 次。
+    - `test_gate_once`
+        - `test_a_docs_write_outside_the_allowlist_is_rolled_back_and_exec_is_not_reopened`：回滚后依次是文档评审、SECURITY → 只有 SECURITY。
+    - `test_wi_postgate`
+        - `test_owner_decision_lines_are_risk_first`：清单含 DOCS 预算行和“touch-up 未评审”行 → 只有发现行。
+        - `test_a_saved_docs_budget_hold_resumes_to_security`：靠文档评审打回、上限 2 造出 HOLD → 上限 0.5 直接造出。
+        - `test_accept_writes_only_open_rows_under_their_priority_sections`：无编号观察项写入 `## P2` → 不写入、只进报告；`## P2` 下改为自动拆分后续项。
+        - `test_accept_writes_a_row_whose_earlier_duplicate_was_fixed`：普通行写入 → 需决定的 P1 行写入。
+        - `test_a_blocking_security_finding_gets_the_narrow_author_loop`：清单和报告列出 touch-up → 不列出。
+    - `test_wi_docsfix`
+        - `test_operator_docs_edit_at_a_pending_docs_writer_stays_in_docs_and_is_reviewed` ⇒ `test_operator_docs_edit_at_a_pending_docs_writer_stays_in_docs`：writer、文档评审、SECURITY → writer、SECURITY。
+        - `test_field_state_resume_routes_to_the_exec_reviewer_and_reverts_no_operator_edit`：上限用尽后补一次文档评审（先有评审打回，上限 3）→ 没有评审（上限 1）。
+        - `test_a_run_held_with_an_unreviewed_writer_output_on_the_last_slot_resumes` ⇒ `test_a_run_held_after_a_recorded_writer_resumes_without_another_writer_on_a_spent_cap`：恢复后先做文档评审 → 直接 SECURITY。
+        - `test_an_errored_docs_writer_outside_write_is_rolled_back_before_the_redispatch`：重派 writer 后有文档评审 → 没有。
+    - `test_host_tests`
+        - `test_docs_host_pass_and_failure`：通过结果记在 DOCS 收据、失败路由为 DOCS/`EXEC` → 记为协调器记录、路由为 SECURITY/`TEST-FAILED`。
+        - `test_docs_tree_change_while_waiting_goes_to_the_reviewer` ⇒ `test_a_tree_change_while_the_final_test_waits_goes_to_the_reviewer`：DOCS 路由 `EXEC, SECURITY` → SECURITY 路由 `SECURITY-FIX, DONE`。
+        - `test_docs_failure_route_from_every_caller`：模拟文档评审返回失败 → 由 SECURITY 轮次处理失败记录，路由 `TEST-FAILED`。
+    - `test_operator_verification`
+        - `test_a_docs_only_write_carries_the_record_and_settles_the_docs_test_check` ⇒ `test_a_docs_only_write_carries_the_record_and_settles_the_final_test_check`：DOCS 收据引用记录 → 安全评审轮次引用记录。
+        - `test_accept_reports_docs_carry_over`：检查文档评审提示和收据 → 检查安全评审提示和轮次。
+        - `test_accept_reports_author_docs_only_carry_over`：默认主机测试 → 关闭主机测试，只用操作者记录。
+    - `test_dispid`（阶段常量从 POLISH-Q、DOCS、SECURITY → POLISH-Q、SECURITY；下列测试的其余断言不变）
+        - `test_stage_unknown_ids_without_owned_findings`：丢弃记录含 docs-reviewer 和 security-reviewer → 只有 security-reviewer。
+        - `test_owned_and_unknown_dispositions`、`test_duplicate_dispositions_still_fail`、`test_unknown_id_does_not_satisfy_owned_disposition`、`test_unknown_still_open_cannot_support_revise`、`test_invalid_mixed_answer_preserves_ledger`、`test_known_unrequested_id_still_fails`、`test_closed_ids_keep_existing_validation`、`test_clean_stage_answers_unchanged`：各遍历三个阶段 → 两个阶段。
+    - `test_reach`（角色常量去掉 DOCS 评审）
+        - `test_every_reviewer_role_accepts_nonblocking_empty_reachability`、`test_retry_prompt_names_row_and_field_for_every_reviewer_role`、`test_role_prompts_state_the_same_rule`：六个角色 → 五个。
+    - `test_ratelimit`
+        - `test_worktree_lifecycle_stages`：限流点含 docs reviewer → 不含。
+    - `test_gemini_vendor`
+        - `test_lifecycle_on_runs_the_stage_reviews_on_gemini`：阶段评审含 DOCS → 只有 POLISH-Q、SECURITY。
+    - `test_known_failures`
+        - `test_docs_stage_inherited` ⇒ `test_security_stage_inherited`：文档评审接受只含已知失败的运行，去掉声明后 HOLD → 安全评审的运行成为通过结果，去掉声明后没有通过结果。
+    - `test_v324_test`
+        - `test_docs_review_with_failed_own_run_passes_with_current_record` ⇒ `test_security_review_with_failed_own_run_passes_with_current_record`：自己运行失败时文档评审 HOLD、附记录后 APPROVE → 先没有通过结果，附记录后有。
+    - `test_v319rule`
+        - `test_shared_cause_matches_both_holds`（类 `DocsReviewCauseTests`）⇒ `test_only_the_configured_command_names_a_cause`（类 `TestShortfallCauseTests`）：原因解析断言移到新类，两处 HOLD 的名称不再适用。
+    - `test_v325_note`
+        - `test_a_note_at_a_docs_review_hold_waits_for_a_newly_dispatched_author_turn` ⇒ `test_a_note_after_a_recorded_docs_writer_waits_for_a_newly_dispatched_author_turn`：在文档评审 HOLD 处排队 → 在 writer 已记录、收据未写处排队。
+    - `test_wi_note`
+        - `test_delivered_note_masks_finding_ids_in_fresh_prompts`：受众含 DOCS 评审 → 不含。
+        - `test_done_note_status_after_reused_docs_writer`：准备步骤靠文档评审 HOLD → 在 DOCS 收据前停下。
+    - `test_waivegap`
+        - `test_docs_stop_after_docs_write`：停在文档评审缺测试结果，恢复后重做评审 → 停在最终树缺结果，豁免后不再派发模型。
+        - `test_docs_write_after_an_exec_waiver_is_waived_again`：同样的停止原因由 DOCS → SECURITY，恢复后不再派发模型。
+    - `test_tewithdraw`
+        - `test_stage_write_ends_the_waiver`：写入后停在文档评审 → 停在 SECURITY 缺最终结果。
+    - `test_v317b3`
+        - `test_without_a_ruling_finish_and_writer_prompts_are_unchanged`：docs writer 提示要求写 changelog → 仓库没有 changelog，提示要求不创建。
+    - `test_v317fc`
+        - `test_docs_allowed_write_then_hold_continues_from_original_base`：另断言文档评审 APPROVE → 不再有该断言。
+        - `test_docs_external_docs_change_after_hold_is_docs_reviewed` ⇒ `test_docs_external_docs_change_after_hold_stays_in_docs`：同上，只断言仍在 DOCS 并进入 SECURITY。
+    - `test_rounds_threshold`（accept 只发布需决定项和自动拆分后续项；前五项用新辅助 `add_followup` 放入一个后续项）
+        - `test_accept_appends_the_rows_to_backlog_md_created_if_missing`：写入两条普通行 → 只写后续项，普通行在报告和 `backlog.md`。
+        - `test_accept_with_auto_commit_puts_the_rows_in_the_accepted_commit`：提交里是普通行 → 是后续项。
+        - `test_r2f3_a_failed_commit_leaves_no_backlog_drift_and_the_next_accept_commits_the_rows`：同上。
+        - `test_r3f11_accept_and_journal_replay_keep_the_tracked_backlog_spelling`：同上。
+        - `test_r2f4_a_symlinked_or_ignored_backlog_is_never_written`：NOTE 说非阻断发现未写入 → 说需决定项和后续项未写入。
+        - `test_r3f12_a_valid_shadow_finding_outside_the_gate_repair_stays_open_in_both_backlogs` ⇒ `test_r3f12_a_valid_shadow_finding_outside_the_gate_repair_stays_open_in_the_run_backlog_and_the_report`：写入 `BACKLOG.md` → 不创建，出现在报告。
+    - `test_wi_converge`
+        - `test_context_precedence_and_all_reviewer_prompts`：评审阶段含 DOCS → 不含。
+        - `test_stage_advisories_and_supported_security_forwarding`：含文档评审的理论性发现 → 不含。
+        - `test_advisories_keep_labels_and_persist_in_backlog`：accept 写入 `BACKLOG.md` → 不创建，出现在报告。
+    - `test_review_only_entry`
+        - `test_a_base_below_head_reviews_the_committed_part_too`：python-reviewer 在 `specialists` → 在 `report_specialists`。
+        - `test_a_blocked_review_only_change_is_fixed_and_the_fix_delivered`：提交含 `BACKLOG.md` → 只含改动，普通行在报告。
+        - `test_docs_the_change_already_edits_are_pre_owned_not_a_hold`：另断言文档评审 APPROVE → 不再有该断言。
+    - `test_replan`
+        - `test_dirty_moved_base_keeps_unlisted_work_and_index_through_accept`：普通 backlog 行被写入 → 该行标为 P1 才写入。
+    - `test_polish_budget_recovery`
+        - `test_run_wide_allowance_cannot_fund_all_owner_rechecks`、`test_interrupted_recheck_reuses_saved_owner_progress`：第二个所有者 python-reviewer → silent-failure-hunter。
+    - `test_wi_e3`
+        - `test_lifecycle_on_rejection_reaches_the_writers_and_fresh_stage_reviewers`：新评审阶段须含 DOCS、SECURITY → 须含 SECURITY。
+    - `test_wi_round_split`
+        - `test_lifecycle_reviews_receive_transferred_scope`：评审阶段含 DOCS → 不含。
+    - `test_wi_switch`
+        - `test_reviewer_switch_to_gemini_binds_agy`：切换后须有 EXEC、DOCS、SECURITY 评审 → EXEC、SECURITY。
+- 新测试：`paired_session/test_late_stages.py`。
+
 ### v3.35.0：一条只读命令列出所有仓库里没做完的 run；主机测试少排队
 
 - 问题：“什么在等我”只能逐个会话去问；状态分散在 `state.json`、锁、进程列表和建议文件里，做完的 run 曾被报成还在跑，停住的 run 没人发现。

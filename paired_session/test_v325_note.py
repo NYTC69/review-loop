@@ -5,6 +5,7 @@ without --text/--file is told to use --text. `--note` is not an alias."""
 import contextlib
 import io
 import json
+import os
 import types
 import unittest
 from unittest.mock import patch
@@ -130,11 +131,12 @@ class QueuedNoteTests(unittest.TestCase):
         self.assertIn(twl.DONE, done.stdout, done.stdout + done.stderr)
         self.assert_delivered_to('DOCS', 'Name the new flag in the changelog.')
 
-    def test_a_note_at_a_docs_review_hold_waits_for_a_newly_dispatched_author_turn(self):
-        self.host_tests = 'off'   # these pin the stop of a run without a host test run
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(self.root / 'no-test')}
-        held = self.run_coordinator('--lifecycle-mode', 'on', env=env)
-        self.assertIn('HOLD: DOCS reviewer did not observe a successful run', held.stdout, held.stdout + held.stderr)
+    def test_a_note_after_a_recorded_docs_writer_waits_for_a_newly_dispatched_author_turn(self):
+        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}
+        stop = RuntimeError('stopped before the DOCS receipt')   # the writer turn is recorded, its receipt is not
+        with patch.dict(os.environ, env), patch.object(rc.Coordinator, '_carry_docs_writer', side_effect=stop):
+            held = rc.Coordinator(rc.parser().parse_args(self.command('--lifecycle-mode', 'on', '--skip-probe')[2:]))
+            self.assertEqual((held.drive(), held.state['hold_reason']), ('HOLD', str(stop)))
         self.assertEqual(self.state()['next'], 'docs')
         noted = self.note('Mention the migration.')
         self.assertIn('if one is newly dispatched (a recorded turn reused on resume takes no note)', noted.stdout,

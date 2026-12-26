@@ -504,12 +504,7 @@ def main():
                 changelog.write_text(changelog.read_text() + '# corrected entry\n')
             elif docs_fix:   # v3.8.1: a docs review REVISE delivered straight to the author
                 changelog = Path.cwd() / 'CHANGELOG.md'
-                fails = os.environ.get('FAKE_DOCS_FIX_FAILS_ONCE')   # the first attempt misses the entry
-                if fails and not Path(fails).exists():
-                    Path(fails).write_text('missed once\n')
-                    changelog.write_text(changelog.read_text() + '# attempted fix\n')
-                else:
-                    changelog.write_text(changelog.read_text() + '# corrected entry\n')
+                changelog.write_text(changelog.read_text() + '# corrected entry\n')
             if 'specialist blocker' in prompt:   # worktree-lifecycle POLISH-Q fix leg: one new tree per fixed id set
                 ids = ' '.join(re.findall(r'"id": "F(\d+)"', prompt))   # no finding ids in code: shadow independence
                 module.write_text(module.read_text() + f'# specialist fix {ids}\n')
@@ -622,12 +617,7 @@ def main():
             return 1
         if 'Phase: DOCS' in prompt and 'The fresh docs review of the current documentation requested changes' in prompt:
             changelog = Path.cwd() / 'CHANGELOG.md'   # WI-GATE1: a docs review REVISE goes back to the docs writer
-            fails = os.environ.get('FAKE_DOCS_FIX_FAILS_ONCE')   # the first attempt misses the entry
-            if fails and not Path(fails).exists():
-                Path(fails).write_text('missed once\n')
-                changelog.write_text((changelog.read_text() if changelog.exists() else '') + '# attempted fix\n')
-            else:
-                changelog.write_text((changelog.read_text() if changelog.exists() else '') + '# corrected entry\n')
+            changelog.write_text((changelog.read_text() if changelog.exists() else '') + '# corrected entry\n')
         answer = ({'status': 'HOLD', 'body': 'Fake docs writer held.'} if 'Phase: DOCS' in prompt and os.environ.get('FAKE_DOCS_HOLD') else
                   {'status': 'HOLD', 'body': 'Fake finisher held.'} if os.environ.get('FAKE_FINISH_HOLD') else
                   {'status': 'READY', 'body': 'Checked readiness; ' + ('fixed a defect.' if
@@ -816,19 +806,11 @@ def main():
             findings = [{'severity': os.environ.get('FAKE_SPECIALIST_SEVERITY', 'CRITICAL'), 'file': 'sum_ints.py',
                          'summary': 'specialist blocker', 'failure_scenario': 'a specialist found a blocking defect',
                          **({'security': True, 'category': 'security'} if os.environ.get('FAKE_SPECIALIST_SECURITY') else {})}]
-        docs_block = os.environ.get('FAKE_DOCS_REVIEW_BLOCK_ONCE')   # worktree-lifecycle DOCS review
-        if 'Role: docs reviewer,' in prompt and (os.environ.get('FAKE_DOCS_REVIEW_BLOCK') or   # WI-POSTGATE: every review
-                                                  (docs_block and not Path(docs_block).exists())):
-            if docs_block:
-                Path(docs_block).write_text('blocked once\n')
+        if 'Role: docs reviewer,' in prompt and os.environ.get('FAKE_DOCS_REVIEW_BLOCK'):   # a released coordinator (upgrade tests)
             revise = True
             findings = [{'severity': 'MAJOR', 'file': 'CHANGELOG.md', 'summary': 'docs describe the wrong behavior',
                          'failure_scenario': 'a reader trusts the stale changelog entry',
                          **({'category': 'security', 'security': True} if os.environ.get('FAKE_DOCS_SECURITY') else {})}]
-        if 'Role: docs reviewer,' in prompt and os.environ.get('FAKE_DOCS_REVIEW_CODE_COMMENT'):   # WI-GATE1 R1 F6: every time
-            revise = True
-            findings = [*findings, {'severity': 'MAJOR', 'file': 'sum_ints.py', 'summary': 'stale code comment',
-                                    'failure_scenario': 'the comment describes the old behavior'}]
         disposition = 'fixed'
         prior = [{'id': finding_id, 'disposition': disposition,
                   'evidence': 'fake verified disposition'} for finding_id in open_ids]
@@ -861,13 +843,6 @@ def main():
             Path(keep_open).write_text('kept open\n')
             revise = True
             prior = [{**row, 'disposition': 'still_open', 'evidence': 'the unsafe path is still reachable'} for row in prior]
-        docs_open = os.environ.get('FAKE_DOCS_FINDING_STILL_OPEN_ONCE')   # the EXEC reviewer keeps a docs finding
-        if (docs_open and role == 'reviewer' and phase == 'EXEC' and 'docs describe the wrong behavior' in prompt and
-                not Path(docs_open).exists()):
-            Path(docs_open).write_text('still open\n')
-            revise = True
-            prior = [{'id': finding_id, 'disposition': 'still_open', 'evidence': 'docs entry still wrong'}
-                     for finding_id in open_ids]
         again = os.environ.get('FAKE_EXEC_REJECTION_DOCS_REVISE_ONCE')   # R2 F5: the reviewer asks for one more docs correction
         if (again and role == 'reviewer' and phase == 'EXEC' and '## Operator rejection notes' in prompt
                 and not Path(again).exists()):
@@ -976,12 +951,10 @@ def main():
         if (role == 'reviewer' and phase == 'EXEC' and prior is not None and (flag := os.environ.get('FAKE_EXEC_HOLD_IF_FILE'))
                 and Path(flag).exists()):   # D09 C1-b2: the persistent reviewer HOLDs on a writer replay
             answer['status'] = 'HOLD'
-        no_test = os.environ.get('FAKE_DOCS_REVIEW_NO_TEST_ONCE')
-        if 'Role: docs reviewer,' in prompt and no_test and not Path(no_test).exists():
-            Path(no_test).write_text('no test\n')
-            answer['self_run_evidence'] = []   # a docs review without the retest
         if 'Role: docs reviewer,' in prompt and os.environ.get('FAKE_DOCS_REVIEW_NO_TEST'):   # v3.8.1: never runs the test
             answer['self_run_evidence'] = []
+        if phase == 'SECURITY' and os.environ.get('FAKE_SECURITY_NO_TEST'):   # reads, but never runs the test
+            answer['self_run_evidence'] = [{'command': 'git status --short'}]
         if phase == 'EXEC' and os.environ.get('FAKE_EXEC_NO_EVIDENCE'):   # an approval that lists no self-run evidence
             extra_observed_commands = [*answer['self_run_evidence'], *(extra_observed_commands or [])]
             answer['self_run_evidence'] = []

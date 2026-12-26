@@ -791,11 +791,11 @@ class GeminiStageReviewTests(unittest.TestCase):
 
     def test_lifecycle_on_runs_the_stage_reviews_on_gemini(self):
         state = self.run_pair(['--lifecycle-mode', 'on'], markers=('FAKE_SPECIALIST_NO_TOOLS_ONCE',),
-                              env={'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'})   # a docs write gets a docs review
+                              env={'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'})   # the docs writer writes before SECURITY
         self.assertEqual((state['status'], state['lifecycle']['stage']), ('DONE', 'DONE'))
         self.assertEqual([row['stage'] for row in state['lifecycle']['receipts']], ['FINISH', 'POLISH-Q', 'DOCS', 'SECURITY'])
         stages = [t for t in state['turns'] if t['phase'] in ('DOCS', 'SECURITY', 'POLISH-Q') and t['role'] == 'reviewer']
-        self.assertEqual({t['phase'] for t in stages}, {'DOCS', 'SECURITY', 'POLISH-Q'})
+        self.assertEqual({t['phase'] for t in stages}, {'SECURITY', 'POLISH-Q'})
         self.assertTrue(all('--conversation' not in t['command'] for t in stages))   # stage reviews are fresh
         discarded = [t for t in stages if t.get('discarded')]   # a gemini specialist turn without tool steps is retried once
         self.assertEqual([(t['phase'], t['discarded'], t['observed_tool_calls']) for t in discarded], [('POLISH-Q', 'no tool calls', [])])

@@ -12,8 +12,8 @@ FIELD = 'reachability must describe'
 CONTEXT_RETRY = 'Review context retry: your previous answer was rejected: '
 EVIDENCE_RETRY = 'Evidence contract retry: your previous answer was rejected: '
 NO_CLAIMS = 'approval requires nonempty verified_claims'
-DOCS = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}   # a docs write, so the docs reviewer runs too
-ROLES = (('reviewer', 'PLAN'), ('reviewer', 'EXEC'), ('shadow', 'EXEC'), ('reviewer', 'POLISH-Q'), ('reviewer', 'DOCS'),
+DOCS = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}   # a docs write
+ROLES = (('reviewer', 'PLAN'), ('reviewer', 'EXEC'), ('shadow', 'EXEC'), ('reviewer', 'POLISH-Q'),
          ('reviewer', 'SECURITY'))
 
 

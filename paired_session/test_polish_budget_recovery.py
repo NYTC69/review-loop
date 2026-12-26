@@ -132,7 +132,7 @@ class PolishBudgetRecoveryTests(unittest.TestCase):
         self.assertEqual(resumed['lifecycle']['operator_fixes'], life['operator_fixes'])
 
     def test_run_wide_allowance_cannot_fund_all_owner_rechecks(self):
-        before = self.hold_at_budget(OWNER + ',python-reviewer')
+        before = self.hold_at_budget(OWNER + ',silent-failure-hunter')
         before['lifecycle']['polish_calls'] = rc.budget_policy.BUDGET_CAPS['POLISH-Q'][0] - 3
         self.save_state(before)
         self.edit()
@@ -157,7 +157,7 @@ class PolishBudgetRecoveryTests(unittest.TestCase):
         self.assertEqual(final['lifecycle']['operator_fixes'][0]['tree'], tree)
 
     def test_interrupted_recheck_reuses_saved_owner_progress(self):
-        second = 'python-reviewer'
+        second = 'silent-failure-hunter'
         before = self.hold_at_budget(OWNER + ',' + second)
         tree = self.edit()
         command = self.command(*RUN)

@@ -375,26 +375,27 @@ class KnownFailureFlow(unittest.TestCase):
         co.state['config'].pop('known_failures')
         self.assertTrue(co._exec_split_test_failed(tree, reviewer['answer']))
 
-    def test_docs_stage_inherited(self):   # S9, AC4
+    def test_security_stage_inherited(self):   # S9, AC4
         co = self.coordinator(declare=(A,))
+        co.state['lifecycle'] = {}   # the stage review keeps its turn there
         tree = rc.git_snapshot(self.workspace)[0]
-        answer = {'status': 'APPROVE', 'full_review': [], 'observed_commands': [
+        answer = {'status': 'APPROVE', 'full_review': [], 'verified_claims': [{'claim': 'read', 'file': 'tracked.txt', 'line': 1}],
+                  'observed_commands': [
             {'command': co.args.test_command, 'exit_code': 1, 'output': unittest_output(A), 'source': 'command_execution'}]}
 
         def invoke(role, phase, prompt, schema, fresh=False):
-            co.state['turns'].append({'sequence': 99, 'role': role, 'phase': phase, 'snapshot_before': tree})
+            co.state['turns'].append({'sequence': 99, 'role': role, 'phase': phase, 'snapshot_before': tree,
+                                      'snapshot_after': tree, 'observed_tool_calls': ['Bash'], 'answer': answer,
+                                      'observed_commands': answer['observed_commands']})
             return {'sequence': 99, 'answer': answer, 'snapshot': tree}   # an invoke result carries its tree
 
-        def docs_review():
-            with patch.object(co, 'invoke', side_effect=invoke), patch.object(co, 'materialize_review_context'), \
-                    patch.object(co, '_docs_budget'), patch.object(co, 'render'):
-                return co._docs_review_turn(tree, ['docs/guide.md'])
-
-        self.assertEqual(docs_review()['status'], 'APPROVE')
+        with patch.object(co, 'invoke', side_effect=invoke), patch.object(co, 'materialize_review_context'), \
+                patch.object(co, 'render'):
+            co._security_review_turn(tree, 'w-SECURITY-0-0')
+        self.assertEqual(co._test_proof(tree)['inherited_failures']['failed'], [A])
         self.assertEqual(self.receipt(co, 'reviewer')['inherited_failures']['failed'], [A])
         co.state['config'].pop('known_failures')   # the same run without the declaration fails as in v3.20
-        with self.assertRaisesRegex(RuntimeError, 'DOCS reviewer did not observe a successful run'):
-            docs_review()
+        self.assertEqual(co._test_proof(tree), {})
 
     def test_report_run_section(self):   # S10, AC5
         co = self.coordinator(declare=(A,))

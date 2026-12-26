@@ -68,8 +68,9 @@ below the blocking threshold, and/or only earlier non-blocking rows reported
 until a later reviewer confirms they are fixed or withdraws them with evidence.
 The raw REVISE and effective verdict are recorded separately. The next phase
 receives the rows as non-blocking context. Every non-blocking row still open at
-DONE is listed in the run's `backlog.md`; `accept` appends them to the workspace
-`BACKLOG.md` (created with a `## P2` heading when missing), inside the accepted
+DONE is listed in the run's `backlog.md` and in the delivery report. `accept` appends to the workspace
+`BACKLOG.md` only the rows that need your decision (`## P1`) and the automatic-split follow-ups (`## P2`; a missing file is
+created), inside the accepted
 commit when `auto_commit` makes one (the worktree file is written only after the commit is journaled),
 otherwise in the working tree. Insertions use the file's existing line ending, reuse priority headings
 regardless of case, and leave a blank line before the next heading. A `BACKLOG.md` that is a symbolic link, not a regular file or ignored by git is
@@ -217,7 +218,7 @@ works in both lifecycle modes; a refused `resume --to-author` saves nothing, and
 
 A completed run of the configured test whose only failing tests are declared counts as a success everywhere the
 coordinator classifies test evidence: the EXEC reviewer, shadow and gate approvals, the R5 test-evidence HOLD, the
-`test-failure` finding, the gate and split rechecks, the DOCS/POLISH-Q/SECURITY stage reviewers, a report run, an
+`test-failure` finding, the gate and split rechecks, the POLISH-Q/SECURITY stage reviewers, a report run, an
 `attach-verification` record (its log is read only when its exit code is not 0) and the quality writers' local test
 run. The receipt (or record proof) carries `inherited_failures` (`declared`, `failed`, `not_failing`; a declared test
 that no longer fails is listed as not failing). Any other failure blocks as before; with a declaration, the finding and
@@ -258,7 +259,7 @@ lifecycle off records the change and leaves the manifest as saved. Do not combin
 A delivery run does not stop only because a role's sandbox cannot run the configured test. When a role has read a
 tree and would approve it, and there is no passing evidence for exactly that tree, the coordinator runs the
 configured test command itself on the host, without a model call, and uses the result at once. This covers the EXEC
-reviewer, shadow and gate, the automatic round split and the DOCS review.
+reviewer, shadow and gate, the automatic round split and the final tree before the security review.
 
 | `host_tests` | Behaviour |
 |---|---|
@@ -272,8 +273,9 @@ Set it with `--host-tests`, or the `host_tests` key of the operator or workspace
 - **What runs where.** `/bin/sh -c` (Git Bash `-c` on Windows) in the workspace, outside every sandbox, with your
   environment, `TMPDIR` included. **Tests written by a role therefore run outside its sandbox with your
   environment**, as they do when you run them by hand. Use `--host-tests off` if that is not acceptable.
-- **When.** After a role read the tree and would approve it, and before the review of a gate repair
-  ([the recheck](#the-recheck-of-the-gates-fail-items-v3340)); once per tree. After an approval it does not run while
+- **When.** After a role read the tree and would approve it, before the review of a gate repair
+  ([the recheck](#the-recheck-of-the-gates-fail-items-v3340)), and before the security review of a final tree without a
+  passing result; once per tree. After an approval it does not run while
   blocking findings are open (they go to the author instead). Never in report mode, and only for a test command you set with
   `--test-command` or the profile key `test_command`: the built-in `npm test` default is never run on the host.
 - **Result.** It is stored like an operator record, with `actor: coordinator`: bound to the tree and command, void
@@ -329,7 +331,7 @@ configure `/bin/bash /absolute/path/to/script.sh`. When a reviewer's run of the
 test command hits the CLI's own Bash timeout, configure a faster test command.
 FIELD-20 (long test commands): Codex's `exec_command` returns after about 10 s
 with a session id and no exit code while the command keeps running. Every
-reviewer, gate, docs-reviewer and specialist prompt now tells the role to poll a
+reviewer, gate and specialist prompt now tells the role to poll a
 still-running command until it has an exit code, never to start another command
 or end the turn before that, and to give a long Bash call the turn's command
 maximum in milliseconds (at least 3600000 ms). A role's single command may run
@@ -347,11 +349,11 @@ rule to a prompt that lacks it, the rule comes under its own heading
 operator rejection or clarification above it.
 A command started but never completed (no exit status when the turn ended, or
 `-1`) is reported as "not
-observed to completion" in an EXEC or DOCS approval HOLD, not as an ordinary
+observed to completion" in an EXEC approval HOLD, not as an ordinary
 failure. One observed completed exit-0 run of the exact configured command is
 still required. The remaining limits are the per-dispatch timeout (`--timeout`)
-and the command tool's timeout (reported as a command-tool timeout cause in the EXEC approval HOLD reason and
-the DOCS reviewer's HOLD);
+and the command tool's timeout (reported as a command-tool timeout cause in the EXEC approval HOLD reason;
+the SECURITY test HOLD names no cause);
 a test command longer than either cannot be observed to completion.
 Write launcher logs (for example `run ... > run.log`) under
 `<repo>/.review-loop/logs/`, outside the run dir's parent. When any role is Codex, `run`, `resume` and `reject`
@@ -420,24 +422,24 @@ then runs FINISH (a fresh author turn; a change reopens EXEC review)
 and POLISH-Q (fresh report-only specialists, legacy Step 3.5; since v3.17.0 a
 delivery run only reports their findings, see [After the gate](#after-the-gate-v3170), while in a
 `--review-only` run their blockers go to an author fix that the owning specialist
-re-reviews before EXEC review runs again) and DOCS (a fresh docs writer; a
-write outside the docs allowlist, a protected path included, is rolled back to the pre-DOCS tree, an allowlisted
-write gets a fresh docs review that must run the test, and its REVISE goes back to
-the docs writer; a docs finding on a path the writer cannot edit goes to the run's `backlog.md`, not to a repair;
+re-reviews before EXEC review runs again) and DOCS (a fresh docs writer and no docs reviewer; it adds a changelog entry only when the configured docs file
+exists and never creates one, with one NOTE; a
+write outside the docs allowlist, a protected path included, is rolled back to the pre-DOCS tree;
 the rollback covers only what the docs writer turns themselves wrote (since v3.16.7 also an errored or discarded
 writer turn of the same request, rolled back before the re-dispatch when its evidence snapshots show the write is still
-there), so an operator edit made at a DOCS HOLD is never rolled back: an edit of a docs allowlist path stays in DOCS and
-is docs-reviewed, any other edit, found before a docs writer dispatch or after a recorded one, sends the run back to the
+there), so an operator edit made at a DOCS HOLD is never rolled back: an edit of a docs allowlist path stays in DOCS,
+any other edit, found before a docs writer dispatch or after a recorded one, sends the run back to the
 EXEC reviewer in a new epoch, then FINISH..SECURITY again; since v3.16.6 this includes a protected-path write the docs
 writer left at an earlier DOCS HOLD (`CLAUDE.md`, say) together with any operator edit, which before v3.16.6 made the
-resume refuse; since v3.17.0 a docs writer is dispatched only while the DOCS stage cap has room for it and its review;
-once the cap is spent no docs writer runs, but one docs review of a tree no docs review has seen runs beyond the cap
-(once per tree, after an invocation-limit check): an operator-changed tree, or the output of a docs writer that a
-v3.16.x run recorded on the last DOCS slot; otherwise DOCS moves on to SECURITY with the docs findings still open, with
-no DOCS budget HOLD)
+resume refuse; once the DOCS cap is spent no docs writer runs and the run goes on to SECURITY)
 and the SECURITY scans
 (`sensitive_policy` paths and `scripts/security_preflight.py`) with a fresh
 security reviewer, then reaches DONE (acceptance pending).
+DONE needs a passing result of the configured test on the final tree: a passing run, one that fails only on declared known
+failures, or an operator [waiver](#waiving-the-configured-test-on-one-tree) named in the report. With host tests on, the
+coordinator runs the command before the security review when no result or record stands for that tree (a failure goes to
+the EXEC author). With `--host-tests off` a run the security reviewer started and finished supplies it. Without one the run
+stops with `SECURITY: no passing result of the configured test on the final tree`.
 SECURITY stops the run for sensitive-looking paths or content hits in files the run added or changed, including
 additions left in the index after a rename or deletion, for added or changed files over 8 MiB, for content scans over
 256 MiB, for any blocking security reviewer finding (since v3.17.0 the run repairs
@@ -449,7 +451,6 @@ counts as a path separator); a name the path scan still cannot classify, such as
 with its exits: rename or remove the file and resume, or abort. Such a file over 8 MiB is not content-scanned and is named in the NOTE.
 A file that passes through a Git filter, for example Git LFS, or an end-of-line conversion counts as changed.
 DOCS records supported changes and observed results. Final review, security and commit facts belong to the delivery report.
-The DOCS reviewer assigns at least MAJOR to false or unsupported DOCS-stage statements.
 Nonexistent test, check or result claims by any author are also at least MAJOR.
 Other pre-existing inaccuracies use normal severity judgment. `accept --expect` on a W DONE accepts it without touching refs or
 the index, or with an operator `auto_commit: true` makes one hook-free local
@@ -800,7 +801,7 @@ readable `state.json`, and a scope-change parent whose successor has not started
 
 In a lifecycle-on run the stages after the gate report instead of reopening EXEC (owner decision D-POSTGATE, 2026-11-25).
 
-**Post-gate classes.** Every open POLISH-Q specialist row and DOCS `docs-reviewer` row is classified on each read; the
+**Post-gate classes.** Every open POLISH-Q specialist row is classified on each read; the
 ledger is never rewritten, so a saved state follows the rule on resume:
 - `security`: it blocks by severity and category and is flagged `security`, categorized `security` or of SECURITY
   severity. The SECURITY reviewer owns it (its prompt marks it "forwarded from POLISH-Q …"), may mark it fixed or
@@ -810,25 +811,27 @@ ledger is never rewritten, so a saved state follows the rule on resume:
 - `report`: any other row (a non-blocking severity or category, or a row outside its pass's delta). It goes to the backlog.
 
 In a `--review-only` run (and in report mode) POLISH-Q rows are not classified: a specialist blocker still takes the fix
-leg (author fix, owner recheck, EXEC review). DOCS rows are classified in both kinds of run.
+leg (author fix, owner recheck, EXEC review). A delivery run's specialists are told to report only correctness, data loss,
+security and money problems, whatever the severity; no style, naming, comments, missing tests or refactor ideas.
+An open row of the docs reviewer, `pr-test-analyzer` or `python-reviewer` saved by an earlier release is retired: it stays
+in the report and blocks nothing.
 
 **POLISH-Q** in a delivery run completes READY with `report_only` and `to_security` (the row ids) and goes on to DOCS; a
 NOTE names the rows. The opt-in quality writers and the advisory fix round are unchanged.
 
-**DOCS** never HOLDs on docs findings or on its budget. A docs writer is dispatched only while the DOCS cap has room for
-it and its review. A docs-review REVISE goes back to the docs writer while the budget lasts. Once the budget is spent, the
-one docs review past the cap described above still runs; otherwise DOCS completes READY with route SECURITY,
-`budget_spent: true` and `leftover` (the open docs rows). The rollback, protected-path and git-guard HOLDs and a docs
-writer's HOLD answer stay HOLDs, and an operator code edit at a DOCS stop still goes to the EXEC reviewer.
+**DOCS** is the docs writer alone and then SECURITY. It never HOLDs on its budget: once the DOCS cap is spent no docs writer
+runs and the receipt says `budget_spent: true`. The rollback, protected-path and git-guard HOLDs and a docs
+writer's HOLD answer stay HOLDs, and an operator code edit at a DOCS stop still goes to the EXEC reviewer. A docs-only fix
+(an operator fix that changes only docs) takes the same way.
 
-A failed DOCS writer receipt records the restored paths and the saved diff in `docs_rollback`. Quota retries run the same attribution check before the next writer. A review beyond the DOCS cap is labelled `budget_recheck`.
+A failed DOCS writer receipt records the restored paths and the saved diff in `docs_rollback`. Quota retries run the same attribution check before the next writer.
 
-**Owner decision.** The `decide` rows (risk-first), a spent DOCS budget with its leftover rows, and every docs touch-up no
-docs reviewer saw are listed under `## 不阻塞、需要你决定`: at DONE in `open-findings.md` (with a note: `reject --text`
+**Owner decision.** The `decide` rows (risk-first) are listed under `## 不阻塞、需要你决定`: at DONE in `open-findings.md` (with a note: `reject --text`
 fixes them now, `accept` leaves them to the backlog) and in a DONE NOTE, after accept at the top of `delivery-report.md`,
-right after 结论. Their run-backlog entries are P1 (`[P1]` in `backlog.md`). At accept, BACKLOG.md gets only the rows
-still open in the ledger: the P1 rows as `[P1 needs owner decision]` under `## P1`, the others under `## P2`; a missing
-section is created before `## Done` (at the end when there is none).
+right after 结论. Their run-backlog entries are P1 (`[P1]` in `backlog.md`). At accept, BACKLOG.md gets only the open P1 rows,
+as `[P1 needs owner decision]` under `## P1`, and the automatic-split follow-ups under `## P2`; a missing
+section is created before `## Done` (at the end when there is none). The report lists every other open finding by source,
+one line each, under `## 其余未关闭的发现`, and BACKLOG.md is not created or touched for them.
 
 **The narrow SECURITY loop.**
 - Trigger: a SECURITY HOLD whose only reason is the security reviewer's blocking findings (its own and forwarded rows) on
@@ -839,7 +842,7 @@ section is created before `## Done` (at the end when there is none).
   finding whose reachability starts with `regression:` blocks; the others go to the backlog. The security findings stay
   with the security reviewer. The gate verdict stands; there is no second gate.
 - FINISH runs unchanged. A FINISH write goes back to the delta review; the delta still starts at the held tree.
-- A docs touch-up: one docs writer updates only the docs that describe behavior the fix changed, and no docs review runs.
+- A docs touch-up: one docs writer updates only the docs that describe behavior the fix changed.
   Before dispatch, each allowlisted destination must be a regular file reached without symlinks, or a missing file on such a path.
   An invalid destination triggers a HOLD naming the path.
   Its writes outside the docs allowlist or to protected paths are rolled back. It is skipped (receipt `skipped`) when no
@@ -880,6 +883,10 @@ turns, ledger rows, verdicts and budgets are not rewritten:
 - EXEC reopened by the v3.16.x SECURITY operator route: an operator loop whose held tree is that SECURITY receipt's
   candidate (no mirror; the reviewer gets the changed paths).
 - A migration that fails HOLDs and leaves the state unchanged.
+
+**Resuming a run saved before v3.36.0** takes plain `resume`, whether it stopped before, in or after the docs review. A
+pending turn of the docs reviewer, `pr-test-analyzer` or `python-reviewer` is skipped, a turn already in flight is handled
+as usual, and their open findings are retired as above.
 
 ## Changing role settings or moving an install
 
@@ -1174,7 +1181,7 @@ no-op. Use `reject --text` or `reject --file` on a `DONE` run to send in-scope
 feedback to one more EXEC author turn. That turn goes through the EXEC review
 again (no second gate); every later EXEC review round receives every rejection note. Once an author turn has
 received a rejection, later writers (EXEC, FINISH, POLISH-Q, DOCS) and the fresh reviewers (shadow, POLISH-Q
-specialists, DOCS review, SECURITY review) also get its hash-verified text as an operator decision, in the same
+specialists, SECURITY review) also get its hash-verified text as an operator decision, in the same
 format as a delivered note and in the same oldest-first list (v3.20.0). A pending rejection is not listed. Rejections are saved and limited to two
 by default; exhausting the limit puts the run on `HOLD`. At a rejected-tree
 rejection-limit HOLD, use `note` and `resume` for a new author ingest,
@@ -1201,7 +1208,7 @@ fix HOLD, withdrawing the last blocking rows sets the run to replay the EXEC rev
 then FINISH and POLISH-Q (only the paths changed since the last completed
 specialist pass; none when the tree is the one that pass reviewed); the run stays HOLD
 until `resume`. A pass the budget stopped mid-way is dropped when its blockers are withdrawn.
-Specialists, DOCS reviewers and SECURITY reviewers receive the decision reason. They continue to review the
+Specialists and SECURITY reviewers receive the decision reason. They continue to review the
 implementation and unrelated defects, including defects at the same location.
 When another specialist's covered report is attached to the same ledger row, the recheck calls the row's owner.
 Withdrawing the row closes the blocker and preserves the attached report in its history.
@@ -1236,10 +1243,10 @@ plain `resume`. It applies at these stops, and each HOLD reason names both ways 
 
 | Stop | What to pass |
 | --- | --- |
-| Test-evidence HOLD or an EXEC/DOCS stop below with an open `test-failure` row | `--finding ID` for that row |
+| Test-evidence HOLD or an EXEC/SECURITY stop below with an open `test-failure` row | `--finding ID` for that row |
 | EXEC approval without an observed passing run (`reviewer`, `shadow` or `gate EXEC approval lacks an observed successful configured test command`) | `--reason` only |
 | Test-evidence HOLD with no open `test-failure` row (for example, only the shadow's run failed) | `--reason` only |
-| DOCS review without an observed passing run (`DOCS reviewer did not observe a successful run ...`) | `--reason` only |
+| No passing result on the final tree (`SECURITY: no passing result of the configured test on the final tree`) | `--reason` only |
 
 Without `--finding` the ruling lists no finding and changes no ledger row. It is refused while a `test-failure` row is
 open (the message names the rows), when the tree is already waived, and in every other state. After `resume`, the review
@@ -1251,7 +1258,7 @@ or an automatic split. An observed pass or a passing host record on that tree is
 the waiver: an author fix, a gate repair, or a FINISH or DOCS write. If the workspace changes between such an approval and
 the gate, or during a gate quota wait, the run HOLDs without dispatching the gate, whatever evidence the new tree has, and `resume` reviews the new tree
 first. With lifecycle on, the DOCS stage usually writes, so
-its review then needs passing evidence again; if it stops for lack of it, `attach-verification` or a new waiver for the
+the final tree then needs a passing result again; if it stops for lack of it, `attach-verification` or a new waiver for the
 tree the DOCS stage wrote continues the run.
 
 The test stays unverified, and the run says so: the command output and both status modes print
@@ -1345,7 +1352,7 @@ A newer note replaces a pending one. Once delivered, the hash-verified
 note appears as an operator decision in subsequent reviewer prompts, with its
 ID shown only to the persistent reviewer.
 Subsequent EXEC, FINISH, DOCS and POLISH-Q writers also receive the decision and implement and document it as decided.
-Shadow, gate, POLISH-Q specialists, DOCS review and SECURITY review receive the note as it was written; for the
+Shadow, gate, POLISH-Q specialists and SECURITY review receive the note as it was written; for the
 shadow and the gate this run's finding numbers are masked. A standalone opening verdict such as
 `Codex approved F010.` is left out, unless the rest refers back to it. A verdict alone contributes no decision.
 When a new clarification is delivered after an earlier note, the author follows the new clarification on any
@@ -1401,7 +1408,7 @@ The command prints a warning with the exact configured command. In report mode, 
 configured test itself to approve. In delivery runs, a test-evidence HOLD also identifies a mismatched record
 that is still current for the tree and prints the configured command.
 
-The EXEC reviewer, shadow, gate, POLISH-Q specialists, DOCS reviewer and SECURITY reviewer use the latest
+The EXEC reviewer, shadow, gate, POLISH-Q specialists and SECURITY reviewer use the latest
 completed tool observation from a validated read-only turn on the same tree for the exact configured test command.
 An eligible failure supersedes an earlier observed pass. An intact host log with exit code 0 for that command
 and tree can waive the duplicate test and settle a sandbox-only failure. Missing host verification is never
@@ -1542,7 +1549,7 @@ each failed start leaks one segment. Once the 32-slot table (`kern.sysv.shmmni`)
 also outside the run. Routes:
 
 1. Run the DB-backed test on the host and attach its log with `attach-verification` (see above); a passing record of
-   the configured test settles the EXEC, FINISH and DOCS test checks for that exact tree. After an EXEC author HOLD for
+   the configured test settles the EXEC, FINISH and final-tree test checks for that exact tree. After an EXEC author HOLD for
    that test, attach the record and `resume`: the author sees it (v3.8.3) and hands the tree back for review.
    A record that fails only on declared known failures also settles them (see Known inherited failures).
 2. Use a Codex reviewer (`--reviewer-vendor codex`) for that item.

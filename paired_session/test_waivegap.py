@@ -1,5 +1,5 @@
 """WI-WAIVEGAP: the operator test waiver at the stops that have no test-failure row: an EXEC approval without an observed
-passing run, a test-evidence HOLD with no open row, and a DOCS review without one."""
+passing run, a test-evidence HOLD with no open row, and a final tree without one."""
 import copy
 import json
 import os
@@ -102,15 +102,12 @@ class GapTests(unittest.TestCase):
 
     def docs_resume(self, ruling, env):
         turns = self.resume_to_done(*ON, env=env)
-        docs = [turn for turn in turns if turn['phase'] == 'DOCS']
-        self.assertEqual([turn['role'] for turn in docs], ['reviewer'])   # the writer is reused
-        self.assertEqual(docs[0]['operator_test_waiver'], ruling['id'])
-        self.assertIn(NOTICE, self.prompt(docs[0]))
+        self.assertEqual(turns, [])   # the stored security review and the writer are reused: the waiver settles the stop
 
     def test_docs_stop_after_docs_write(self):
-        env = {**DOCS, 'FAKE_DOCS_REVIEW_NO_TEST': '1'}
+        env = {**DOCS, 'FAKE_SECURITY_NO_TEST': '1'}
         held = self.run_coordinator(*ON, env=env)
-        self.assert_stop(held, rc.DOCS_TEST_SHORTFALL)
+        self.assert_stop(held, rc.FINAL_TEST_STOP)
         self.assertEqual(self.state()['phase'], 'EXEC')
         ruling, _ = self.waive(*ON)
         self.docs_resume(ruling, env)
@@ -119,7 +116,7 @@ class GapTests(unittest.TestCase):
         self.assert_stop(self.run_coordinator(*ON, env=NO_RUN), shortfall('reviewer'))
         first, _ = self.waive(*ON)
         resumed = self.action('resume', *ON, env={**DOCS, **FAILING})
-        self.assert_stop(resumed, rc.DOCS_TEST_SHORTFALL)
+        self.assert_stop(resumed, rc.FINAL_TEST_STOP)
         second, _ = self.waive(*ON)
         self.assertEqual((first['id'], second['id']), ('O001', 'O002'))
         self.assertNotEqual(first['test_waiver']['tree_sha256'], second['test_waiver']['tree_sha256'])

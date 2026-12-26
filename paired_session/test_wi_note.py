@@ -212,7 +212,7 @@ class OperatorNoteTests(unittest.TestCase):
             self.assertIn('N001: ' + note, self.prompt(h, reviewer))
 
             audiences = (('shadow', 'shadow', 'EXEC'), ('gate', 'gate', 'EXEC'),
-                         ('POLISH-Q specialist', 'reviewer', 'POLISH-Q'), ('DOCS review', 'reviewer', 'DOCS'),
+                         ('POLISH-Q specialist', 'reviewer', 'POLISH-Q'),
                          ('SECURITY review', 'reviewer', 'SECURITY'))
             for audience, role, phase in audiences:
                 with self.subTest(audience=audience):
@@ -382,10 +382,11 @@ class OperatorNoteTests(unittest.TestCase):
             self.assertIn(QUESTION, recovered['delivered_review'])
 
     def done_with_note(self, h):
-        h.host_tests = 'off'   # these pin the stop of a run without a host test run
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(h.root / 'no-test')}
-        held = h.run_coordinator(*ON, env=env)
-        self.assert_result(held, 2, 'HOLD: DOCS reviewer did not observe a successful run')
+        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}
+        stop = RuntimeError('stopped before the DOCS receipt')   # the writer turn is recorded, its receipt is not
+        with patch.dict(os.environ, env), patch.object(rc.Coordinator, '_carry_docs_writer', side_effect=stop):
+            held = rc.Coordinator(rc.parser().parse_args(h.command(*ON, '--skip-probe')[2:]))
+            self.assertEqual((held.drive(), held.state['hold_reason']), ('HOLD', str(stop)))
         note_text = 'Mention the migration in the changelog.'
         [writer] = [turn for turn in self.state(h)['turns'] if (turn['role'], turn['phase']) == ('author', 'DOCS')]
         prompt_path = h.run_dir / 'evidence' / f"{writer['sequence']:03d}-docs-author.prompt.txt"

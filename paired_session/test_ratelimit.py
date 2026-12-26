@@ -21,7 +21,6 @@ SITES = (   # (prompt marker, role, phase)
     ('Role: finisher, fresh. Phase: FINISH.', 'author', 'FINISH'),
     ('Role: specialist code-reviewer', 'reviewer', 'POLISH-Q'),
     ('Role: docs writer, fresh. Phase: DOCS.', 'author', 'DOCS'),
-    ('Role: docs reviewer, fresh. Phase: DOCS.', 'reviewer', 'DOCS'),
     ('Role: security reviewer, fresh. Phase: SECURITY.', 'reviewer', 'SECURITY'),
 )
 
@@ -32,7 +31,7 @@ class RateLimitDriveTests(unittest.TestCase):
         self.addCleanup(self.h.doCleanups)
         self.h.setUp()
         self.addCleanup(self.h.tearDown)
-        self.docs = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}   # a DOCS write, so the docs reviewer runs too
+        self.docs = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}   # a DOCS write
 
     def state(self):
         return json.loads((self.h.run_dir / 'state.json').read_text())

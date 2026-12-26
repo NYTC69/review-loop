@@ -313,12 +313,6 @@ class StageHoldTextTests(unittest.TestCase):
         self.assertEqual(rc.unusable_review('specialist x', {**self.HOLD, 'status': 'REVISE'}),
                          'specialist x returned REVISE without a usable review')
 
-    def test_a_docs_reviewer_hold(self):
-        with self.assertRaises(RuntimeError) as raised:
-            self.case.docs_review_with(self.HOLD)
-        self.assertEqual(str(raised.exception), 'docs reviewer returned HOLD without a usable review: '
-                         + FIELD_EVIDENCE + '; resume reviews again')
-
     def test_a_security_reviewer_hold_is_discarded_as_before(self):
         co, tree = self.case.at_security()
         with mock.patch.object(co, 'materialize_review_context'), mock.patch.object(co, 'render'), \

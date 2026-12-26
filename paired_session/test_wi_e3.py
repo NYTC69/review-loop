@@ -112,7 +112,7 @@ class DeliveredRejectionTests(unittest.TestCase):
                     self.assertEqual(prompt.count(TEXT), 1)
             fresh = [turn for turn in later if turn['role'] == 'shadow' or
                      (turn['role'] == 'reviewer' and turn['phase'] in ('POLISH-Q', 'DOCS', 'SECURITY'))]
-            self.assertTrue({'DOCS', 'SECURITY'} <= {turn['phase'] for turn in fresh}, seen)
+            self.assertTrue({'SECURITY'} <= {turn['phase'] for turn in fresh}, seen)
             for turn in fresh:
                 with self.subTest(fresh=(turn['role'], turn['phase'], turn['sequence'])):
                     self.assert_fresh(h, turn)

@@ -1,9 +1,6 @@
 """V302-W: DOCS prompts require observed facts and blocking false-claim findings."""
-from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
 
-from paired_session import coordinator as rc
 from paired_session import worktree_lifecycle as wl
 
 
@@ -24,26 +21,6 @@ class DocsObservedFactsTests(unittest.TestCase):
                                   prompt)
                 else:
                     self.assertNotIn('Add one entry for run', prompt)
-
-    def test_docs_reviewer_prompt_makes_false_or_unsupported_statements_at_least_major(self):
-        co = rc.Coordinator.__new__(rc.Coordinator)
-        co.args = SimpleNamespace(test_command='python3 -m unittest')
-        co.state = {'finding_ledger': []}   # v3.8.1: the docs review lists its own open rows
-        with patch.object(co, 'materialize_review_context'), \
-                patch.object(co, '_change_noun', return_value='this uncommitted change'), \
-                patch.object(co, '_changed_paths', return_value=['README.md']), \
-                patch.object(co, '_review_protocol', return_value='Review protocol.'), \
-                patch.object(co, '_docs_budget'), \
-                patch.object(rc.opv, 'prompt_block', return_value=''), \
-                patch.object(co, 'invoke', side_effect=RuntimeError('prompt captured')) as invoke:
-            with self.assertRaisesRegex(RuntimeError, 'prompt captured'):
-                co._docs_review_turn('candidate-tree', ['README.md'])
-        role, phase, prompt, _ = invoke.call_args.args
-        self.assertEqual((role, phase), ('reviewer', 'DOCS'))
-        self.assertTrue(invoke.call_args.kwargs['fresh'])
-        self.assertIn('A false or unsupported statement written by the DOCS stage '
-                      '(in the paths listed below as Documentation written by the DOCS stage) is at least MAJOR.', prompt)
-
 
 if __name__ == '__main__':
     unittest.main()

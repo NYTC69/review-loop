@@ -7,7 +7,7 @@ from typing import NamedTuple
 BUDGET_CAPS = MappingProxyType({
     'PLAN': (3, 5), 'EXEC': (6, 8), 'gate': (2, 4), 'FINISH': (4, 6),
     'POLISH-Q': (32, 50), 'specialist': (4, 6), 'analyzer': (4, 6),
-    'test-writer': (2, 4), 'simplifier': (2, 4), 'DOCS': (7, 10),
+    'test-writer': (2, 4), 'simplifier': (2, 4), 'DOCS': (4, 6),
     'final-review': (2, 4), 'SECURITY': (3, 5), 'local-checks': (16, 24),
     'run-calls': (192, 224), 'item-calls': (384, 448), 'epochs': (15, 17),
     'replays': (12, 14), 'rejects': (2, 2), 'launches': (4, 8),

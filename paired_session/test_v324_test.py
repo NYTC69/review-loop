@@ -286,28 +286,26 @@ class FailedTestApprovalTests(unittest.TestCase):
                     # WI-GATE1 S3 R3 F8: test evidence is the only obstacle, so the HOLD asks for verification (no round used)
                     self.assertTrue(co.state['hold_reason'].startswith(rc.TEST_EVIDENCE_HOLD))
 
-    def test_docs_review_with_failed_own_run_passes_with_current_record(self):
+    def test_security_review_with_failed_own_run_passes_with_current_record(self):
         co = self.coordinator()
+        co.state['lifecycle'] = {}   # the stage review keeps its turn there
         tree = rc.git_snapshot(self.workspace)[0]
-        answer = {'status': 'APPROVE', 'full_review': [], 'observed_commands': [
+        answer = {'status': 'APPROVE', 'full_review': [], 'verified_claims': [{'claim': 'read', 'file': 'tracked.txt', 'line': 1}],
+                  'observed_commands': [
             {'command': co.args.test_command, 'exit_code': 1, 'output': 'FAILED fake test', 'source': 'command_execution'}]}
 
         def invoke(role, phase, prompt, schema, fresh=False):
-            co.state['turns'].append({'sequence': 99, 'role': role, 'phase': phase, 'snapshot_before': tree})
+            co.state['turns'].append({'sequence': 99, 'role': role, 'phase': phase, 'snapshot_before': tree,
+                                      'snapshot_after': tree, 'observed_tool_calls': ['Bash'], 'answer': answer,
+                                      'observed_commands': answer['observed_commands']})
             return {'sequence': 99, 'answer': answer}
 
-        def docs_review():
-            with patch.object(co, 'invoke', side_effect=invoke), patch.object(co, 'materialize_review_context'), \
-                    patch.object(co, '_docs_budget'), patch.object(co, 'render'):
-                return co._docs_review_turn(tree, ['docs/guide.md'])
-
-        with self.assertRaises(RuntimeError) as caught:
-            docs_review()
-        self.assertIn('DOCS reviewer did not observe a successful run of the configured test command', str(caught.exception))
+        with patch.object(co, 'invoke', side_effect=invoke), patch.object(co, 'materialize_review_context'), \
+                patch.object(co, 'render'):
+            co._security_review_turn(tree, 'w-SECURITY-0-0')
+        self.assertEqual(co._test_proof(tree), {})
         self.attach(co)
-        review = docs_review()
-        self.assertEqual((review['status'], review['observed_test'], review['operator_test_evidence']),
-                         ('APPROVE', None, 'V001'))
+        self.assertEqual(co._test_proof(tree)['operator_test_evidence'], 'V001')
 
     def test_report_mode_ignores_a_passing_record(self):
         co = self.coordinator()

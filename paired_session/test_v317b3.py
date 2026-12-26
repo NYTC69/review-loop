@@ -139,8 +139,9 @@ class AuthorRulingTests(unittest.TestCase):
         [docs] = self.prompts(0, 'DOCS')
         config = state['config']
         allow = sorted(rc.Path(path).relative_to(self.workspace.resolve()).as_posix() for path in config['docs_allowlist'])
-        self.assertEqual(docs, wl.docs_prompt(config.get('docs_file'), allow, self.run_dir.name,
-                                              self.workitem.read_text()) + rc.LONG_COMMAND_RULE_HEADING + author_rule)
+        self.assertEqual(docs, wl.docs_prompt(None, [path for path in allow if path != 'CHANGELOG.md'], self.run_dir.name,
+                                              self.workitem.read_text(), 'CHANGELOG.md')   # the repository has no changelog
+                         + rc.LONG_COMMAND_RULE_HEADING + author_rule)
 
 
 if __name__ == '__main__': unittest.main()

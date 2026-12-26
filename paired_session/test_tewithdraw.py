@@ -149,16 +149,15 @@ class WaiverCliTests(unittest.TestCase):
         flags = ('--lifecycle-mode', 'on', '--max-invocations', '60', *ROLES)
         self.withdraw(self.held(*flags), *flags)
         resumed = self.action('resume', *flags, env={**FAILING, 'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'})
-        self.assertIn('HOLD: DOCS reviewer did not observe a successful run of the configured test command', resumed.stdout,
+        self.assertIn('HOLD: ' + rc.FINAL_TEST_STOP, resumed.stdout,
                       resumed.stdout + resumed.stderr)
         state = self.state()
         finish = next(turn for turn in state['turns'] if turn['phase'] == 'FINISH')
         self.assertIn(NOTICE, self.prompt(finish))   # the same tree: the finisher knows why the test fails
-        docs = state['turns'][-1]
-        self.assertEqual((docs['role'], docs['phase']), ('reviewer', 'DOCS'))
-        self.assertNotIn('operator_test_waiver', docs)
-        self.assertNotIn(NOTICE, self.prompt(docs))
-        self.assertNotIn(REASON, self.prompt(docs))
+        security = state['turns'][-1]
+        self.assertEqual((security['role'], security['phase']), ('reviewer', 'SECURITY'))
+        self.assertNotIn('operator_test_waiver', security)
+        self.assertNotIn(NOTICE, self.prompt(security))
 
 
 class WaiverTests(unittest.TestCase):

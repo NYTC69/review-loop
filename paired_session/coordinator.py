@@ -258,8 +258,9 @@ TEST_EVIDENCE_HOLD = ('EXEC APPROVE needs test evidence the role sandbox could n
                       + TEST_WAIVER_OPTION)
 NO_LEDGER_ROW = 'configured-test waiver, no ledger row'
 DOCS_TEST_SHORTFALL = 'DOCS reviewer did not observe a successful run of the configured test command'
+FINAL_TEST_STOP = 'SECURITY: no passing result of the configured test on the final tree'
 # The HOLD reasons that lack passing test evidence, by stable prefix (a run saved by an earlier release matches too).
-TEST_EVIDENCE_STOPS = (TEST_EVIDENCE_HOLD.split(': run the configured', 1)[0], DOCS_TEST_SHORTFALL, *(
+TEST_EVIDENCE_STOPS = (TEST_EVIDENCE_HOLD.split(': run the configured', 1)[0], DOCS_TEST_SHORTFALL, FINAL_TEST_STOP, *(
     f'{role} EXEC approval lacks an observed successful configured test command' for role in ('reviewer', 'shadow', 'gate')))
 STALE_WAIVER_HOLD = ('stale EXEC approval: the workspace changed after an approval that relied on a test waiver, so the gate was not '
                      'dispatched; resume reviews the current tree')
@@ -309,7 +310,7 @@ def category_blocks(row: dict) -> bool:
     """WI-GATE1 S3: the category half of the threshold. A row without a `category` key (a program row that sets none, or a
     row saved before WI-GATE1) keeps its severity-only behavior; a post-gate row that is not a regression never blocks. A row in
     a blocking category whose reachability is empty still blocks (S3 R2 F1: an incomplete answer never demotes a finding)."""
-    if row.get('advisory_reason') or row.get('post_gate_nonblocking') or row.get('needs_confirmation'):
+    if any(row.get(key) for key in ('advisory_reason', 'post_gate_nonblocking', 'needs_confirmation', 'retired')):
         return False
     if 'category' not in row:
         return True
@@ -451,10 +452,6 @@ class RunLeaseError(RuntimeError):
 
 class InvalidDispositionIDs(RuntimeError):
     """A disposition answer contains duplicate or unknown ledger IDs."""
-
-
-class DocsBudgetSpent(RuntimeError):
-    """WI-POSTGATE D: the DOCS stage cap has no room for the next call; DOCS moves on to SECURITY with its open rows."""
 
 
 class WorktreeDeliveryHold(RuntimeError):
@@ -4500,7 +4497,8 @@ class Coordinator:
         if location is None:
             return None
         blocking = blocks_by_severity(finding) and not finding.get('out_of_delta')
-        return next((row for row in rows if row.get('phase') == phase and
+        report = self.state['config'].get('review_report')
+        return next((row for row in rows if row.get('phase') == phase and (report or not row.get('retired')) and
                      (row.get('owner_role') or '').startswith('specialist:') and row['owner_role'] != owner and
                      (not blocking or (blocks_by_severity(row) and not row.get('out_of_delta'))) and
                      (not finding.get('security') or row.get('security')) and
@@ -4862,7 +4860,7 @@ class Coordinator:
                 if mismatch:
                     reason += (f". Attached verification {mismatch['id']} command `{mismatch['command']}` does not match "
                                f"the configured test command:\n{self.args.test_command}")
-        if (reason.startswith(DOCS_TEST_SHORTFALL) and self.args.test_command and not report_mode
+        if (reason.startswith((DOCS_TEST_SHORTFALL, FINAL_TEST_STOP)) and self.args.test_command and not report_mode
                 and TEST_WAIVER_OPTION not in reason):
             reason += TEST_EVIDENCE_GUIDANCE
         if reason == 'rejected-tree':
@@ -5448,8 +5446,7 @@ class Coordinator:
                       'polish-simplify': 'the POLISH-Q simplifier', 'polish-tests': 'the POLISH-Q test writer',
                       'polish-q': 'the next POLISH-Q fix, POLISH-Q writer or DOCS writer turn',
                       'polish-recheck': 'the next POLISH-Q fix, POLISH-Q writer or DOCS writer turn',
-                      'docs-review': f'the next {phase} author turn if the docs review requests changes'}.get(
-                          waiting, f'the next {phase} author turn')
+                      }.get(waiting, f'the next {phase} author turn')
         if at_limit and waiting in ('author', 'reviewer', 'gate', 'polish-fix'):
             target += f' after resume --add-rounds N at this {phase} round-limit HOLD'
         return target + ', if one is newly dispatched (a recorded turn reused on resume takes no note)'
@@ -8534,7 +8531,7 @@ class Coordinator:
 
     def _post_author_next(self) -> str:
         """v3.8.1: after an EXEC author turn of a later epoch whose every change since the EXEC convergence is a docs path,
-        only the fresh docs review runs ('docs-review'); anything else, or an older state, replays the reviewer ('reviewer')."""
+        the run goes on to SECURITY ('docs-review'); anything else, or an older state, replays the reviewer ('reviewer')."""
         life = self.state.get('lifecycle')
         if not (worktree_lifecycle.is_worktree(self.state) and self.state['phase'] == 'EXEC' and life.get('stage') == 'EXEC'
                 and not self.state['config'].get('review_report')):
@@ -8557,27 +8554,6 @@ class Coordinator:
 
     def _docs_capture_dir(self, request: dict) -> Path:
         return self.internal / 'docs' / request['request_id']
-
-    def _docs_writer_route(self, tree: str, rows: list[dict]) -> None:
-        """WI-GATE1: a docs review REVISE in DOCS goes back to a new docs writer attempt on the reviewed tree (the DOCS
-        stage cap bounds it); EXEC is not reopened."""
-        self.state['lifecycle'].update(candidate_oid=tree, docs_feedback=[row['id'] for row in rows],
-                                       docs_candidate=self._save_approval_manifest('docs-candidate'))   # WI-DOCSFIX
-        self.state['next'] = 'docs'
-
-    def _docs_feedback_prompt(self) -> str:
-        ids = set((self.state.get('lifecycle') or {}).get('docs_feedback') or [])
-        rows = [row for row in self.state['finding_ledger'] if row['id'] in ids and row['status'] == 'open']
-        if not rows:
-            return ''
-        return ('\n\nThe fresh docs review of the current documentation requested changes. Fix them in the documentation '
-                'paths you may write; a fresh docs review checks them again:\n'
-                + worktree_lifecycle.delivered_findings('docs-review', rows))
-
-    def _docs_revise_rows(self) -> list[dict]:
-        blocking = self.blocking_open_findings()   # WI-POSTGATE: a docs row never blocks the run, but the docs writer
-        return [row for row in self.open_findings() if row.get('source') == 'docs-reviewer' and blocks_by_severity(row)
-                and not row.get('out_of_delta')] or blocking   # still gets every docs row that would have
 
     def _writer_git_state(self) -> dict:
         """HEAD, its branch and the staged entries: what a lifecycle writer must not change (doc 6, D8)."""
@@ -8697,13 +8673,11 @@ class Coordinator:
         self.save()
 
     def worktree_docs_turn(self) -> None:
-        """ADR-11 DOCS: a fresh docs writer; its allowlisted writes get a fresh docs review with an observed test, a
-        protected path HOLDs. WI-GATE1: the docs writer never reopens EXEC: its write outside the allowlist is rolled back
-        to the pre-DOCS tree and recorded (HOLD only when the rollback fails), and a docs review REVISE goes back to the docs
-        writer (bounded by the DOCS stage cap). WI-DOCSFIX: only the writer turn's own write is rolled back (WI-DOCSFIX2:
-        an errored or discarded writer turn's too, before the re-dispatch); an operator edit outside the docs paths goes to
-        the EXEC reviewer (_docs_operator_route), and past the DOCS cap one docs review of a tree no docs review has seen may
-        run (_docs_beyond_cap)."""
+        """ADR-11 DOCS: a fresh docs writer, then SECURITY; a protected path HOLDs. WI-GATE1: the docs writer never reopens
+        EXEC: its write outside the allowlist is rolled back to the pre-DOCS tree and recorded (HOLD only when the rollback
+        fails). WI-DOCSFIX: only the writer turn's own write is rolled back (WI-DOCSFIX2: an errored or discarded writer
+        turn's too, before the re-dispatch); an operator edit outside the docs paths goes to the EXEC reviewer
+        (_docs_operator_route). A spent DOCS stage cap goes on to SECURITY without a writer (_docs_spent)."""
         life, workspace = self.state['lifecycle'], self.workspace
         allow = set(self._docs_allowlist())
         request = worktree_lifecycle.stage_request(life, 'docs-writer')
@@ -8726,14 +8700,14 @@ class Coordinator:
                     return   # a change outside the docs paths: the EXEC reviewer
                 operator_docs = worktree_lifecycle.manifest_delta(expected, dict(manifest))
                 manifest = [list(item) for item in expected.items()]   # the base (its saved form): the writer's delta and
-                # the docs review include the operator's doc edits
+                # the receipt include the operator's doc edits
             if continued:
                 try:
                     manifest = json.loads((self.evidence / f"{previous['request_id']}-docs-base.json").read_text(encoding='utf-8'))
                 except (OSError, ValueError) as exc:
                     raise RuntimeError(f'DOCS base manifest is unreadable: {exc}; abort') from exc
             owned = {**self._docs_owned(), **(previous['docs_written'] if continued else {}), **dict.fromkeys(operator_docs)}
-            if touched := sorted(set(self._changed_paths(deleted=True)) & allow - set(owned)):   # DOCS reviews its own entries again
+            if touched := sorted(set(self._changed_paths(deleted=True)) & allow - set(owned)):   # DOCS may rewrite its own entries
                 raise RuntimeError('the EXEC-reviewed change already touches docs allowlist paths: ' + ', '.join(touched) +
                                    '; abort, or rerun with those paths outside --docs-file/--docs-allowlist')
             if bad := sorted(path for path in allow if (workspace / path).is_dir() or   # the config-time invariant again:
@@ -8749,12 +8723,8 @@ class Coordinator:
         if hashlib.sha256(json.dumps(base, ensure_ascii=False, separators=(',', ':')).encode()).hexdigest() != request['candidate_oid']:
             raise RuntimeError('DOCS base manifest differs from the POLISH-Q-approved tree; abort')
         def writer_prompt():   # called only for a dispatch, never for a reused recorded turn
-            self._docs_budget()
-            return (worktree_lifecycle.docs_prompt(self.state['config'].get('docs_file'), sorted(allow),
-                                                   self.run_dir.name, self.workitem.read_text(encoding='utf-8'))
-                    + self.operator_rulings_prompt('author') + self._docs_feedback_prompt()
+            return (self._docs_writer_task(allow) + self.operator_rulings_prompt('author')
                     + opv.prompt_block(self, git_snapshot(workspace)[0], atomic_json))
-        recheck = False
         pending = self.state['lifecycle']['pending'] == request
         if not (pending and self._recorded_lifecycle_writer(request)):
             if pending and (git_base := self.state['lifecycle'].get('writer_git')):   # the git guard HOLD comes first
@@ -8763,26 +8733,15 @@ class Coordinator:
             tree, manifest = git_snapshot(workspace)   # WI-DOCSFIX: an operator change at a DOCS HOLD, before any dispatch
             if self._docs_operator_route(dict(base), dict(manifest), tree, request):
                 return
-            changed = worktree_lifecycle.manifest_delta(dict(base), dict(manifest))   # docs paths only (operator route above)
-            recheck = self._docs_beyond_cap(request, tree, 2, bool(changed or self._docs_owned()))   # WI-POSTGATE: a writer
-            if recheck == 'spent':   # only with room for its review; no room and nothing unreviewed: on to SECURITY
-                return self._docs_spent(request, changed)
-        if recheck:
-            if self.state['lifecycle']['pending'] != request:   # the git baseline a later writer attempt of this request needs
-                self.state['lifecycle']['writer_git'] = {**self._writer_git_state(), 'sequence': self.state['sequence']}
-                self.state['lifecycle'] = lifecycle_spine.begin(self.state['lifecycle'], request)
-            self.state['lifecycle']['docs_recheck'] = {'request_id': request['request_id'], 'tree': tree}
-            self.save()
-            result, own, writer_before, writer_after = None, [], {}, {}
-        else:
-            result = self._lifecycle_writer(request, 'docs writer', writer_prompt)
-            self.render(result, 'docs-writer', 'DOCS')
-        sequence = result['sequence'] if result else None
+            if self._stage_calls('DOCS') + 1 > self._worktree_run_cap('DOCS'):
+                return self._docs_spent(request, worktree_lifecycle.manifest_delta(dict(base), dict(manifest)))
+        result = self._lifecycle_writer(request, 'docs writer', writer_prompt)
+        self.render(result, 'docs-writer', 'DOCS')
+        sequence = result['sequence']
         tree, manifest = git_snapshot(workspace)
         before, after = dict(base), dict(manifest)
-        if result:
-            writer_before, writer_after = self._docs_writer_manifests(sequence, before, after, tree)
-            own = worktree_lifecycle.manifest_delta(writer_before, writer_after)   # what this writer turn itself changed
+        writer_before, writer_after = self._docs_writer_manifests(sequence, before, after, tree)
+        own = worktree_lifecycle.manifest_delta(writer_before, writer_after)   # what this writer turn itself changed
         # WI-DOCSFIX (AC1): only the writer's own outside write is rolled back, while it is still there and the capture (the
         # DOCS base) holds what the writer started from; anything else outside the docs paths is the operator's (EXEC below)
         outside = [path for path in own if path not in allow and after.get(path) != before.get(path)
@@ -8809,63 +8768,54 @@ class Coordinator:
         receipt = {**request, 'status': 'READY', 'output_oid': tree, 'sequence': sequence, 'docs_paths': changed,
                    'docs_written': {path: after.get(path) for path in changed if path in allow},
                    **({'rolled_back_outside': outside, 'rollback_diff': rolled_back} if outside and not rollback_error else {})}
-        reason = '; '.join([*(['docs writer: ' + result['answer']['body']] if result and result['answer']['status'] == 'HOLD' else []),
+        reason = '; '.join([*(['docs writer: ' + result['answer']['body']] if result['answer']['status'] == 'HOLD' else []),
                             *([rollback_error] if rollback_error else []),
                             *(['DOCS writer changed protected paths: ' + ', '.join(denied) + '; restore them or abort']
                               if denied else [])]) or None
         outside = [path for path in changed if path not in allow]   # empty unless the rollback failed (then the run HOLDs)
-        if result and changed and not denied and not outside:   # v3.7.2: a docs-only change keeps the operator's records for the tree it left
-            writer = next((turn for turn in self.state['turns'] if turn.get('sequence') == sequence), {})
-            from_trees = {request['candidate_oid'], *([writer['snapshot_before']] if writer.get('snapshot_before') else [])}
-            if carried := opv.carry_docs_only(self, from_trees, tree, changed, sequence, atomic_json):
-                receipt['opv_carried'] = carried
-                print(f"NOTE: {opv.actors(self, carried)} verification {', '.join(carried)} carried over to the DOCS tree "
-                      f"(docs-only change: {', '.join(changed[:10])})")
+        if changed and not denied and not outside:
+            self._carry_docs_writer(receipt, request['candidate_oid'], tree, changed, sequence)
         opv.void_stale(self, tree, atomic_json)   # any other change voids them, as after every author turn
-        owned = self._docs_owned()
-        revise = False
-        if not reason and (changed or owned or recheck):   # every DOCS-written doc gets a fresh docs review
-            if not recheck and (beyond := self._docs_beyond_cap(request, tree)) == 'spent':   # an unchanged, reviewed tree
-                self._docs_spent(request, changed, sequence, {key: receipt[key] for key in (
-                    'rolled_back_outside', 'rollback_diff', 'opv_carried') if key in receipt})   # the writer's audit records
-                return
-            if not recheck and beyond:
-                recheck = True
-                self.state['lifecycle']['docs_recheck'] = {'request_id': request['request_id'], 'tree': tree}
-                self.save()
-            review = self._docs_review_turn(tree, sorted({*changed, *owned}), recheck=recheck)
-            if review.get('test_failure') or review.get('tree_changed'):
-                return self._docs_host_route(receipt, tree, [*changed, *owned], review)
-            if recheck and result is None:
-                review['operator_recheck'] = True   # legacy marker for the route with no recorded writer
-            receipt['review'] = review
-            if recheck:
-                receipt['sequence'] = receipt['sequence'] or review['sequence']
-                receipt['writer_skipped'] = result is None
-            revise = review['status'] != 'APPROVE'   # WI-GATE1: its findings go back to the docs writer
-        if not reason and not revise and (blocking := self.blocking_open_findings()):
+        if not reason and (blocking := self.blocking_open_findings()):
             reason = 'DOCS cannot advance with open blocking findings: ' + ', '.join(row['id'] for row in blocking)
-        receipt['route'] = 'HOLD' if reason else 'DOCS' if revise else 'SECURITY'
+        receipt['route'] = 'HOLD' if reason else 'SECURITY'
         self.state['lifecycle'] = lifecycle_spine.complete(
             self.state['lifecycle'], {**receipt, 'status': 'HOLD' if reason else 'READY'})
-        self.state['lifecycle'].pop('writer_git', None)
-        self.state['lifecycle'].pop('docs_feedback', None)
-        self.state['lifecycle'].pop('docs_recheck', None)
-        if not reason:   # reviewed (SECURITY) or about to be (a docs writer fix): DOCS owns what it wrote (values: audit only)
-            self.state['lifecycle']['docs_owned'] = {**self.state['lifecycle'].get('docs_owned', {}), **receipt['docs_written']}
+        for key in ('writer_git', 'docs_feedback', 'docs_recheck'):   # the last two: saved by an earlier release
+            self.state['lifecycle'].pop(key, None)
         if reason:
             self.hold(reason)
-        elif revise:
-            self._docs_writer_route(tree, self._docs_revise_rows())
-        else:
+        else:   # DOCS owns what it wrote (values: audit only)
+            self.state['lifecycle']['docs_owned'] = {**self.state['lifecycle'].get('docs_owned', {}), **receipt['docs_written']}
             self.state['lifecycle'].update(stage='SECURITY', candidate_oid=tree,   # SECURITY binds the DOCS output
                                            docs_approval=self._save_approval_manifest('docs'))
             self.state['next'] = 'security'
         self.save()
 
+    def _docs_writer_task(self, allow) -> str:
+        """The docs writer's task. It adds a changelog entry only to a file that exists; a missing one is not created."""
+        name, missing = self.state['config'].get('docs_file'), None
+        if name and not (self.workspace / name).is_file():
+            name, missing = None, Path(name).relative_to(self.workspace).as_posix()
+            if self.state['lifecycle'].get('changelog_missing') != missing:
+                self.state['lifecycle']['changelog_missing'] = missing
+                self.save()
+                print(f'NOTE: {missing} does not exist: the docs writer adds no changelog entry and creates no changelog')
+        return worktree_lifecycle.docs_prompt(name, sorted(set(allow) - {missing}), self.run_dir.name,
+                                              self.workitem.read_text(encoding='utf-8'), missing)
+
+    def _carry_docs_writer(self, receipt: dict, base_oid: str, tree: str, changed: list[str], sequence: int) -> None:
+        """v3.7.2: a docs-only change keeps the operator's and the coordinator's records for the tree it left."""
+        writer = next((turn for turn in self.state['turns'] if turn.get('sequence') == sequence), {})
+        from_trees = {base_oid, *([writer['snapshot_before']] if writer.get('snapshot_before') else [])}
+        if carried := opv.carry_docs_only(self, from_trees, tree, changed, sequence, atomic_json):
+            receipt['opv_carried'] = carried
+            print(f"NOTE: {opv.actors(self, carried)} verification {', '.join(carried)} carried over to the DOCS tree "
+                  f"(docs-only change: {', '.join(changed[:10])})")
+
     def _docs_candidate_manifest(self) -> Optional[dict]:
         """WI-DOCSFIX: the manifest of the tree DOCS was handed (candidate_oid): the POLISH-Q approval, the tree a docs review
-        REVISE handed back, or an earlier DOCS base of the same candidate. None (an older state) keeps today's refusal."""
+        of an earlier release handed back, or an earlier DOCS base of the same candidate. None keeps the refusal."""
         life = self.state['lifecycle']
         rows = [*life['receipts'], *([life['pending']] if life['pending'] else [])]
         records = [life.get('docs_candidate'), life.get('polish_approval'),
@@ -8954,8 +8904,8 @@ class Coordinator:
         """WI-DOCSFIX (AC2): a change since the DOCS base on a path the DOCS writer may not edit (code, outside the docs
         allowlist or in the DOCS HOLD set) that the docs writer did not make is the operator's: it is never rolled back and
         never accepted by DOCS. EXEC review runs again (stage EXEC, a new epoch, the reviewer), as for the docs-only fix
-        route with another open blocker; the docs allowlist paths changed since the base are owned by the next DOCS pass,
-        which reviews them. A pending DOCS request is closed with route EXEC. False when there is no such change."""
+        route with another open blocker; the docs allowlist paths changed since the base are owned by the next DOCS pass.
+        A pending DOCS request is closed with route EXEC. False when there is no such change."""
         allow = set(self._docs_allowlist())
         delta = worktree_lifecycle.manifest_delta(base, current)
         paths = [path for path in delta if path not in exempt and
@@ -8979,62 +8929,18 @@ class Coordinator:
         self.progress('docs-operator-change', paths=paths[:20])
         return True
 
-    def _docs_host_route(self, receipt: dict, tree: str, paths, review: dict) -> None:
-        """Leave DOCS for EXEC (a new epoch): a failed host run goes to the author, never to the docs writer; a tree that
-        changed during the wait goes to the reviewer. DOCS keeps the allowlist paths it wrote or had under review, so the
-        author may repair them and the next DOCS pass accepts them."""
-        manifest, allow = dict(git_snapshot(self.workspace)[1]), set(self._docs_allowlist())
-        written = {**receipt.get('docs_written', {}), **{path: manifest.get(path) for path in paths if path in allow}}
-        life = lifecycle_spine.complete(self.state['lifecycle'], {
-            **receipt, 'status': 'READY', 'output_oid': tree, 'docs_written': written, 'route': 'EXEC',
-            'review': {key: value for key, value in review.items() if key not in ('test_failure', 'tree_changed')}})
-        for key in ('writer_git', 'docs_feedback', 'docs_recheck', 'docs_skip', 'docs_only'):
-            life.pop(key, None)
-        life['docs_owned'] = {**life.get('docs_owned', {}), **written}
-        self.state['lifecycle'] = {**life, 'stage': 'EXEC', 'epoch': life['epoch'] + 1, 'candidate_oid': None}
-        if review.get('test_failure'):
-            return self._route_host_failure(review['test_failure'], review['sequence'])
-        self.state.update(phase='EXEC', next='reviewer', pending_reviewer_result_sequence=None, delivered_review='')
-        self.save()
-
-    def _docs_beyond_cap(self, request: dict, tree: str, need: int = 1, docs: bool = True):
-        """WI-DOCSFIX (AC3): False while the DOCS cap has room for the next `need` calls (WI-POSTGATE: a docs writer needs 2,
-        itself and its review). Beyond it, no docs writer runs, but one docs review of a tree with docs to review that no
-        docs review has seen may (once per tree; a replay of that recheck, marked by docs_recheck, continues it): an
-        operator-changed tree, or the output of a docs writer recorded on the last DOCS slot (a v3.16.x state). Otherwise
-        'spent' (WI-POSTGATE D): DOCS moves on to SECURITY with its open rows (_docs_spent) instead of the budget HOLD."""
-        replay = self.state['lifecycle'].get('docs_recheck') == {'request_id': request['request_id'], 'tree': tree}
-        if not replay and self._stage_calls('DOCS') + need <= self._worktree_run_cap('DOCS'):
-            return False
-        reviewed = any(turn.get('role') == 'reviewer' and turn.get('phase') == 'DOCS' and not turn.get('error')
-                       and turn.get('snapshot_before') == tree for turn in self.state['turns'])
-        if not replay and (reviewed or not docs):
-            return 'spent'
-        self._require_polish_invocations(1, 'the DOCS recheck')
-        print(f'NOTE: the DOCS budget has no room for a docs writer; one docs review of the unreviewed tree {tree[:12]} runs')
-        return True
-
-    def _docs_spent(self, request: dict, paths: list[str], sequence: Optional[int] = None,
-                    audit: Optional[dict] = None) -> None:
-        """WI-POSTGATE D: the DOCS budget is spent. DOCS completes its request READY with route SECURITY, budget_spent and
-        the open docs rows it leaves (leftover: reported for the owner's decision, never a HOLD), and SECURITY binds the tree.
-        `paths`: the docs paths changed since the DOCS base. Callers reach it only without an outside or protected change
-        (the operator route, the rollback and the protected-path HOLDs come first), so integrity HOLDs are unchanged.
-        `audit`: a docs writer's rollback and carried-verification records, kept in the receipt."""
+    def _docs_spent(self, request: dict, paths: list[str]) -> None:
+        """The DOCS stage cap has no room for another writer: DOCS completes without one and SECURITY binds the tree.
+        `paths`: the docs paths changed since the DOCS base."""
         tree, manifest = git_snapshot(self.workspace)
         current, allow = dict(manifest), set(self._docs_allowlist())
         life = self.state['lifecycle']
         if life['pending'] != request:
             life = lifecycle_spine.begin(life, request)
-        leftover = [row['id'] for row in self.open_findings() if row.get('source') == 'docs-reviewer']
         written = {path: current.get(path) for path in paths if path in allow}
-        reviewed = any(row.get('stage') == 'DOCS' and row.get('output_oid') == tree
-                       and (row.get('review') or {}).get('status') in ('APPROVE', 'REVISE')
-                       for row in life['receipts'])
-        life = lifecycle_spine.complete(life, {**request, 'status': 'READY', 'output_oid': tree, 'sequence': sequence,
+        life = lifecycle_spine.complete(life, {**request, 'status': 'READY', 'output_oid': tree, 'sequence': None,
                                                'docs_paths': list(paths), 'docs_written': written, 'route': 'SECURITY',
-                                               'budget_spent': True, 'leftover': leftover,
-                                               **({'unreviewed_docs': sorted(paths)} if paths and not reviewed else {}), **(audit or {})})
+                                               'budget_spent': True})
         for key in ('writer_git', 'docs_feedback', 'docs_recheck', 'docs_skip', 'docs_only'):
             life.pop(key, None)
         life['docs_owned'] = {**life.get('docs_owned', {}), **written}
@@ -9043,18 +8949,15 @@ class Coordinator:
         life.update(stage='SECURITY', candidate_oid=tree, docs_approval=self._save_approval_manifest('docs'))
         self.state['next'] = 'security'
         self.save()
-        print('NOTE: the DOCS budget is spent; DOCS moves on to SECURITY' + (
-            ' with open docs findings for your decision: ' + ', '.join(leftover) if leftover else ''))
-        self.progress('docs-budget-spent', leftover=leftover[:20])
+        print('NOTE: the DOCS budget is spent; the docs writer does not run and DOCS moves on to SECURITY')
+        self.progress('docs-budget-spent')
 
     def _docs_writer_skip(self, request: dict) -> bool:
-        """v3.8.1 DOCS skip: when no non-doc path changed since the last DOCS approval, the writer is not dispatched again:
-        changed docs get the fresh docs review only, and an unchanged tree goes straight to SECURITY. False (an older state,
-        an earlier DOCS HOLD in this epoch, a code change) keeps today's writer path."""
+        """v3.8.1 DOCS skip: when no non-doc path changed since the last DOCS approval, the writer is not dispatched again
+        and the tree goes on to SECURITY. False (an older state, an earlier DOCS HOLD in this epoch, a code change) keeps
+        the writer path."""
         life = self.state['lifecycle']
         replaying = life.get('docs_skip') == request['request_id'] and life['pending'] == request
-        if life.get('docs_feedback') and not replaying:   # WI-GATE1: a docs review REVISE waits for the docs writer
-            return False
         approved = self._approval_manifest(life.get('docs_approval'))
         previous = next((row for row in reversed(life['receipts'])
                          if row.get('stage') == 'DOCS' and row.get('epoch') == life['epoch']), None)
@@ -9074,30 +8977,14 @@ class Coordinator:
         self.state['lifecycle'] = lifecycle_spine.begin(life, request)
         self.state['lifecycle']['docs_skip'] = request['request_id']
         self.save()
-        receipt = {**request, 'status': 'READY', 'output_oid': tree, 'sequence': None, 'docs_paths': changed,
-                   'docs_written': {}, 'writer_skipped': True}
-        review = None
-        if changed:   # the reviewed docs changed since the approval: a fresh docs review of exactly this tree
-            try:
-                review = receipt['review'] = self._docs_review_turn(tree, sorted({*changed, *self._docs_owned()}))
-            except DocsBudgetSpent:   # WI-POSTGATE D: docs paths only (checked above): on to SECURITY, no HOLD
-                self._docs_spent(request, changed)
-                return True
-            receipt['sequence'] = review['sequence']
-            if review.get('test_failure') or review.get('tree_changed'):
-                self._docs_host_route(receipt, tree, changed, review)
-                return True
-        revise = bool(review) and review['status'] != 'APPROVE'
-        reason = (None if revise or not (blocking := self.blocking_open_findings()) else
-                  'DOCS cannot advance with open blocking findings: ' + ', '.join(row['id'] for row in blocking))
-        receipt['route'] = 'HOLD' if reason else 'DOCS' if revise else 'SECURITY'
-        self.state['lifecycle'] = lifecycle_spine.complete(self.state['lifecycle'],
-                                                           {**receipt, 'status': 'HOLD' if reason else 'READY'})
+        reason = ('DOCS cannot advance with open blocking findings: ' + ', '.join(row['id'] for row in blocking)
+                  if (blocking := self.blocking_open_findings()) else None)
+        self.state['lifecycle'] = lifecycle_spine.complete(self.state['lifecycle'], {
+            **request, 'status': 'HOLD' if reason else 'READY', 'output_oid': tree, 'sequence': None, 'docs_paths': changed,
+            'docs_written': {}, 'writer_skipped': True, 'route': 'HOLD' if reason else 'SECURITY'})
         self.state['lifecycle'].pop('docs_skip', None)
         if reason:
             self.hold(reason)
-        elif revise:
-            self._docs_writer_route(tree, self._docs_revise_rows())
         else:
             self.state['lifecycle'].update(stage='SECURITY', candidate_oid=tree,
                                            docs_approval=self._save_approval_manifest('docs'))
@@ -9107,9 +8994,9 @@ class Coordinator:
 
     def worktree_docs_review_only_turn(self) -> None:
         """v3.8.1 docs-only fix: an EXEC author change that touched only docs paths since the EXEC convergence skips the
-        reviewer, shadow, gate, FINISH and POLISH-Q: the fresh docs review runs on that tree; APPROVE goes to SECURITY,
-        REVISE to the DOCS writer (WI-GATE1 R1 F5), and any other open blocker replays EXEC in full. A rejection fix never
-        takes this route (author_turn sends it to the reviewer)."""
+        reviewer, shadow, gate, FINISH and POLISH-Q and goes on to SECURITY; any other open blocker replays EXEC in full.
+        A rejection fix never takes this route (author_turn sends it to the reviewer). No model turn runs here; the saved
+        names `docs-review` and `docs-reviewer` stay, so a run an earlier release saved on this route continues."""
         life = self.state['lifecycle']
         scope = life.get('docs_only') or {}
         tree = git_snapshot(self.workspace)[0]
@@ -9126,25 +9013,12 @@ class Coordinator:
         paths = scope['paths']
         request = worktree_lifecycle.stage_request(self.state['lifecycle'], 'docs-reviewer')
         self.state['lifecycle'] = lifecycle_spine.begin(self.state['lifecycle'], request)
-        self.save()
-        try:
-            review = self._docs_review_turn(tree, sorted({*paths, *self._docs_owned()}))
-        except DocsBudgetSpent:   # WI-POSTGATE D: a docs-only change (scope): on to SECURITY, no HOLD; another role's
-            if self.blocking_open_findings():   # open blocker keeps today's HOLD (it needs the EXEC reviewer, not DOCS)
-                raise
-            return self._docs_spent(request, paths)
-        if review.get('test_failure') or review.get('tree_changed'):
-            return self._docs_host_route({**request, 'status': 'READY', 'output_oid': tree, 'sequence': review['sequence'],
-                                                  'docs_paths': paths, 'docs_written': {}, 'docs_only': True}, tree, paths, review)
         blocking = self.blocking_open_findings()
-        route = ('DOCS' if review['status'] != 'APPROVE' else 'EXEC' if blocking else 'SECURITY')
         self.state['lifecycle'] = lifecycle_spine.complete(self.state['lifecycle'], {
-            **request, 'status': 'READY', 'output_oid': tree, 'sequence': review['sequence'], 'docs_paths': paths,
-            'docs_written': {}, 'docs_only': True, 'review': review, 'route': route})
+            **request, 'status': 'READY', 'output_oid': tree, 'sequence': None, 'docs_paths': paths,
+            'docs_written': {}, 'docs_only': True, 'route': 'EXEC' if blocking else 'SECURITY'})
         self.state['lifecycle'].pop('docs_only', None)
-        if review['status'] != 'APPROVE':
-            self._docs_writer_route(tree, self._docs_revise_rows())
-        elif blocking:   # another role's blocker is open: the EXEC reviewer again
+        if blocking:   # another role's blocker is open: the EXEC reviewer again
             life = self.state['lifecycle']
             self.state['lifecycle'] = {**life, 'stage': 'EXEC', 'epoch': life['epoch'] + 1, 'candidate_oid': None}
             self.state.update(phase='EXEC', next='reviewer', delivered_review='')
@@ -9157,86 +9031,6 @@ class Coordinator:
             life.update(stage='SECURITY', candidate_oid=tree, docs_approval=self._save_approval_manifest('docs'))
             self.state['next'] = 'security'
         self.save()
-
-    def _docs_review_turn(self, tree: str, paths: list[str], recheck: bool = False) -> dict:
-        """Fresh docs reviewer over the full diff (a reviewer-only fast replay). A HOLD, an unusable review
-        or a missing observed test raises before the DOCS receipt, so resume reuses the writer and reviews again.
-        recheck (WI-DOCSFIX): the one review _docs_beyond_cap allows past the DOCS cap.
-        v3.8.1: it disposes the open docs rows no other role owns (fixed, withdrawn or still_open), so a docs fix the
-        EXEC author made is closed here without the EXEC reviewer."""
-        owned = [row for row in self.open_findings() if row.get('source') == 'docs-reviewer' and not row.get('owner_role')]
-        self.materialize_review_context()
-        prompt = ('Role: docs reviewer, fresh. Phase: DOCS.\n'
-                  f'Review the documentation of {self._change_noun("this uncommitted change")} against the full diff: '
-                  'the docs must describe the implemented behavior, APIs and logic accurately, and the '
-                  'changed code comments must match the code. A false or unsupported statement written by the DOCS stage '
-                  '(in the paths listed below as Documentation written by the DOCS stage) is at least MAJOR. '
-                  'Any claimed test, check or result that does not exist is also at least MAJOR, regardless of who '
-                  'wrote it. Judge other inaccurate documentation with normal severity judgement. '
-                  'A document that states false behavior a user would act on is category correctness; wording, style, '
-                  'completeness and changelog phrasing are category other: reported, never a blocker, kept for the BACKLOG. '
-                  'Do not modify any file. Documentation written by the '
-                  'DOCS stage: ' + ', '.join(paths) + '\n' + self._review_protocol(self._changed_paths()) + '\n' +
-                  self._test_instruction(tree) + '\n' + MISSING_HOST_TEST_RULE + '\n' +
-                  (worktree_lifecycle.owned_ledger(owned) + 'Close an open docs row as fixed only when the current tree '
-                   'fixes it; a row the tree does not fix stays still_open.\n' if owned else '') +
-                  'Return only JSON matching the supplied schema.' + opv.prompt_block(self, tree, atomic_json) +
-                  self.operator_rulings_prompt('fresh'))
-        if not recheck:
-            self._docs_budget()
-        result = self.invoke('reviewer', 'DOCS', prompt, review_schema(scoped=bool(self._usage_context())), fresh=True)
-        turn = next(t for t in self.state['turns'] if t['sequence'] == result['sequence'])
-        if turn.get('snapshot_before') != tree:
-            raise RuntimeError('docs reviewer reviewed a tree other than the one under review')
-        answer = self._stage_review_answer(result['answer'], 'docs-reviewer')
-        findings = worktree_lifecycle.normalized_findings('docs-reviewer', answer['full_review'], 'docs reviewer')
-        if answer['status'] == 'HOLD' or (answer['status'] != 'APPROVE' and not findings and not any(
-                row.get('disposition') == 'still_open' for row in answer.get('prior_findings') or [])):
-            raise RuntimeError(unusable_review('docs reviewer', answer) + '; resume reviews again')
-        manifest = dict(git_snapshot(self.workspace)[1])   # R1 F6: a path the DOCS writer cannot edit is no DOCS repair
-        backlog = [row for row in findings if row.get('file') and not self._doc_path(row['file'], manifest.get(row['file']))]
-        findings = [row for row in findings if row not in backlog]
-        blocking = [row for row in findings if blocks_by_severity(row)]   # v3.8.1: the security tag alone does not block
-        proof = self._test_proof(tree, turn, result=result)
-        host_mode, host_failed, demanded = self._host_mode(), [], True
-        if host_mode != 'off':
-            disposed = {item.get('id') for item in answer.get('prior_findings') or []
-                        if item.get('disposition') in ('fixed', 'withdrawn')} & {row['id'] for row in owned}
-            demanded = not blocking and not any(row['source'] != 'test-failure' and row['id'] not in disposed
-                                                for row in self.blocking_open_findings())   # H5
-            if demanded and not proof:
-                try:
-                    proof, host_failed = self._host_evidence(tree, result, DOCS_TEST_SHORTFALL, current=turn, check_blocking=False)
-                except HostTestTreeChanged as exc:
-                    print(f'NOTE: {exc}')
-                    return {'sequence': result['sequence'], 'status': 'REVISE', 'tree_changed': True, 'finding_ids': []}
-        unproven = demanded and not proof and not host_failed
-        if owned:
-            ledger = copy.deepcopy(self.state['finding_ledger'])
-            try:
-                if missing := self.apply_dispositions(answer.get('prior_findings') or [], result['sequence'],
-                                                      [row['id'] for row in owned], None, validate_only=unproven):
-                    raise RuntimeError(', '.join(missing))
-            except (RuntimeError, ValueError) as exc:
-                self.state['finding_ledger'] = ledger   # a malformed answer leaves no partial disposition
-                raise RuntimeError(f'docs reviewer omitted dispositions for open docs rows ({exc}); resume reviews again') from exc
-        self._save_test_evidence(turn, proof, validated=True)
-        if unproven:
-            cause, unfinished = configured_test_shortfall(answer.get('observed_commands', []), self.args.test_command)
-            raise RuntimeError(DOCS_TEST_SHORTFALL
-                               + (cause or (' (the configured test was not observed to completion: no exit status when the '
-                                              'turn ended)' if unfinished else '')) + '; resume reviews again')
-        if proof and host_mode != 'off':   # a passing run of this tree, whoever ran it
-            self._close_test_failures(result['sequence'], 'a passing run of the configured test on this tree')
-        self.record_findings('docs-reviewer', 'DOCS', result['sequence'], findings)   # the EXEC reviewer or the next docs review disposes them
-        self.add_run_backlog('docs-reviewer', 'DOCS', result['sequence'], backlog)
-        self.render({**result, 'answer': answer}, 'docs-reviewer', 'DOCS')
-        still = [row for row in self.open_findings() if row['id'] in {item['id'] for item in owned} and blocks_by_severity(row)]
-        return {'sequence': result['sequence'], 'status': 'REVISE' if blocking or still or host_failed else 'APPROVE',
-                **({'test_failure': host_failed} if host_failed else {}), 'observed_test': self._observed_test(answer),
-                'finding_ids': [row['id'] for row in self.state['finding_ledger']
-                                if row.get('source') == 'docs-reviewer' and row.get('origin_round') == result['sequence']],
-                **({'budget_recheck': True} if recheck else {}), **self._test_provenance(proof, result['sequence'])}
 
     def _record_round_split(self, phase: str, trigger: str, sequence: int, rows: list[dict], scope: str,
                             **audit) -> None:
@@ -9276,7 +9070,7 @@ class Coordinator:
     def add_run_backlog(self, source: str, phase: str, sequence: int, rows: list[dict],
                         note: str = 'observation(s) on paths the stage cannot edit', *, publish: bool = True) -> None:
         """WI-GATE1 R1 F6 / S3: non-blocking rows kept for later: the state's `backlog` list and backlog.md in the run dir;
-        accept carries them to the repository BACKLOG.md (_append_repo_backlog). Never a repair. A row may name its own
+        accept carries only owner decisions and auto-split follow-ups to the repository BACKLOG.md. Never a repair. A row may name its own
         source, phase, origin round and ledger id (the open non-blocking ledger rows at DONE)."""
         entries = self.state.setdefault('backlog', [])
         known = {(row['source'], row['file'], row['summary']): row for row in entries}
@@ -9323,17 +9117,15 @@ class Coordinator:
                              'non-blocking open finding(s)')
 
     def _repo_backlog_plan(self) -> Optional[dict]:
-        """WI-GATE1 S3 (owner Q1): at accept, the run backlog goes to the workspace BACKLOG.md (created with a '## P2' heading
-        when missing), one line per row; a line already there is not written again (a replayed accept). WI-POSTGATE: only
-        rows still open in the ledger at accept (any of the ledger ids a de-duplicated row stands for, or none) are written,
-        the owner-decision rows under '## P1'
-        and the others under '## P2', each section created before '## Done…' when missing (backlog_insert). Returns {path, text, rows} (the whole new text), or None. S3 R2 F4: a BACKLOG.md that is a symbolic
-        link, not a regular file, or ignored by git is never written; the rows stay in the run backlog (state repo_backlog
-        records why)."""
+        """At accept, the workspace BACKLOG.md (created when missing) gets one line per owner-decision row still open (under
+        '## P1') and per auto-split follow-up (under '## P2'), each section created before '## Done…' when missing
+        (backlog_insert); a line already there is not written again (a replayed accept). Every other open finding stays in
+        the delivery report and the run backlog. Returns {path, text, rows} (the whole new text), or None without touching
+        the file. S3 R2 F4: a BACKLOG.md that is a symbolic link, not a regular file, or ignored by git is never written;
+        the rows stay in the run backlog (state repo_backlog records why)."""
         self._backlog_open_nonblocking()
-        status = {row['id']: row.get('status') for row in self.state.get('finding_ledger') or []}
-        entries = [row for row in self.state.get('backlog') or []   # WI-POSTGATE: only rows still open at accept
-                   if any(status.get(key, 'open') == 'open' for key in (row.get('id'), *row.get('ids', ())))]
+        entries = [row for row in review_report.open_backlog(self.state)
+                   if row.get('priority') == 'P1' or row['source'] == 'auto-split by rule']
         if not entries:
             return None
         tracked = self._git_names(['ls-files', '-z', '--', ':(icase,literal)BACKLOG.md'])
@@ -9382,9 +9174,9 @@ class Coordinator:
         if not backlog:
             return None
         if backlog.get('skipped'):
-            return (f"NOTE: the non-blocking findings were not written to {backlog['path']} ({backlog['skipped']}); they "
+            return (f"NOTE: the findings for your decision and the follow-ups were not written to {backlog['path']} ({backlog['skipped']}); they "
                     f"stay in {backlog['run_backlog']}")
-        return (f"NOTE: {backlog['rows']} non-blocking finding(s) appended to {backlog['path']} "
+        return (f"NOTE: {backlog['rows']} owner decision or follow-up row(s) appended to {backlog['path']} "
                 + ('in the accepted commit' if committed else 'in the working tree (not committed)'))
 
     def _tree_is_intent_plus_backlog(self, intent: dict, journal: dict, *, normalize_missing=False) -> bool:
@@ -9420,16 +9212,8 @@ class Coordinator:
         refunded like the invocation budget (ratelimit), so a limited call never uses up the stage; a refunded transient provider
         failure likewise (V327-RETRY)."""
         return sum(row.get('phase') == phase and row.get('error_kind') not in ('rate_limited', 'transient')
+                   and not (phase == 'DOCS' and row.get('role') == 'reviewer')   # a docs review of an earlier release
                    for row in [*self.state['turns'], *self.state.get('spawn_failures', [])])
-
-    def _docs_budget(self) -> None:
-        used = self._stage_calls('DOCS')
-        if used + 1 > self._worktree_run_cap('DOCS'):
-            blocking = [row['id'] for row in self.blocking_open_findings()]
-            raise DocsBudgetSpent(f'DOCS budget exhausted ({used} writer and review calls in this run)'
-                               + (f"; open blocking findings: {', '.join(blocking)}" if blocking else '')
-                               + '; fix the documentation in the workspace and resume: one docs review of the changed tree '
-                               'runs beyond the cap, and a change outside the docs paths goes back to the EXEC reviewer; or abort')
 
     def _refuse_waiver_drift(self, live: str) -> None:
         """Every gate attempt, retries included: an EXEC approval or an automatic split that relied on a test waiver covers only
@@ -9878,10 +9662,24 @@ class Coordinator:
                      if sensitive else []), *([preflight['reason']] if preflight['reason'] else [])]
         review = None
         if not reasons and git_snapshot(self.workspace)[0] == tree:   # the reviewer sees only the scanned tree
+            if self._host_mode() != 'off':
+                try:
+                    failed = self._final_test_failure(tree)
+                except HostTestTreeChanged as exc:
+                    print(f'NOTE: {exc}')
+                    return   # the next SECURITY turn finds the changed tree: the narrow loop
+                if failed:
+                    return self._final_test_failed(request, tree, failed)
+            elif self.args.test_command and self._security_review_lacks_test(request['request_id'], tree):
+                for key in ('security_turn', 'security_review'):   # a fresh reviewer runs the test
+                    self.state['lifecycle'].pop(key, None)
             review = self._security_review_turn(tree, request['request_id'])
             reasons += [review['reason']] if review['reason'] else []
         if not reasons and (blocking := self.blocking_open_findings()):
             reasons.append('SECURITY cannot reach DONE with open blocking findings: ' + ', '.join(row['id'] for row in blocking))
+        if (not reasons and self.args.test_command and git_snapshot(self.workspace)[0] == tree
+                and not self._test_proof(tree)):   # the request stays open, so an attached run or a waiver reuses this review
+            raise RuntimeError(FINAL_TEST_STOP)
         if (after := git_snapshot(self.workspace)[0]) != tree:
             reasons.append('SECURITY tree changed during the stage; resume runs the narrow security loop (EXEC review of the '
                            'change, FINISH, SECURITY)')
@@ -9908,6 +9706,40 @@ class Coordinator:
             self.hold('; '.join(reasons))
         else:   # acceptance pending: accept --expect (W3b) delivers it
             self.done(expected=after, lifecycle_stage='DONE')
+
+    def _final_test_failure(self, tree: str) -> list:
+        """With host tests on, DONE needs a passing result of this tree: run the test unless a result or a record already
+        stands. [] or the test-failure finding rows of a failed run."""
+        if self._test_proof(tree):
+            return []
+        records = opv.current_test_records(self, tree, self._is_test_command)
+        if any(row.get('actor', 'operator') == 'operator' for row in records):
+            return []   # the operator's record takes precedence over a new host run
+        record = records[-1] if records else self._run_host_test(tree, FINAL_TEST_STOP)
+        if record['exit_code'] != 0 and not self._record_inherited(record):
+            return self._host_failure_findings(record, self.state['sequence'])
+        self._close_test_failures(self.state['sequence'],
+                                  f"coordinator test run {record['id']}: the configured test passed on this tree")
+        return []
+
+    def _final_test_failed(self, request: dict, tree: str, rows: list) -> None:
+        """The final tree fails its test: SECURITY closes this request and the EXEC author repairs it (a new epoch). An
+        open narrow security loop stays open."""
+        life = lifecycle_spine.complete(self.state['lifecycle'],
+                                        {**request, 'status': 'HOLD', 'output_oid': tree, 'route': 'TEST-FAILED'})
+        for key in ('security_turn', 'security_review'):
+            life.pop(key, None)
+        manifest, allow = dict(git_snapshot(self.workspace)[1]), set(self._docs_allowlist())
+        life['docs_owned'] = {**life.get('docs_owned', {}),   # DOCS approved these: the next DOCS pass accepts them
+                              **{path: manifest.get(path) for path in self._changed_paths(deleted=True) if path in allow}}
+        self.state['lifecycle'] = {**life, 'stage': 'EXEC', 'epoch': life['epoch'] + 1, 'candidate_oid': None}
+        self._route_host_failure(rows, self.state['sequence'])
+
+    def _security_review_lacks_test(self, request_id: str, tree: str) -> bool:
+        """A clean review of this request is stored, no passing result came with it or since, and another review fits."""
+        stored = self.state['lifecycle'].get('security_review') or {}
+        return (stored.get('request_id') == request_id and not stored['review'].get('reason')
+                and not self._test_proof(tree) and self._security_review_fits())
 
     # --- WI-POSTGATE E: the narrow SECURITY loop -----------------------------------------------------------------------------
     # lifecycle['security_fix'] = {loop, by: author|operator, hold_request_id, hold_tree, hold_manifest (approval record),
@@ -10060,7 +9892,7 @@ class Coordinator:
 
     def worktree_docs_touchup_turn(self) -> None:
         """WI-POSTGATE E(d): in the narrow SECURITY loop, one docs writer updates only the docs that the fix delta changed.
-        No docs review runs (owner Q3): the delivery report lists the touch-up, and the security reviewer sees the final docs.
+        The security reviewer sees the final docs.
         Its writes outside the docs allowlist or to a protected path are rolled back; an operator change outside the docs paths
         goes to the EXEC reviewer (the loop stays open). Skipped (receipt `skipped`) without a docs path, when the delta
         changes only docs and tests, or without room in the DOCS cap or the invocations. The receipt (stage DOCS, touchup)
@@ -10114,9 +9946,7 @@ class Coordinator:
             guard_destinations()
             self.materialize_review_context()   # the fix delta patch the writer may read
             rows = [row for row in self.state['finding_ledger'] if row['id'] in fix.get('finding_ids', [])]
-            return (worktree_lifecycle.docs_prompt(self.state['config'].get('docs_file'), sorted(allow), self.run_dir.name,
-                                                   self.workitem.read_text(encoding='utf-8'))
-                    + self.operator_rulings_prompt('author')
+            return (self._docs_writer_task(allow) + self.operator_rulings_prompt('author')
                     + '\n\nNarrow security fix: the documentation already matches the reviewed change. A security fix changed '
                     + (', '.join(delta[:50]) if delta else 'the change') + ' since then'
                     + (f' (patch: {self.context / SECURITY_HOLD_PATCH})' if fix.get('mirror') else '') + '. It fixes:\n'
@@ -10156,8 +9986,7 @@ class Coordinator:
             self.hold('docs writer: ' + result['answer']['body'])
             return
         if changed:
-            print('NOTE: the docs touch-up changed ' + ', '.join(changed[:10]) + '; no docs reviewer saw it (listed for your '
-                  'decision in the delivery report); the security reviewer sees the final docs')
+            print('NOTE: the docs touch-up changed ' + ', '.join(changed[:10]) + '; the security reviewer sees the final docs')
         self._docs_touchup_done(request, tree, extra)
 
     def _docs_touchup_done(self, request: dict, tree: str, extra: dict) -> None:
@@ -10166,6 +9995,8 @@ class Coordinator:
             life = lifecycle_spine.begin(life, request)
         receipt = {**request, 'status': 'READY', 'output_oid': tree, 'touchup': True, 'route': 'SECURITY',
                    'docs_paths': [], 'docs_written': {}, **extra}
+        if changed := receipt['docs_paths']:   # docs paths only here: the records follow, as after the DOCS writer
+            self._carry_docs_writer(receipt, request['candidate_oid'], tree, changed, receipt['sequence'])
         life = lifecycle_spine.complete(life, receipt)
         life.pop('writer_git', None)
         life['docs_owned'] = {**life.get('docs_owned', {}), **receipt['docs_written']}
@@ -10343,7 +10174,8 @@ class Coordinator:
                                   + (f" {row['owner_role'].split(':', 1)[1]}" if row.get('owner_role') else '') + ') ' + row['summary']}
                                   for row in owned]) +
                               self._review_protocol(self._changed_paths()) + '\n' + MISSING_HOST_TEST_RULE +
-                              (f'\n{test_instruction}' if (test_instruction := self._test_instruction(tree, reuse_only=True)) else '') +
+                              (f'\n{test_instruction}' if (test_instruction := self._test_instruction(   # without host tests the
+                                  tree, reuse_only=self._host_mode() != 'off' or not self.args.test_command)) else '') +   # reviewer runs it
                               '\nReturn only JSON matching the supplied schema.' + opv.prompt_block(self, tree, atomic_json) +
                               self.operator_rulings_prompt('fresh'))
                 used = self._stage_calls('SECURITY')
@@ -11252,6 +11084,8 @@ class Coordinator:
                                                        test_instruction=self._test_instruction(tree)) +
                   self._guidance(QUALITY_GUIDANCE) + self._specialist_operator_evidence(tree) +
                   self.operator_rulings_prompt('fresh'))
+        if not (self.state.get('review_only') or self.state['config'].get('review_report')):
+            prompt += worktree_lifecycle.DELIVERY_SPECIALIST_SCOPE   # last, so it also covers the operator's guidance
         pending = (self.state.get('rate_limit_wait') or {}).get('dispatch', {})
         first_attempt = pending.get('tool_attempt', 1) if pending.get('specialist') == name else 1
         for attempt in range(first_attempt, 3):   # a turn without tool calls is discarded and retried once
@@ -13103,6 +12937,7 @@ class Coordinator:
             return self.hold('uncertain in-flight CLI turn; inspect evidence, then use resume --retry-uncertain')
         if self._reconcile_polish_reservation():
             self.save()
+        self._retire_dropped_roles()
         before = copy.deepcopy(self.state)
         try:
             self._migrate_post_gate()
@@ -13162,6 +12997,29 @@ class Coordinator:
                 return self.hold(str(exc), rate_limited=type(exc) is RateLimitedTurn)
         return self.state['status']
 
+    def _retire_dropped_roles(self) -> None:
+        """v3.36.0: a saved delivery or review-only run may hold open rows, a recheck or a quota wait of a role that is no
+        longer dispatched. The rows stay reported and block nothing; the dropped turn is skipped."""
+        if not worktree_lifecycle.is_worktree(self.state) or self.state['config'].get('review_report'):
+            return
+        changed = False
+        for row in self.state.get('finding_ledger') or []:
+            if worktree_lifecycle.is_retired_row(row) and not row.get('retired'):
+                row['retired'] = worktree_lifecycle.retired_class(row, blocks_by_severity(row) and not row.get('out_of_delta'))
+                row['status_history'].append({'round': self.state['sequence'], 'status': 'open', 'evidence':
+                                              'its role is no longer dispatched: reported, never a blocker'})
+                changed = True
+        dropped = worktree_lifecycle.REPORT_ONLY_AGENTS
+        if recheck := self.state['lifecycle'].get('recheck'):
+            owners = [name for name in recheck['owners'] if name in recheck['done'] or name not in dropped]
+            changed, recheck['owners'] = changed or owners != recheck['owners'], owners
+        dispatch = (self.state.get('rate_limit_wait') or {}).get('dispatch') or {}
+        if dispatch.get('specialist') in dropped or (dispatch.get('role'), dispatch.get('phase')) == ('reviewer', 'DOCS'):
+            self.state.pop('rate_limit_wait')   # the dispatch it waits for never comes
+            changed = True
+        if changed:
+            self.save()
+
     def _migrate_post_gate(self) -> None:
         """WI-POSTGATE §3: a v3.16.x delivery state in the POLISH-Q fix leg (next polish-fix or polish-recheck, or
         reviewer saved by the fix author) whose blockers the post-gate rule no longer counts leaves the fix leg once. On the
@@ -13171,7 +13029,8 @@ class Coordinator:
         keeps its fix leg (owner Q1). The SECURITY rows (both kinds of run) are _migrate_security_loop."""
         life = self.state.get('lifecycle')
         if (not worktree_lifecycle.is_worktree(self.state) or self.state['config'].get('review_report')
-                or self._migrate_security_loop() or self.state.get('review_only')
+                or self._migrate_security_loop()
+                or (self.state.get('review_only') and not any(row.get('retired') for row in self.open_findings()))
                 or life.get('stage') != 'POLISH-Q' or life.get('pending')
                 or self.state['next'] not in ('polish-fix', 'polish-recheck', 'reviewer') or self.blocking_open_findings()):
             return

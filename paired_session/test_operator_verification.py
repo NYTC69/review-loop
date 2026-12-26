@@ -317,21 +317,21 @@ class DocsCarryOverTests(unittest.TestCase):
         self.assertIn(f'VERIFICATION: V001 bound to tree {tree}', attached.stdout, attached.stdout + attached.stderr)
         return tree
 
-    def test_a_docs_only_write_carries_the_record_and_settles_the_docs_test_check(self):
+    def test_a_docs_only_write_carries_the_record_and_settles_the_final_test_check(self):
         old = self.held_at_docs_with_a_record()
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(self.root / 'no-test')}
+        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_SECURITY_NO_TEST': '1'}
         done = self.run_operator_action('resume', '--lifecycle-mode', 'on', env=env)
         self.assertIn(twl.DONE, done.stdout, done.stdout + done.stderr)
         self.assertIn('NOTE: operator verification V001 carried over to the DOCS tree (docs-only change: CHANGELOG.md)', done.stdout)
         state, tree = self.state(), rc.git_snapshot(self.workspace)[0]
         docs = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'DOCS' and row['status'] == 'READY'][-1]
-        self.assertEqual((docs['opv_carried'], docs['review']['operator_test_evidence'], docs['review']['observed_test']),
-                         (['V001'], 'V001', None))
+        security = [turn for turn in state['turns'] if turn['role'] == 'reviewer' and turn['phase'] == 'SECURITY'][-1]
+        self.assertEqual((docs['opv_carried'], security['operator_test_evidence']), (['V001'], 'V001'))
         [row] = state['operator_verifications']
         self.assertEqual((row['status'], row['tree_sha256']), ('current', tree))
         [carry] = row['carried']
         self.assertEqual((carry['from_tree'], carry['to_tree'], carry['paths'], carry['by']), (old, tree, ['CHANGELOG.md'], 'docs-writer'))
-        prompt = (self.run_dir / 'evidence' / f"{docs['review']['sequence']:03d}-docs-reviewer.prompt.txt").read_text()
+        prompt = (self.run_dir / 'evidence' / f"{security['sequence']:03d}-security-reviewer.prompt.txt").read_text()
         self.assertIn(f'Carried over from tree {old[:12]}: only DOCS allowlist paths changed by the docs writer: CHANGELOG.md',
                       prompt)
 
@@ -342,12 +342,11 @@ class DocsCarryOverTests(unittest.TestCase):
         self.assertIn(twl.DONE, done.stdout, done.stdout + done.stderr)
         state = self.state()
         [row] = state['operator_verifications']
-        docs = [item for item in state['lifecycle']['receipts'] if item['stage'] == 'DOCS'][-1]
-        sequence = docs['review']['sequence']
-        prompt = (self.run_dir / 'evidence' / f'{sequence:03d}-docs-reviewer.prompt.txt').read_text()
+        security = [turn for turn in state['turns'] if turn['role'] == 'reviewer' and turn['phase'] == 'SECURITY'][-1]
+        prompt = (self.run_dir / 'evidence' / f"{security['sequence']:03d}-security-reviewer.prompt.txt").read_text()
         self.assertIn(rc.MISSING_HOST_TEST_RULE, prompt)
         self.assertIn('The configured test passed on this tree: python3 -m unittest', prompt)
-        self.assertEqual(docs['review']['operator_test_evidence'], 'V001')
+        self.assertEqual(security['operator_test_evidence'], 'V001')
         accepted = self.run_operator_action('accept', '--lifecycle-mode', 'on')
         self.assertIn(f"VERIFICATION V001 was carried over a DOCS write: `python3 -m unittest` exit 0, log sha256 {row['log_sha256']}",
                       accepted.stdout)
@@ -357,6 +356,7 @@ class DocsCarryOverTests(unittest.TestCase):
 
     @patch.dict(os.environ, {'FAKE_AUTHOR_REJECTION_DOCS': '1'})
     def test_accept_reports_author_docs_only_carry_over(self):
+        self.host_tests = 'off'   # the operator's record is the only one
         run = ('--lifecycle-mode', 'on', '--max-invocations', '60')
         env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}
         done = self.run_coordinator(*run, env=env)
@@ -376,25 +376,6 @@ class DocsCarryOverTests(unittest.TestCase):
         [record] = json.loads((self.run_dir / 'evidence' / 'acceptance.json').read_text())['operator_verifications']
         self.assertEqual(record['carried'], row['carried'])
         self.assertEqual(record['carried'][0]['by'], 'author')
-
-    def test_a_docs_finding_fixed_by_the_docs_writer_keeps_the_record_for_the_next_docs_review(self):
-        # WI-GATE1: a docs review REVISE goes back to the docs writer (not the EXEC author); each writer attempt carries it
-        old = self.held_at_docs_with_a_record()
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block'),
-               'FAKE_DOCS_REVIEW_NO_TEST': '1'}   # no docs review runs the test: each relies on the host record
-        done = self.run_operator_action('resume', '--lifecycle-mode', 'on', env=env)
-        self.assertIn(twl.DONE, done.stdout, done.stdout + done.stderr)
-        state, tree = self.state(), rc.git_snapshot(self.workspace)[0]
-        first, second = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'DOCS' and row['status'] == 'READY']
-        self.assertEqual((first['route'], first['review']['operator_test_evidence'], first['opv_carried']),
-                         ('DOCS', 'V001', ['V001']))   # the writer carried it to its tree; the docs finding went back to it
-        self.assertEqual((second['route'], second['opv_carried'], second['review']['operator_test_evidence'],
-                          second['review']['observed_test']), ('SECURITY', ['V001'], 'V001', None))
-        [row] = state['operator_verifications']
-        self.assertEqual((row['status'], row['tree_sha256'], [carry['by'] for carry in row['carried']]),
-                         ('current', tree, ['docs-writer', 'docs-writer']))
-        self.assertEqual((row['carried'][0]['from_tree'], row['carried'][1]['from_tree']),
-                         (old, first['output_oid']))   # the second carry starts from the DOCS tree the review sent back
 
     def test_a_docs_write_outside_the_allowlist_is_rolled_back_and_the_record_is_carried(self):
         # WI-GATE1: the outside write is rolled back, so only the allowlisted docs changed and the record is carried

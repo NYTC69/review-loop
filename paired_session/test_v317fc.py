@@ -128,14 +128,13 @@ class ResumeAccountingTests(unittest.TestCase):
 
     def test_docs_allowed_write_then_hold_continues_from_original_base(self):
         first, before = self.docs_hold()
-        self.assert_done(self.run_operator_action('resume', *ON))   # next writer is a no-op; still reviews the held write
+        self.assert_done(self.run_operator_action('resume', *ON))   # next writer is a no-op
         state = self.state()
         rows = [r for r in state['lifecycle']['receipts'] if r['stage'] == 'DOCS']
         self.assertEqual(len(rows), 2)
         second = rows[1]
         self.assertEqual((second['candidate_oid'], second['docs_paths'], second['route']),
                          (first['candidate_oid'], ['CHANGELOG.md'], 'SECURITY'))
-        self.assertEqual(second['review']['status'], 'APPROVE')
         self.assertGreater(second['sequence'], before['sequence'])
         self.assertEqual(list(state['lifecycle']['docs_owned']), ['CHANGELOG.md'])
 
@@ -157,15 +156,15 @@ class ResumeAccountingTests(unittest.TestCase):
     def test_docs_denied_write_then_hold_is_rolled_back_and_resume_continues(self):
         self.rolled_back_then_resumed('CLAUDE.md')
 
-    def test_docs_external_docs_change_after_hold_is_docs_reviewed(self):
-        # WI-DOCSFIX (AC2): an operator edit of a docs allowlist path at the DOCS HOLD stays in DOCS and is docs-reviewed
+    def test_docs_external_docs_change_after_hold_stays_in_docs(self):
+        # WI-DOCSFIX (AC2): an operator edit of a docs allowlist path at the DOCS HOLD stays in DOCS
         first, before = self.docs_hold()
         (self.workspace / 'CHANGELOG.md').write_text('# operator changed this\n')
         self.assert_done(self.run_operator_action('resume', *ON))
         state = self.state()
         second = [r for r in state['lifecycle']['receipts'] if r['stage'] == 'DOCS'][1]
-        self.assertEqual((second['candidate_oid'], second['docs_paths'], second['route'], second['review']['status']),
-                         (first['candidate_oid'], ['CHANGELOG.md'], 'SECURITY', 'APPROVE'))
+        self.assertEqual((second['candidate_oid'], second['docs_paths'], second['route']),
+                         (first['candidate_oid'], ['CHANGELOG.md'], 'SECURITY'))
         self.assertGreater(second['sequence'], before['sequence'])
         self.assertEqual((self.workspace / 'CHANGELOG.md').read_text(), '# operator changed this\n')
 

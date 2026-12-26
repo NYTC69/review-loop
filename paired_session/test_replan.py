@@ -222,7 +222,7 @@ class ReplanTests(unittest.TestCase):
         # Publish an uncommitted backlog alongside the accepted change and replay a crash before ACCEPTED is saved.
         accept = self.coordinator_for('accept')
         accept.state.setdefault('backlog', []).append({'id': 'F100', 'source': 'docs-reviewer', 'phase': 'DOCS',
-            'severity': 'MINOR', 'sequence': 10, 'file': 'guide.md', 'summary': 'add an example', 'failure_scenario': ''})
+            'severity': 'MINOR', 'sequence': 10, 'file': 'guide.md', 'summary': 'add an example', 'failure_scenario': '', 'priority': 'P1'})
         accept.save()
         accept.args.expect = accept.operator_intent('accept', None, None)['digest']
         publish = replan.deliver

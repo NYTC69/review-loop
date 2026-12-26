@@ -61,20 +61,13 @@ class PostGateClassTests(unittest.TestCase):
                    'file': 'b.py', 'summary': 'drops rows'},
                   {'id': 'F003', 'status': 'open', 'phase': 'DOCS', 'source': 'docs-reviewer', 'severity': 'MINOR',
                    'file': 'CHANGELOG.md', 'summary': 'wording'}]
-        state = {'finding_ledger': ledger, 'lifecycle': {'receipts': [{'stage': 'DOCS', 'budget_spent': True}]}}
+        state = {'finding_ledger': ledger, 'lifecycle': {'receipts': []}}
         lines = rc.worktree_lifecycle.owner_decision_lines(state, {'F001': 'decide', 'F002': 'decide', 'F003': 'report'})
+        self.assertEqual(len(lines), 2, lines)
         self.assertTrue(lines[0].startswith('- **Data loss** F002 '), lines)   # risk-first, then ledger order
         self.assertTrue(lines[1].startswith('- F001 '), lines)
-        self.assertIn('F003', lines[2])
-        self.assertIn('DOCS', lines[2])
-        history = state['lifecycle']['receipts']
-        history[0]['unreviewed_docs'] = ['guide.md']
-        history.append({'stage': 'DOCS', 'touchup': True, 'request_id': 'touchup', 'docs_paths': ['README.md']})
-        report = rc.worktree_lifecycle.owner_decision_lines(state, {})
-        self.assertIn('F003', report[0])
-        self.assertIn('guide.md', report[1])
-        self.assertIn('README.md', report[2])
-        self.assertEqual(rc.worktree_lifecycle.owner_decision_lines({**state, 'lifecycle': {'receipts': []}}, {}), [])
+        self.assertEqual(rc.worktree_lifecycle.owner_decision_lines(state, {}), [])
+
 
     def test_backlog_rows_go_to_the_end_of_their_section_or_a_new_one_before_done(self):
         for text, priority, expected in (
@@ -249,44 +242,14 @@ class PostGateRunTests(unittest.TestCase):
                                   EXEC_SOURCE)
 
     # --- AC3 + AC6: DOCS never HOLDs on findings or its budget --------------------------------------------------------------
-    def test_docs_spends_its_budget_and_moves_on_with_the_leftover_rows(self):
-        env = {**DOCS_ENV, **BLOCK, 'FAKE_DOCS_REVIEW_BLOCK': '1'}
-        status, reason, out = self.drive_with_docs_cap(4, env)
-        self.assertEqual(status, 'DONE', reason + out)
-        state = self.state()
-        docs_turns = [(turn['role'], turn['phase']) for turn in state['turns'] if turn['phase'] == 'DOCS']
-        self.assertEqual(docs_turns, [('author', 'DOCS'), ('reviewer', 'DOCS')] * 2)
-        last = self.docs_rows(state)[-1]
-        leftover = [row['id'] for row in state['finding_ledger'] if row['source'] == 'docs-reviewer' and row['status'] == 'open']
-        self.assertTrue(leftover)
-        self.assertEqual((last['status'], last['route'], last['budget_spent'], last['leftover']), ('READY', 'SECURITY', True, leftover))
-        self.assertFalse([row for row in state['lifecycle']['receipts'] if row['status'] == 'HOLD'])
-        self.assertFalse(state.get('hold_reason'))
-        self.assertIn('DOCS budget', out)
-        self.assertIn(leftover[0], {entry.get('id') for entry in state['backlog']})   # same file and summary: listed once
-        report = self.accept()
-        section = report.split(DECISION, 1)[1].split('\n## ', 1)[0]
-        [blocker] = [row['id'] for row in state['finding_ledger'] if row['source'] == 'specialist:code-reviewer']
-        for finding in (blocker, *leftover):
-            self.assertIn(finding, section)
-        self.assertIn('DOCS', section)
-
-    def test_a_docs_writer_runs_only_with_room_for_its_review(self):
-        status, reason, out = self.drive_with_docs_cap(1, DOCS_ENV)
-        self.assertEqual(status, 'DONE', reason + out)
-        state = self.state()
-        self.assertFalse([turn for turn in state['turns'] if turn['phase'] == 'DOCS'])
-        [docs] = self.docs_rows(state)
-        self.assertEqual((docs['route'], docs['budget_spent'], docs['leftover']), ('SECURITY', True, []))
-
     def test_a_saved_docs_budget_hold_resumes_to_security(self):
-        env = {**DOCS_ENV, 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block')}
+        env = DOCS_ENV
         budget = RuntimeError('DOCS budget exhausted (2 writer and review calls in this run); fix the documentation in '
                               'the workspace and resume')   # the v3.16.x HOLD at the next DOCS writer
-        status, reason, _ = self.drive_with_docs_cap(2, env, _docs_spent=mock.Mock(side_effect=budget))
+        status, reason, _ = self.drive_with_docs_cap(0.5, env, _docs_spent=mock.Mock(side_effect=budget))
         self.assertEqual(status, 'HOLD', reason)
         held = self.state()
-        status, reason, out = self.resume_in_process(cap=2, env=env)
+        status, reason, out = self.resume_in_process(cap=0.5, env=env)
         self.assertEqual(status, 'DONE', reason + out)
         state = self.state()
         self.assertEqual(self.after(state, held['sequence']), [('reviewer', 'SECURITY')])
@@ -386,15 +349,19 @@ class PostGateRunTests(unittest.TestCase):
         state['backlog'] += [{'source': 'docs-reviewer', 'phase': 'DOCS', 'sequence': 1, 'severity': 'MINOR',
                               'file': 'CHANGELOG.md', 'summary': fixed['summary'], 'failure_scenario': '', 'id': 'F900'},
                              {'source': EXEC_SOURCE, 'phase': 'PLAN', 'sequence': 1, 'severity': 'MINOR',
-                              'file': 'notes.md', 'summary': 'an observation without a ledger id', 'failure_scenario': ''}]
+                              'file': 'notes.md', 'summary': 'an observation without a ledger id', 'failure_scenario': ''},
+                             {'source': 'auto-split by rule', 'phase': 'EXEC', 'sequence': 1, 'severity': '', 'file': '',
+                              'summary': 'a split follow-up', 'failure_scenario': '', 'id': 'WI-EXEC-1'}]
         (self.run_dir / 'state.json').write_text(json.dumps(state))
         self.accept()
         text = (self.workspace / 'BACKLOG.md').read_text()
         self.assertNotIn('stale wording fixed later', text)
         p1, p2, done = (text.index(heading) for heading in ('## P1 —', '## P2 —', '## Done'))
         decide = text.index('- [P1 needs owner decision] specialist blocker (review-loop run')
-        observation = text.index('- an observation without a ledger id (review-loop run')
-        self.assertTrue(p1 < text.index('- existing p1') < decide < p2 < text.index('- existing p2') < observation < done, text)
+        followup = text.index('- a split follow-up (review-loop run')
+        self.assertNotIn('an observation without a ledger id', text)   # the report and backlog.md keep it
+        self.assertIn('an observation without a ledger id', (self.run_dir / 'delivery-report.md').read_text())
+        self.assertTrue(p1 < text.index('- existing p1') < decide < p2 < text.index('- existing p2') < followup < done, text)
         self.assertTrue(text.endswith('## Done (recent 5)\n\n- done item\n'), text)
         self.assertEqual(blocker['status'], 'open')
 
@@ -407,7 +374,7 @@ class PostGateRunTests(unittest.TestCase):
                'summary': 'a stale changelog line', 'failure_scenario': ''}   # one source, file and summary for both ids
         state['finding_ledger'] += [{**row, 'id': 'F900', 'status': 'fixed', 'status_history': []},
                                     {**row, 'id': 'F901', 'status': 'open', 'status_history': []}]
-        state['backlog'].append({**row, 'sequence': 1, 'id': 'F900'})   # the earlier DONE listed only F900
+        state['backlog'].append({**row, 'sequence': 1, 'id': 'F900', 'priority': 'P1'})   # the earlier DONE listed only F900
         (self.run_dir / 'state.json').write_text(json.dumps(state))
         co = self.coordinator_for('resume')
         for finding in co.state['finding_ledger']:
@@ -415,16 +382,7 @@ class PostGateRunTests(unittest.TestCase):
                 finding['status'] = 'fixed'
         self.assertNotIn('stale changelog line', (co._repo_backlog_plan() or {}).get('text', ''))
         self.accept()
-        self.assertIn('- a stale changelog line (review-loop run', (self.workspace / 'BACKLOG.md').read_text())
-
-    def test_docs_security_finding_reaches_its_owning_reviewer(self):
-        env = {**DOCS_ENV, 'FAKE_DOCS_REVIEW_BLOCK': '1', 'FAKE_DOCS_SECURITY': '1'}
-        status, reason, out = self.drive_with_docs_cap(2, env)
-        self.assertEqual(status, 'DONE', out + reason)
-        state = self.state()
-        [row] = [r for r in state['finding_ledger'] if r['source'] == 'docs-reviewer']
-        [security] = [turn for turn in state['turns'] if turn['phase'] == 'SECURITY']
-        self.assertEqual((row['status'], row['status_history'][-1]['round']), ('fixed', security['sequence']))
+        self.assertIn('- [P1 needs owner decision] a stale changelog line (review-loop run', (self.workspace / 'BACKLOG.md').read_text())
 
     def test_narrow_security_review_leaves_forwarded_docs_findings_to_security(self):
         co = self.coordinator_for()
@@ -446,28 +404,6 @@ class PostGateRunTests(unittest.TestCase):
         with mock.patch.object(co, '_counted_rejections', return_value=1):
             self.assertIsNone(co._security_author_block())
 
-    def test_spent_review_only_and_skipped_writer_routes(self):
-        co = self.coordinator_for()
-        base = dict(rc.git_snapshot(self.workspace)[1])
-        (self.workspace / 'CHANGELOG.md').write_text('documented change\n')
-        tree = rc.git_snapshot(self.workspace)[0]
-        original = dict(co.state['lifecycle'])
-        for route in ('docs_only', 'blocked', 'skip'):
-            life = co.state['lifecycle'] = {**original, 'stage': 'DOCS', 'candidate_oid': tree,
-                                           'docs_only': {'paths': ['CHANGELOG.md'], 'tree': tree}}
-            with mock.patch.object(co, '_docs_review_turn', side_effect=rc.DocsBudgetSpent('spent')), \
-                    mock.patch.object(co, '_approval_manifest', return_value=base), \
-                    mock.patch.object(co, 'blocking_open_findings', return_value=['open'] if route == 'blocked' else []):
-                if route == 'blocked':
-                    with self.assertRaises(rc.DocsBudgetSpent):
-                        co.worktree_docs_review_only_turn()
-                    continue
-                if route == 'skip':
-                    self.assertTrue(co._docs_writer_skip(rc.worktree_lifecycle.stage_request(life, 'docs-writer')))
-                else:
-                    co.worktree_docs_review_only_turn()
-                self.assertEqual(co.state['lifecycle']['receipts'][-1]['unreviewed_docs'], ['CHANGELOG.md'])
-
     def test_a_failing_post_gate_migration_holds_instead_of_a_traceback(self):
         for error in (RuntimeError('migration boom'), KeyError('fix_base')):
             with self.subTest(error=type(error).__name__):
@@ -483,24 +419,6 @@ class PostGateRunTests(unittest.TestCase):
                 state = self.state()
                 self.assertEqual((state['status'], state['next'], state['turns'], state['lifecycle']['epoch']),
                                  ('HOLD', 'author', [], 0))
-
-    def test_a_budget_spent_after_a_writer_keeps_the_rollback_and_carried_records(self):
-        original = rc.Coordinator._docs_beyond_cap
-
-        def beyond(co, request, tree, need=1, docs=True):   # the writer had room; its review finds the budget spent
-            return 'spent' if need == 1 else original(co, request, tree, need, docs)
-
-        env = {**DOCS_ENV, 'FAKE_DOCS_CODE_ONCE': str(self.root / 'docs-code')}
-        with mock.patch.object(rc.opv, 'carry_docs_only', return_value=['V001']):
-            status, reason, out = self.drive_with_docs_cap(None, env, _docs_beyond_cap=beyond)
-        self.assertEqual(status, 'DONE', reason + out)
-        [docs] = self.docs_rows(self.state())
-        self.assertEqual((docs['route'], docs['budget_spent'], docs['rolled_back_outside'], docs['opv_carried']),
-                         ('SECURITY', True, ['sum_ints.py'], ['V001']))
-        self.assertTrue(docs['rollback_diff'])
-        self.assertIn('CHANGELOG.md', docs['unreviewed_docs'])
-        self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
-
 
 SECURITY_ONCE = {'FAKE_SECURITY_MINOR_SEVERITY': 'MAJOR'}   # one blocking security-reviewer row (no category: it blocks)
 SECURITY_ALWAYS = {'FAKE_Q_MINOR': '1', 'FAKE_Q_SEVERITY': 'CRITICAL', 'FAKE_Q_SECURITY_FLAG': '1'}   # a new one every review
@@ -570,10 +488,8 @@ class SecurityLoopTests(unittest.TestCase):
         docs = self.prompt(next(turn['sequence'] for turn in state['turns'] if turn['sequence'] > held and turn['phase'] == 'DOCS'))
         self.assertIn('sum_ints.py', docs.split('Narrow security fix', 1)[1])
         self.assertIn(row['id'], docs)
-        findings = (self.run_dir / 'open-findings.md').read_text()
-        self.assertIn('touch-up', findings.split(DECISION, 1)[1])
+        self.assertNotIn(DECISION, (self.run_dir / 'open-findings.md').read_text())
         report = self.accept()
-        self.assertIn('touch-up', report.split(DECISION, 1)[1].split('\n## ', 1)[0])
         self.assertIn(f"SECURITY 窄修复环（WI-POSTGATE）：第 1 轮 作者修复 {row['id']}，SECURITY 通过", report)
 
     def test_touch_up_holds_before_dispatch_when_a_reserved_destination_becomes_invalid(self):

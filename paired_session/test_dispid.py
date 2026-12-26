@@ -8,7 +8,7 @@ from paired_session import test_wi_converge as converge
 from paired_session import test_worktree_lifecycle as lifecycle
 
 rc = converge.rc
-STAGES = ('POLISH-Q', 'DOCS', 'SECURITY')
+STAGES = ('POLISH-Q', 'SECURITY')
 SLUG = 'search-rows-unclickable'
 REVIEW_FIELDS = rc.review_schema()['properties']
 DISPOSITIONS, = REVIEW_FIELDS.keys() - rc.fresh_review_schema()['properties'].keys()
@@ -47,11 +47,10 @@ class StageDispositionTests(TestCase):
     def test_stage_unknown_ids_without_owned_findings(self):
         self.scope()
         answer = response([disposition(SLUG)])
-        env = self.script(reviewer_DOCS=[answer], reviewer_SECURITY=[answer])
-        env['FAKE_LIFECYCLE_DOCS_FILE'] = 'CHANGELOG.md'
+        env = self.script(reviewer_SECURITY=[answer])
         self.assert_done(self.run_coordinator(*converge.ON, env=env))
         self.assertEqual([(event['owner'], event['ids']) for event in self.dropped()],
-                         [('docs-reviewer', [SLUG]), ('security-reviewer', [SLUG])])
+                         [('security-reviewer', [SLUG])])
         self.assertEqual(self.state()['finding_ledger'], [])
 
     def stage(self, phase, owned=True):
@@ -73,8 +72,6 @@ class StageDispositionTests(TestCase):
         with mock.patch.dict(os.environ, env):
             if phase == 'POLISH-Q':
                 return co._specialist_turn('pr-test-analyzer', ['sum_ints.py'], tree)
-            if phase == 'DOCS':
-                return co._docs_review_turn(tree, ['CHANGELOG.md'])
             return co._security_review_turn(tree, 'w-SECURITY-0-0')
 
     def test_owned_and_unknown_dispositions(self):
@@ -122,12 +119,6 @@ class StageDispositionTests(TestCase):
             with self.subTest(phase=phase):
                 co, _ = self.stage(phase, owned=False)
                 self.rejected(co, [disposition(SLUG, 'still_open')], 'without a usable review', status=REQUEST_CHANGES)
-
-    def test_docs_unknown_id_without_test_proof(self):
-        self.host_tests = 'off'   # these pin the stop of a run without a host test run
-        co, owned = self.stage('DOCS')
-        self.rejected(co, [disposition(owned), disposition(SLUG)], 'did not observe a successful run',
-                      FAKE_DOCS_REVIEW_NO_TEST='1')
 
     def test_invalid_mixed_answer_preserves_ledger(self):
         for phase in STAGES:

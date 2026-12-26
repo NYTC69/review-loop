@@ -251,6 +251,27 @@ def risk_first(rows: list) -> list:
     return sorted(rows, key=lambda row: order.index(row.get('category')) if row.get('category') in SPLIT_RISKS else len(order))
 
 
+def open_backlog(state: dict) -> list:
+    """The run-backlog rows still open: any ledger id a row stands for is open, or the ledger does not know it."""
+    status = {row['id']: row.get('status') for row in state.get('finding_ledger') or []}
+    return [row for row in state.get('backlog') or []
+            if any(status.get(key, 'open') == 'open' for key in (row.get('id'), *row.get('ids', ())))]
+
+
+def _other_open_lines(state: dict) -> list:
+    """The open findings accept leaves out of BACKLOG.md, by source, one line each."""
+    by_source = {}
+    for row in open_backlog(state):
+        if row.get('priority') != 'P1' and row['source'] != 'auto-split by rule':
+            ids = ', '.join(filter(None, [row.get('id'), *row.get('ids', ())]))
+            by_source.setdefault(row['source'], []).append(
+                '- ' + ' '.join(filter(None, [ids, row['severity'], row['file']])) + ': ' + ' '.join(row['summary'].split()))
+    lines = []
+    for source, rows in by_source.items():
+        lines += ['', f'### {source}', *rows]
+    return ['', '## 其余未关闭的发现（按来源；不写入 BACKLOG.md）', *lines] if lines else []
+
+
 def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str:
     """L120: the legacy Step 4 summary fields for both accept routes' delivery-report.md: every ledger finding per severity
     with its final status, the PLAN/EXEC rounds, the verdicts and the token totals per vendor (usage.md has the detail).
@@ -263,6 +284,7 @@ def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str
         if found or severity != 'OTHER':
             lines.append(f'- {title}：{len(found)} 条' + ('（' + '，'.join(f'{s} {n}' for s, n in statuses.items()) + '）' if found else '')
                          + (f"；未关闭：{', '.join(open_ids)}" if open_ids else ''))
+    lines += _other_open_lines(state)
     splits = state.get('round_splits', {})
     if splits:
         lines += ['', '## Follow-up work items (auto-split by rule)']

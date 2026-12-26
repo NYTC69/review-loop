@@ -135,43 +135,31 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertIn('REFUSED: ' + rc.ADVISORY_FIX_ROUND_REFUSAL, result.stdout + result.stderr)
         self.assertFalse((self.run_dir / 'state.json').exists())
 
-    def test_field_case_a_changelog_wording_finding_never_blocks_and_a_false_behavior_doc_does(self):
-        # poker-tools runs 1b959a22, 3812c747: the only open MAJOR was a changelog wording note after review and gate approved
-        base = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block')}
-        for name, extra, docs_fix in (('wording', OTHER, False),
-                                      ('false', {'category': 'correctness', 'reachability': 'a user follows the entry'}, True)):
-            with self.subTest(case=name):
-                self.run_dir = self.root / ('docs-' + name)
-                (self.root / 'docs-block').unlink(missing_ok=True)
-                result = self.run_coordinator('--lifecycle-mode', 'on', '--max-exec-rounds', '1', '--max-invocations', '60',
-                                              env={**base, **fields(**{'docs describe the wrong behavior': extra})})
-                self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
-                state = self.state()
-                self.assertEqual(state['exec_rounds'], 1)   # never an EXEC round, never a HOLD
-                docs_writers = [t for t in state['turns'] if t['role'] == 'author' and t['phase'] == 'DOCS']
-                self.assertEqual(len(docs_writers), 2 if docs_fix else 1)
-                row = next(r for r in state['finding_ledger'] if r['source'] == 'docs-reviewer')
-                if docs_fix:
-                    self.assertEqual(row['status'], 'fixed')
-                else:
-                    self.assertEqual((row['status'], row['category']), ('open', 'other'))
-                    self.assertIn('docs describe the wrong behavior', self.backlog())
-                self.clean()
+    def add_followup(self):
+        """accept publishes only owner decisions and auto-split follow-ups: give the DONE run one follow-up."""
+        state = self.state()
+        state['backlog'].append({'source': 'auto-split by rule', 'phase': 'EXEC', 'sequence': 1, 'id': 'WI-EXEC-1',
+                                 'severity': '', 'file': '', 'summary': 'split follow-up', 'failure_scenario': ''})
+        (self.run_dir / 'state.json').write_text(json.dumps(state))
 
     def test_accept_appends_the_rows_to_backlog_md_created_if_missing(self):
         env = {'FAKE_EXEC_MIXED_REVISE': '1', **fields(**{'major behavior issue': OTHER})}
         self.assertIn(DONE, self.run_coordinator(*OFF, '--adversarial-gate', 'off', env=env).stdout)
+        self.add_followup()
         accepted = self.run_operator_action('accept', *OFF, '--adversarial-gate', 'off')
         self.assertIn('ACCEPTED', accepted.stdout, accepted.stdout + accepted.stderr)
         self.assertIn('appended to', accepted.stdout)
         self.assertIn('in the working tree', accepted.stdout)
         text = (self.workspace / 'BACKLOG.md').read_text()
         self.assertTrue(text.startswith('# Backlog\n\n## P2\n\n'), text)
-        self.assertIn(f'- major behavior issue (review-loop run {self.run_dir.name}, sum_ints.py) (added ', text)
-        self.assertIn('- small cleanup (review-loop run', text)
+        self.assertIn(f'- split follow-up (review-loop run {self.run_dir.name}) (added ', text)
+        self.assertNotIn('major behavior issue', text)   # small rows stay in the report and backlog.md
+        self.assertNotIn('small cleanup', text)
+        self.assertIn('small cleanup', (self.run_dir / 'delivery-report.md').read_text())
+        self.assertIn('major behavior issue', self.backlog())
         state = self.state()
         self.assertIn('untracked: BACKLOG.md', state['acceptance']['uncommitted'])
-        self.assertEqual(state['acceptance']['repo_backlog']['rows'], 2)
+        self.assertEqual(state['acceptance']['repo_backlog']['rows'], 1)
 
     def test_accept_with_auto_commit_puts_the_rows_in_the_accepted_commit(self):
         (self.workspace / 'BACKLOG.md').write_text('# Backlog\n\n## P1\n\n- existing item\n')
@@ -179,13 +167,14 @@ class ThresholdRunTests(unittest.TestCase):
         rc.subprocess.run(['git', 'commit', '-qm', 'backlog'], cwd=self.workspace, check=True)
         env = {'FAKE_EXEC_MIXED_REVISE': '1', **fields(**{'major behavior issue': OTHER})}
         self.assertIn(DONE, self.run_coordinator('--lifecycle-mode', 'on', '--auto-commit', 'true', env=env).stdout)
+        self.add_followup()
         accepted = self.run_operator_action('accept', '--lifecycle-mode', 'on', '--auto-commit', 'true')
         self.assertEqual(accepted.stdout.strip().splitlines()[-1], 'ACCEPTED', accepted.stdout + accepted.stderr)
         self.assertIn('in the accepted commit', accepted.stdout)
         committed = self.git('show', 'HEAD:BACKLOG.md')
         self.assertTrue(committed.startswith('# Backlog\n\n## P1\n\n- existing item\n\n## P2\n\n- '),   # WI-POSTGATE: under
                         committed)                                                                # a new P2 section
-        self.assertIn(f'- major behavior issue (review-loop run {self.run_dir.name}, sum_ints.py) (added ', committed)
+        self.assertIn(f'- split follow-up (review-loop run {self.run_dir.name}) (added ', committed)
         self.assertEqual(self.git('status', '--porcelain'), '')
         again = self.run_operator_action('accept', '--lifecycle-mode', 'on', '--auto-commit', 'true')
         self.assertEqual(again.stdout.strip().splitlines()[-1], 'ACCEPTED')
@@ -195,6 +184,7 @@ class ThresholdRunTests(unittest.TestCase):
         env = {'FAKE_EXEC_MIXED_REVISE': '1', **fields(**{'major behavior issue': OTHER})}
         flags = ('--lifecycle-mode', 'on', '--auto-commit', 'true')
         self.assertIn(DONE, self.run_coordinator(*flags, env=env).stdout)
+        self.add_followup()
         before = self.git('status', '--porcelain')
         failed = self.run_operator_action('accept', *flags, env={'GIT_COMMITTER_NAME': '', 'GIT_AUTHOR_NAME': ''})
         self.assertIn('commit-tree', failed.stdout + failed.stderr)   # the identity error, after the backlog was planned
@@ -202,7 +192,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertEqual(self.git('status', '--porcelain'), before)
         accepted = self.run_operator_action('accept', *flags)
         self.assertEqual(accepted.stdout.strip().splitlines()[-1], 'ACCEPTED', accepted.stdout + accepted.stderr)
-        self.assertIn('- major behavior issue (review-loop run', self.git('show', 'HEAD:BACKLOG.md'))
+        self.assertIn('- split follow-up (review-loop run', self.git('show', 'HEAD:BACKLOG.md'))
         self.assertEqual(self.git('status', '--porcelain'), '')
 
     def test_r3f11_accept_and_journal_replay_keep_the_tracked_backlog_spelling(self):
@@ -211,6 +201,7 @@ class ThresholdRunTests(unittest.TestCase):
         self.git('commit', '-qm', 'mixed-case backlog fixture')
         flags = ('--lifecycle-mode', 'on', '--auto-commit', 'true')
         self.assertIn(DONE, self.run_coordinator(*flags, env={'FAKE_EXEC_MINOR_REVISE': '1'}).stdout)
+        self.add_followup()
         done = self.state()
         accepted = self.run_operator_action('accept', *flags)
         self.assertIn('ACCEPTED', accepted.stdout, accepted.stdout + accepted.stderr)
@@ -218,7 +209,7 @@ class ThresholdRunTests(unittest.TestCase):
                           if name.casefold() == 'backlog.md'], ['Backlog.md'])
         self.assertEqual(self.git('status', '--porcelain'), '')
         committed = self.git('show', 'HEAD:Backlog.md')
-        self.assertIn('- existing item\n\n## P2\n\n- advisory exec polish', committed)   # WI-POSTGATE: a new P2 section
+        self.assertIn('- existing item\n\n## P2\n\n- split follow-up', committed)   # WI-POSTGATE: a new P2 section
         journal = json.loads((self.run_dir / 'evidence/delivery-commit.json').read_text())
         self.assertEqual(journal['backlog']['path'], str(self.workspace / 'Backlog.md'))
 
@@ -248,9 +239,10 @@ class ThresholdRunTests(unittest.TestCase):
                 rc.subprocess.run(['git', 'add', '-A'], cwd=self.workspace, check=True)
                 rc.subprocess.run(['git', 'commit', '-qm', 'setup ' + case], cwd=self.workspace, check=True)
                 self.assertIn(DONE, self.run_coordinator(*flags, env=env).stdout)
+                self.add_followup()
                 accepted = self.run_operator_action('accept', *flags)
                 self.assertEqual(accepted.stdout.strip().splitlines()[-1], 'ACCEPTED', accepted.stdout + accepted.stderr)
-                self.assertIn('NOTE: the non-blocking findings were not written to', accepted.stdout)
+                self.assertIn('NOTE: the findings for your decision and the follow-ups were not written to', accepted.stdout)
                 self.assertIn('major behavior issue', (self.run_dir / 'backlog.md').read_text())
                 if case == 'symlink':
                     self.assertTrue((self.workspace / 'BACKLOG.md').is_symlink())
@@ -374,7 +366,7 @@ class ThresholdRunTests(unittest.TestCase):
                          (rounds_before_resume + 2, rounds_before_resume + 2, 1))
         self.assertEqual(state['stop_rules']['new_blocking_streak'], 2)
 
-    def test_r3f12_a_valid_shadow_finding_outside_the_gate_repair_stays_open_in_both_backlogs(self):
+    def test_r3f12_a_valid_shadow_finding_outside_the_gate_repair_stays_open_in_the_run_backlog_and_the_report(self):
         self.saved_legacy_policy = True
         marker = str(self.root / 'gate-failed')
         env = {'FAKE_GATE_BLOCK_ONCE': marker, 'FAKE_SHADOW_BLOCKER_IF_FILE': marker,
@@ -393,7 +385,8 @@ class ThresholdRunTests(unittest.TestCase):
         self.assertIn('non_blocking', next(prompt for prompt in prompts if 'shadow finding to confirm' in prompt))
         accepted = self.run_operator_action('accept', *flags)
         self.assertIn('ACCEPTED', accepted.stdout, accepted.stdout + accepted.stderr)
-        self.assertIn('- shadow regression (review-loop run', (self.workspace / 'BACKLOG.md').read_text())
+        self.assertFalse((self.workspace / 'BACKLOG.md').exists())
+        self.assertIn('shadow regression', (self.run_dir / 'delivery-report.md').read_text())
 
     def test_r4f14_a_non_blocking_shadow_disposition_approves_at_the_gate_repair_limit(self):
         self.saved_legacy_policy = True

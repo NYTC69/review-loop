@@ -198,6 +198,9 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertIn('NOTE: .gitignore coverage could not be checked at start', out.getvalue())
 
     def test_a_no_op_worktree_run_goes_through_every_stage_and_reaches_done_only_after_security(self):
+        (self.workspace / 'CHANGELOG.md').write_text('# Changes\n')   # the default docs file exists
+        for command in (['git', 'add', 'CHANGELOG.md'], ['git', 'commit', '-qm', 'changelog']):
+            rc.subprocess.run(command, cwd=self.workspace, check=True)
         result = self.run_coordinator('--lifecycle-mode', 'on')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(DONE, result.stdout)
@@ -240,7 +243,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
             prompt = (self.run_dir / 'evidence' / f"{row['sequence']:03d}-{row['phase'].lower()}-author.prompt.txt").read_text()
             self.assertIn('Reserved for the DOCS stage; do not edit: CHANGELOG.md.', prompt)   # earlier writers know
         [polish] = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'POLISH-Q']
-        names = ['python-reviewer', 'code-reviewer', 'silent-failure-hunter', 'pr-test-analyzer']   # sum_ints.py is Python
+        names = ['code-reviewer', 'silent-failure-hunter']
         [reviewer] = [row for row in state['turns'] if row['role'] == 'reviewer' and row['phase'] == 'EXEC']
         self.assertEqual({row['observed_test'] for row in polish['specialist_turns']}, {None})
         self.assertEqual({row['reused_test_evidence'] for row in polish['specialist_turns']}, {reviewer['sequence']})
@@ -248,10 +251,10 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertEqual((polish['status'], polish['specialists'], polish['skipped'], polish['output_oid']),
                          ('READY', names, False, tree))
         turns = [row for row in state['turns'] if row['phase'] == 'POLISH-Q']
-        self.assertEqual([(row['role'], row['fresh']) for row in turns], [('reviewer', True)] * 4)
+        self.assertEqual([(row['role'], row['fresh']) for row in turns], [('reviewer', True)] * 2)
         prompt = (self.run_dir / 'evidence' / f"{turns[0]['sequence']:03d}-polish-q-reviewer.prompt.txt").read_text()
-        self.assertIn('Role: specialist python-reviewer, fresh. Phase: POLISH-Q.', prompt)
-        self.assertIn('# Python Code Review', prompt)   # the frozen agent body is inlined without front matter
+        self.assertIn('Role: specialist code-reviewer, fresh. Phase: POLISH-Q.', prompt)
+        self.assertIn('## Core Review Responsibilities', prompt)   # the frozen agent body is inlined without front matter
         self.assertNotIn('tier: cheap', prompt)
         for needle in ('Changed paths: sum_ints.py', 'delta.patch', 'Commands you may run exactly as written',
                        'Return verified_claims as an array', 'that is not a failure and not a reason to HOLD'):
@@ -296,9 +299,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
                         return dispatch(request, label, prompt)
                     rulings = co.operator_rulings_prompt('author')
                     if label == 'docs writer':
-                        expected = (wl.docs_prompt(co.state['config'].get('docs_file'), sorted(co._docs_allowlist()),
-                                                   co.run_dir.name, co.workitem.read_text(encoding='utf-8'))
-                                    + rulings + co._docs_feedback_prompt())
+                        expected = co._docs_writer_task(co._docs_allowlist()) + rulings
                     else:
                         writer = label.removeprefix('POLISH-Q ')
                         paths = co._changed_paths()
@@ -540,8 +541,8 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertEqual((first['status'], first['owner_role'], first['severity']), ('fixed', 'specialist:code-reviewer', 'CRITICAL'))
         self.assertEqual(second['status'], 'open')   # the owner re-reviewed the fixed tree and found a new blocker
         phases = [(row['role'], row['phase']) for row in state['turns'] if row['sequence'] > first['origin_round']]
-        self.assertEqual(phases[:2], [('reviewer', 'POLISH-Q')] * 2)   # silent-failure-hunter, pr-test-analyzer
-        self.assertEqual(phases[2:4], [('author', 'EXEC'), ('reviewer', 'POLISH-Q')])   # the fix, then the owner
+        self.assertEqual(phases[:1], [('reviewer', 'POLISH-Q')])   # silent-failure-hunter
+        self.assertEqual(phases[1:3], [('author', 'EXEC'), ('reviewer', 'POLISH-Q')])   # the fix, then the owner
         self.assertIn('# specialist fix', (self.workspace / 'sum_ints.py').read_text())   # the author got the blocker
         self.assertEqual((state['lifecycle']['stage'], state['next']), ('POLISH-Q', 'polish-fix'))
         co = rc.Coordinator(self.args('--review-only', '--max-invocations', '60', action='resume'))
@@ -751,7 +752,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         result = self.run_coordinator('--lifecycle-mode', 'on', env={'FAKE_SPECIALIST_NO_TOOLS_ONCE': str(marker)})
         self.assertIn(DONE, result.stdout, result.stdout + result.stderr)   # the retry made tool calls
         state = json.loads((self.run_dir / 'state.json').read_text())
-        self.assertEqual(state['lifecycle']['specialist_counts']['python-reviewer'], 2)
+        self.assertEqual(state['lifecycle']['specialist_counts']['code-reviewer'], 2)
         self.assertEqual([row.get('discarded') for row in state['turns'] if row['phase'] == 'POLISH-Q'][:2],
                          ['no tool calls', None])   # the discarded turn stays marked, the retry counts
         self.run_dir = self.root / 'no-tools'
@@ -765,8 +766,8 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
     def test_a_specialist_hold_or_unknown_severity_never_passes(self):
         for env, reason in (({'FAKE_SPECIALIST_HOLD': 'silent-failure-hunter'},
                              'specialist silent-failure-hunter returned HOLD without a usable review'),
-                            ({'FAKE_SPECIALIST_BLOCK': 'pr-test-analyzer', 'FAKE_SPECIALIST_SEVERITY': 'BLOCKER'},
-                             "specialist pr-test-analyzer returned an unknown severity: 'BLOCKER'")):
+                            ({'FAKE_SPECIALIST_BLOCK': 'code-reviewer', 'FAKE_SPECIALIST_SEVERITY': 'BLOCKER'},
+                             "specialist code-reviewer returned an unknown severity: 'BLOCKER'")):
             with self.subTest(env=env):
                 self.run_dir = self.root / ('hold' if 'FAKE_SPECIALIST_HOLD' in env else 'severity')
                 result = self.run_coordinator('--lifecycle-mode', 'on', env=env)
@@ -782,7 +783,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertIn('HOLD: specialist silent-failure-hunter made no tool calls after one retry', held.stdout,
                       held.stdout + held.stderr)
         state = json.loads((self.run_dir / 'state.json').read_text())
-        self.assertEqual(sorted(state['lifecycle']['specialist_done']), ['code-reviewer', 'python-reviewer'])
+        self.assertEqual(sorted(state['lifecycle']['specialist_done']), ['code-reviewer'])
         [blocker] = [row['id'] for row in state['finding_ledger'] if row['status'] == 'open']
         first_code = next(row['sequence'] for row in state['turns'] if row['phase'] == 'POLISH-Q' and
                           'Role: specialist code-reviewer,' in (self.run_dir / 'evidence' /
@@ -823,7 +824,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         rejected = next(row for row in saved['turns'] if row['sequence'] == wait['rejected_sequence'])
         self.assertEqual(rejected['error_kind'], 'rate_limited')
         done = saved['lifecycle']['specialist_done']
-        self.assertEqual(set(done), {'code-reviewer', 'python-reviewer'})
+        self.assertEqual(set(done), {'code-reviewer'})
         [blocker] = [row for row in saved['finding_ledger'] if row['status'] == 'open']
 
         result = self.run_operator_action('resume', '--lifecycle-mode', 'on', *flags, '--skip-quality-polish', 'true')
@@ -846,7 +847,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
     def docs_rows(self, state):
         return [row for row in state['lifecycle']['receipts'] if row['stage'] == 'DOCS']
 
-    def test_an_allowlisted_docs_write_gets_a_fresh_docs_review_with_an_observed_test_and_advances(self):
+    def test_an_allowlisted_docs_write_is_owned_by_docs_and_goes_on_to_security(self):
         result = self.run_coordinator('--lifecycle-mode', 'on', env={'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'})
         self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
         state = json.loads((self.run_dir / 'state.json').read_text())
@@ -854,146 +855,11 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         digest = hashlib.sha256((self.workspace / 'CHANGELOG.md').read_bytes()).hexdigest()
         self.assertEqual((docs['status'], docs['route'], docs['docs_paths'], docs['docs_written'], docs['output_oid']),
                          ('READY', 'SECURITY', ['CHANGELOG.md'], {'CHANGELOG.md': digest}, rc.git_snapshot(self.workspace)[0]))
-        review = docs['review']
-        self.assertEqual((review['status'], review['observed_test'], review['finding_ids']),
-                         ('APPROVE', state['config']['test_command'], []))
-        self.assertEqual(state['lifecycle']['docs_owned'], {'CHANGELOG.md': digest})   # approved: DOCS owns it
-        turn = next(row for row in state['turns'] if row['sequence'] == review['sequence'])
-        self.assertEqual((turn['role'], turn['phase'], turn['fresh'], turn['snapshot_before']),
-                         ('reviewer', 'DOCS', True, docs['output_oid']))
-        prompt = (self.run_dir / 'evidence' / f"{review['sequence']:03d}-docs-reviewer.prompt.txt").read_text()
-        for needle in ('Role: docs reviewer, fresh. Phase: DOCS.', 'Documentation written by the DOCS stage: CHANGELOG.md',
-                       'delta.patch', 'Run this test command exactly as written in one Bash call: ' +
-                       state['config']['test_command']):
-            self.assertIn(needle, prompt)
-
-    def test_a_docs_review_without_the_retest_holds_and_resume_reviews_again(self):
-        self.host_tests = 'off'   # these pin the stop of a run without a host test run
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(self.root / 'no-test')}
-        held = self.run_coordinator('--lifecycle-mode', 'on', env=env)
-        self.assertIn('HOLD: DOCS reviewer did not observe a successful run of the configured test command', held.stdout,
-                      held.stdout + held.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        self.assertEqual((self.docs_rows(state), state['lifecycle']['pending']['stage']), ([], 'DOCS'))   # no receipt
-        again = self.run_operator_action('resume', '--lifecycle-mode', 'on')
-        self.assertIn(DONE, again.stdout, again.stdout + again.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        [docs] = self.docs_rows(state)
-        writers = [row for row in state['turns'] if row['role'] == 'author' and row['phase'] == 'DOCS']
-        reviews = [row for row in state['turns'] if row['role'] == 'reviewer' and row['phase'] == 'DOCS']
-        self.assertEqual((len(writers), len(reviews), docs['sequence'], docs['review']['sequence']),
-                         (1, 2, writers[0]['sequence'], reviews[1]['sequence']))   # the writer is reused, not re-run
-
-    def test_a_docs_finding_goes_to_the_docs_writer_not_the_exec_author(self):
-        # WI-GATE1: DOCS never reopens EXEC; a docs review REVISE goes back to the DOCS writer
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block'),
-               'FAKE_DOCS_FINDING_STILL_OPEN_ONCE': str(self.root / 'docs-open')}
-        result = self.run_coordinator('--lifecycle-mode', 'on', '--max-invocations', '60', '--max-exec-rounds', '6',
-                                      env=env)
-        self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        first, second = self.docs_rows(state)
-        self.assertNotIn(('author', 'EXEC'), self.after(state, first['review']['sequence']))
-        fix = next(turn for turn in state['turns'] if turn['role'] == 'author' and turn['phase'] == 'DOCS'
-                   and first['review']['sequence'] < turn['sequence'] <= second['sequence'])
-        prompt = (self.run_dir / 'evidence' / f"{fix['sequence']:03d}-docs-author.prompt.txt").read_text()
-        self.assertIn('The fresh docs review of the current documentation requested changes.', prompt)
-        self.assertEqual((second['route'], second['review']['status']), ('SECURITY', 'APPROVE'))   # entry check passed
-        [row] = [row for row in state['finding_ledger'] if row['id'] in first['review']['finding_ids']]
-        self.assertEqual(row['status'], 'fixed')
-        self.assertIn(row['id'], prompt)
-
-    def docs_review_with(self, answer, findings_before=()):
-        co = rc.Coordinator(self.args())
-        tree = rc.git_snapshot(self.workspace)[0]
-        def invoke(role, phase, prompt, schema, fresh=False):
-            co.state['sequence'] += 1
-            co.state['turns'].append({'sequence': co.state['sequence'], 'role': role, 'phase': phase, 'snapshot_before': tree})
-            return {'answer': answer, 'sequence': co.state['sequence'], 'snapshot': tree, 'role': role}
-        with mock.patch.object(co, 'materialize_review_context'), mock.patch.object(co, 'render'), \
-                mock.patch.object(co, 'invoke', side_effect=invoke):
-            return co, co._docs_review_turn(tree, ['CHANGELOG.md'])
-
-    def test_docs_review_verdicts_follow_the_ledger_blocking_rule(self):
-        test = {'command': self.args().test_command, 'exit_code': 0, 'output': 'OK'}
-        minor = {'severity': 'MINOR', 'file': 'CHANGELOG.md', 'summary': 'wording', 'failure_scenario': 'none'}
-        for status, finding, verdict in (('APPROVE', {**minor, 'security': True}, 'APPROVE'),   # v3.8.1: a MINOR security row is advisory
-                                         ('APPROVE', {**minor, 'severity': 'MAJOR', 'security': True}, 'REVISE'),
-                                         ('REVISE', minor, 'APPROVE')):   # a MINOR-only REVISE is advisory
-            with self.subTest(status=status, finding=finding):
-                self.run_dir = self.root / (verdict + finding['severity'] + status)
-                co, review = self.docs_review_with({'status': status, 'full_review': [finding],
-                                                    'observed_commands': [test]})
-                self.assertEqual(review['status'], verdict)
-                [row] = [row for row in co.state['finding_ledger'] if row['id'] in review['finding_ids']]
-                self.assertEqual((row['source'], row.get('owner_role')), ('docs-reviewer', None))
-        self.run_dir = self.root / 'empty'
-        with self.assertRaisesRegex(RuntimeError, 'docs reviewer returned REVISE without a usable review'):
-            self.docs_review_with({'status': 'REVISE', 'full_review': [], 'observed_commands': [test]})
-
-    def test_the_docs_budget_caps_writer_and_review_dispatches(self):
-        co = rc.Coordinator(self.args())
-        co.state['turns'].extend({'sequence': 900 + index, 'role': 'author', 'phase': 'DOCS'} for index in range(7))
-        with mock.patch.object(co, 'materialize_review_context'), \
-                mock.patch.object(co, 'invoke', side_effect=AssertionError('dispatched past the DOCS budget')), \
-                self.assertRaisesRegex(RuntimeError, r'DOCS budget exhausted \(7 writer and review calls'):
-            co._docs_review_turn(rc.git_snapshot(self.workspace)[0], ['CHANGELOG.md'])
+        self.assertEqual(state['lifecycle']['docs_owned'], {'CHANGELOG.md': digest})
+        self.assertEqual(self.after(state, docs['sequence']), [('reviewer', 'SECURITY')])
 
     def after(self, state, sequence):
         return [(row['role'], row['phase']) for row in state['turns'] if row['sequence'] > sequence]
-
-    def test_a_docs_review_revise_goes_to_the_docs_writer_then_only_the_docs_review_and_security(self):
-        # WI-GATE1: a docs REVISE goes back to the DOCS writer; no EXEC round, reviewer, gate, FINISH or POLISH-Q
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block')}
-        result = self.run_coordinator('--lifecycle-mode', 'on', '--max-invocations', '60', env=env)
-        self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        first, second = self.docs_rows(state)
-        [finding] = first['review']['finding_ids']
-        self.assertEqual((first['route'], first['review']['status'], second['route'], second['review']['status'],
-                          second['docs_paths']),
-                         ('DOCS', 'REVISE', 'SECURITY', 'APPROVE', ['CHANGELOG.md']))
-        self.assertEqual(self.after(state, first['review']['sequence']),
-                         [('author', 'DOCS'), ('reviewer', 'DOCS'), ('reviewer', 'SECURITY')])
-        [row] = [row for row in state['finding_ledger'] if row['id'] == finding]
-        self.assertEqual((row['source'], row['severity'], row['status']), ('docs-reviewer', 'MAJOR', 'fixed'))
-        self.assertEqual(row['status_history'][-1], {'round': second['review']['sequence'], 'status': 'fixed',
-                                                     'evidence': 'corrected entry present'})   # the docs reviewer closed it
-        fix = next(turn for turn in state['turns'] if turn['role'] == 'author' and turn['sequence'] > first['sequence'])
-        prompt = (self.run_dir / 'evidence' / f"{fix['sequence']:03d}-docs-author.prompt.txt").read_text()
-        self.assertIn('"source": "docs-review"', prompt)   # the docs findings were delivered to the docs writer
-        prompt = (self.run_dir / 'evidence' / f"{second['review']['sequence']:03d}-docs-reviewer.prompt.txt").read_text()
-        self.assertIn('(1 open, owned by you)', prompt)
-        self.assertEqual(list(state['lifecycle']['docs_owned']), ['CHANGELOG.md'])
-        self.assertIn('# corrected entry', (self.workspace / 'CHANGELOG.md').read_text())
-        self.assertEqual(state['lifecycle']['docs_approval']['tree'], rc.git_snapshot(self.workspace)[0])
-
-    def test_an_unresolved_docs_row_goes_back_to_the_docs_writer_without_an_exec_round(self):
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block'),
-               'FAKE_DOCS_FIX_FAILS_ONCE': str(self.root / 'fix-fails')}
-        result = self.run_coordinator('--lifecycle-mode', 'on', '--max-invocations', '60', '--max-exec-rounds', '6', env=env)
-        self.assertIn(DONE, result.stdout, result.stdout + result.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        first, second, third = self.docs_rows(state)
-        self.assertEqual([(row['route'], row['review']['status']) for row in (first, second, third)],
-                         [('DOCS', 'REVISE'), ('DOCS', 'REVISE'), ('SECURITY', 'APPROVE')])
-        self.assertEqual(second['review']['finding_ids'], [])   # a still_open-only REVISE is usable, not a HOLD
-        self.assertEqual(self.after(state, first['review']['sequence']),
-                         [('author', 'DOCS'), ('reviewer', 'DOCS'), ('author', 'DOCS'), ('reviewer', 'DOCS'),
-                          ('reviewer', 'SECURITY')])
-        [row] = [row for row in state['finding_ledger'] if row['id'] in first['review']['finding_ids']]
-        self.assertEqual([item['status'] for item in row['status_history']][-2:], ['still_open', 'fixed'])
-        self.assertEqual(state['exec_rounds'], 1)
-
-    def test_a_docs_revise_at_the_exec_round_limit_needs_no_extension(self):
-        # WI-GATE1: the docs writer fixes a docs REVISE inside DOCS, so the EXEC round limit does not apply
-        env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block')}
-        done = self.run_coordinator('--lifecycle-mode', 'on', '--max-exec-rounds', '1', env=env)
-        self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
-        state = json.loads((self.run_dir / 'state.json').read_text())
-        self.assertEqual(state['exec_rounds'], 1)
-        self.assertFalse(state.get('round_extensions'))
-        self.assertNotIn('round_limit_hold', state)
 
     def test_a_docs_only_reject_after_done_is_reviewed_by_the_exec_reviewer(self):
         # WI-GATE1 R1 F5: a rejection fix goes to the persistent EXEC reviewer even when it touches only docs
@@ -1015,7 +881,8 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertEqual((self.workspace / 'sum_ints.py').read_text(), module)
         self.assertIn('# rejection applied', (self.workspace / 'CHANGELOG.md').read_text())
 
-    def test_a_docs_only_reject_keeps_the_operator_record_for_the_docs_review(self):
+    def test_a_docs_only_reject_keeps_the_operator_record_for_security(self):
+        self.host_tests = 'off'
         env = {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_AUTHOR_REJECTION_DOCS': '1'}
         self.assertIn(DONE, self.run_coordinator('--lifecycle-mode', 'on', '--max-invocations', '60', env=env).stdout)
         old = rc.git_snapshot(self.workspace)[0]
@@ -1028,16 +895,16 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertIn(f'VERIFICATION: V001 bound to tree {old}', attached.stdout, attached.stdout + attached.stderr)
         rejected = self.run_operator_action('reject', '--lifecycle-mode', 'on', '--max-invocations', '60',
                                             '--text', 'The changelog entry must name the rejected input.',
-                                            env={**env, 'FAKE_DOCS_REVIEW_NO_TEST_ONCE': str(self.root / 'no-test')})
-        self.assertIn(DONE, rejected.stdout, rejected.stdout + rejected.stderr)   # the docs review ran no test of its own
+                                            env={**env, 'FAKE_SECURITY_NO_TEST': '1'})
+        self.assertIn(DONE, rejected.stdout, rejected.stdout + rejected.stderr)   # the security reviewer ran no test of its own
         self.assertIn("carried over to the author's docs-only change (CHANGELOG.md)", rejected.stdout)
         state, tree = json.loads((self.run_dir / 'state.json').read_text()), rc.git_snapshot(self.workspace)[0]
-        docs = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'DOCS'][-1]
-        self.assertEqual((docs['review']['observed_test'], docs['review']['operator_test_evidence']), (None, 'V001'))
+        security = [row for row in state['turns'] if row['role'] == 'reviewer' and row['phase'] == 'SECURITY'][-1]
+        self.assertEqual(security['operator_test_evidence'], 'V001')
         [row] = state['operator_verifications']
         self.assertEqual((row['status'], row['tree_sha256'], row['carried'][-1]['by'], row['carried'][-1]['from_tree']),
                          ('current', tree, 'author', old))
-        prompt = (self.run_dir / 'evidence' / f"{docs['review']['sequence']:03d}-docs-reviewer.prompt.txt").read_text()
+        prompt = (self.run_dir / 'evidence' / f"{security['sequence']:03d}-security-reviewer.prompt.txt").read_text()
         self.assertIn(f'Carried over from tree {old[:12]}: only DOCS allowlist paths changed by the author: CHANGELOG.md',
                       prompt)
 
@@ -1100,45 +967,6 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'cannot be withdrawn'):
             co._withdrawal_rows()
 
-    def docs_review_owned(self, answer):
-        co = rc.Coordinator(self.args())
-        [row] = co.record_findings('docs-reviewer', 'DOCS', 1, [
-            {'severity': 'MAJOR', 'file': 'CHANGELOG.md', 'summary': 'stale entry', 'failure_scenario': 'misleads'}])
-        row = next(item for item in co.state['finding_ledger'] if item['id'] == row['id'])
-        tree = rc.git_snapshot(self.workspace)[0]
-        ledger = json.dumps(co.state['finding_ledger'])
-        answer = answer(row['id'])
-        def invoke(role, phase, prompt, schema, fresh=False):
-            co.state['sequence'] += 1
-            co.state['turns'].append({'sequence': co.state['sequence'], 'role': role, 'phase': phase, 'snapshot_before': tree})
-            self.prompt = prompt
-            return {'answer': answer, 'sequence': co.state['sequence'], 'snapshot': tree, 'role': role}
-        with mock.patch.object(co, 'materialize_review_context'), mock.patch.object(co, 'render'), \
-                mock.patch.object(co, 'invoke', side_effect=invoke):
-            try:
-                return co, row, ledger, co._docs_review_turn(tree, ['CHANGELOG.md'])
-            except RuntimeError as exc:
-                return co, row, ledger, exc
-
-    def test_the_docs_reviewer_disposes_its_open_rows(self):
-        test = {'command': self.args().test_command, 'exit_code': 0, 'output': 'OK'}
-        for disposition, status, verdict, final in (('fixed', 'APPROVE', 'APPROVE', 'fixed'),
-                                                    ('still_open', 'REVISE', 'REVISE', 'open')):
-            with self.subTest(disposition=disposition):
-                self.run_dir = self.root / disposition
-                co, row, _, review = self.docs_review_owned(lambda finding_id: {
-                    'status': status, 'full_review': [], 'observed_commands': [test],
-                    'prior_findings': [{'id': finding_id, 'disposition': disposition, 'evidence': 'checked'}]})
-                self.assertEqual((review['status'], row['status']), (verdict, final))
-                self.assertIn(f"- {row['id']}: [severity=MAJOR] stale entry", self.prompt)
-        self.run_dir = self.root / 'omitted'
-        co, row, ledger, error = self.docs_review_owned(lambda finding_id: {
-            'status': 'APPROVE', 'full_review': [], 'observed_commands': [test], 'prior_findings': []})
-        self.assertIsInstance(error, RuntimeError)
-        self.assertIn('docs reviewer omitted dispositions for open docs rows', str(error))
-        self.assertIn('resume reviews again', str(error))
-        self.assertEqual(json.dumps(co.state['finding_ledger']), ledger)   # no partial disposition
-
     def polish_at(self, approve_first=True, review_only=False):
         co = None if review_only else rc.Coordinator(self.args())
         (self.workspace / 'sum_ints.py').write_text('def sum_ints(values):\n    return sum(values)\n')
@@ -1178,7 +1006,6 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
 
         cases = (('POLISH-Q', lambda: co._specialist_turn('python-reviewer', ['sum_ints.py'], tree)),
                  ('POLISH-Q', co.worktree_polish_recheck_turn),
-                 ('DOCS', lambda: co._docs_review_turn(tree, [])),
                  ('SECURITY', lambda: co._security_review_turn(tree, 'security-test')))
         with mock.patch.object(co, 'invoke', side_effect=PromptCaptured) as invoke:
             for index, (phase, run) in enumerate(cases):
@@ -1234,7 +1061,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
 
     def test_withdrawing_a_shared_specialist_row_leaves_no_open_attached_claim(self):
         co = self.polish_at(approve_first=False, review_only=True)   # WI-POSTGATE: the fix leg is review-only (owner Q1)
-        a, b = 'python-reviewer', 'code-reviewer'
+        a, b = 'code-reviewer', 'silent-failure-hunter'
         first = {'severity': 'MAJOR', 'file': 'sum_ints.py:1', 'summary': 'first report', 'failure_scenario': 'x'}
         second = {**first, 'summary': 'second report'}
 
@@ -1250,7 +1077,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
             self.assertEqual(shared['owner_role'], 'specialist:' + a)
             self.assertEqual(co.blocking_open_findings(), [shared])
             attached = shared['status_history'][-1]
-            self.assertEqual(attached['evidence'], 'also reported by specialist:code-reviewer: second report')
+            self.assertEqual(attached['evidence'], 'also reported by specialist:silent-failure-hunter: second report')
             self.assertEqual(co.state['next'], 'polish-fix')
             (self.workspace / 'other.py').write_text('VALUE = 2\n')
             stub = self.polish_invoke(co)
@@ -1322,7 +1149,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
             co.worktree_polish_turn()
         [receipt] = [row for row in co.state['lifecycle']['receipts'] if row['stage'] == 'POLISH-Q']
         self.assertEqual((receipt['delta_paths'], receipt['specialists']),
-                         (['other.py'], ['python-reviewer', 'code-reviewer', 'silent-failure-hunter', 'pr-test-analyzer']))
+                         (['other.py'], ['code-reviewer', 'silent-failure-hunter']))
         for prompt in prompts.values():
             self.assertIn('Changed paths: other.py\n', prompt)
             self.assertIn('Only these paths changed since the last specialist pass', prompt)
@@ -1398,8 +1225,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
                 mock.patch.object(co, 'invoke', side_effect=lambda *a, **k: calls.append(
                     a[2].split('Role: specialist ', 1)[1].split(',', 1)[0]) or self.polish_invoke(co)(*a, **k)):
             co.worktree_polish_turn()   # begin() accepts the pending request; only the unfinished specialists run
-        self.assertEqual(calls, ['python-reviewer', 'code-reviewer', 'code-reviewer', 'silent-failure-hunter',
-                                 'pr-test-analyzer'])
+        self.assertEqual(calls, ['code-reviewer', 'silent-failure-hunter', 'silent-failure-hunter'])
         [receipt] = [row for row in co.state['lifecycle']['receipts'] if row['stage'] == 'POLISH-Q']
         self.assertEqual(receipt['delta_paths'], ['other.py'])
         self.assertNotIn('polish_scope', co.state['lifecycle'])
@@ -1436,14 +1262,10 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         tree = rc.git_snapshot(self.workspace)[0]
         co.state['lifecycle'].update(stage='DOCS', candidate_oid=tree)
         co.state.update(next='docs', phase='EXEC')
-        reviewed = []
-        with mock.patch.object(co, '_lifecycle_writer', side_effect=AssertionError('dispatched the DOCS writer')), \
-                mock.patch.object(co, '_docs_review_turn', side_effect=lambda tree, paths: reviewed.append(paths) or {
-                    'sequence': 9, 'status': 'APPROVE', 'finding_ids': []}):
+        with mock.patch.object(co, 'invoke', side_effect=AssertionError('dispatched a DOCS writer or reviewer')):
             co.worktree_docs_turn()
         [docs] = self.docs_rows(co.state)
-        self.assertEqual((reviewed, docs['docs_paths'], docs['route'], co.state['next']),
-                         ([['CHANGELOG.md']], ['CHANGELOG.md'], 'SECURITY', 'security'))
+        self.assertEqual((docs['docs_paths'], docs['route'], co.state['next']), (['CHANGELOG.md'], 'SECURITY', 'security'))
         self.assertEqual(co.state['lifecycle']['docs_approval']['tree'], tree)
         self.run_dir = self.root / 'code-changed'   # any other path: today's writer path
         co = rc.Coordinator(self.args())
@@ -1493,7 +1315,6 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         self.assertEqual((docs['route'], docs['rolled_back_outside'], docs['docs_written']),
                          ('SECURITY', ['sum_ints.py'], {'CHANGELOG.md': digest}))
         self.assertEqual(state['lifecycle']['docs_owned'], {'CHANGELOG.md': digest})
-        self.assertEqual(docs['review']['status'], 'APPROVE')
         self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
 
     def test_docs_paths_are_exact_documentation_files_and_an_empty_docs_file_turns_the_default_off(self):
@@ -1919,7 +1740,7 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         co = rc.Coordinator(self.args())
         co.state.update(status='DONE', rejections=[{'id': 'R001'}, {'id': 'R002'}])
         co.state['lifecycle'].update(stage='DONE')
-        self.assertEqual((co._worktree_run_cap('SECURITY'), co._worktree_run_cap('DOCS')), (9, 21))
+        self.assertEqual((co._worktree_run_cap('SECURITY'), co._worktree_run_cap('DOCS')), (9, 12))
         co.args.expect = co.operator_intent('reject', 'again', None)['digest']
         self.assertEqual(co.reject('again', None), 'HOLD')
         self.assertEqual((co.state['hold_reason'], co.state['lifecycle']['stage'], co.state['lifecycle']['epoch']),
@@ -2164,9 +1985,9 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
             co.worktree_polish_turn()   # refused before any dispatch: the reservation is given back
         self.assertEqual((co.state['lifecycle']['specialist_counts']['code-reviewer'], co.state['lifecycle']['polish_calls']), (0, 0))
         co.state['lifecycle']['pending'] = None
-        co.args.max_invocations = co.state['invocations_used'] + 2
+        co.args.max_invocations = co.state['invocations_used'] + 1
         with mock.patch.object(co, 'invoke', side_effect=AssertionError('dispatched without budget')), \
-                self.assertRaisesRegex(RuntimeError, 'POLISH-Q needs at least 3 more invocations'):
+                self.assertRaisesRegex(RuntimeError, 'POLISH-Q needs at least 2 more invocations'):
             co.worktree_polish_turn()
 
     def test_accept_is_refused_before_the_worktree_done_stage_even_on_override_paths(self):

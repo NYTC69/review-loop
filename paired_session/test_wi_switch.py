@@ -187,7 +187,7 @@ class VendorSwitchTests(unittest.TestCase):
         self.assertIn('gemini_bin', final['operator_programs'])
         new = self.after(final, held['sequence'])
         reviews = [row for row in new if row['role'] in ('reviewer', 'shadow')]
-        self.assertTrue({'EXEC', 'DOCS', 'SECURITY'} <= {row['phase'] for row in reviews}, reviews)
+        self.assertTrue({'EXEC', 'SECURITY'} <= {row['phase'] for row in reviews}, reviews)
         self.assertIn('shadow', {row['role'] for row in reviews})
         self.assertTrue(all(row['vendor'] == 'gemini' for row in reviews), reviews)
 

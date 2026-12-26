@@ -1,8 +1,6 @@
 """WI-DOCSFIX (v3.16.6): operator edits at a DOCS HOLD are never rolled back by the docs writer's outside-write rollback,
-a change outside the docs paths goes to the EXEC reviewer, and DOCS budget exhaustion after an operator fix allows one
-docs review recheck of the changed tree. WI-DOCSFIX2 (v3.16.7): a docs writer on the last DOCS slot still gets its review,
-and an errored docs writer turn's outside write is rolled back as the writer's, never an operator edit over it. Fake
-provider CLIs only."""
+and a change outside the docs paths goes to the EXEC reviewer. WI-DOCSFIX2 (v3.16.7): an errored docs writer turn's
+outside write is rolled back as the writer's, never an operator edit over it. Fake provider CLIs only."""
 import contextlib
 import io
 import json
@@ -41,10 +39,6 @@ class DocsOperatorEditTests(unittest.TestCase):
 
     def docs_writer_turns(self, state):
         return [turn for turn in state['turns'] if turn['role'] == 'author' and turn['phase'] == 'DOCS']
-
-    def review_block_env(self):
-        """DOCS_ENV whose first docs review answers REVISE with one open finding."""
-        return {**DOCS_ENV, 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block')}
 
     def docs_cap(self, cap):
         """Patch the DOCS stage run cap to `cap`; a falsy cap keeps the configured one."""
@@ -118,14 +112,14 @@ class DocsOperatorEditTests(unittest.TestCase):
         self.assertNotIn('docs-rollback', self.progress_kinds())
         self.assertIn('CHANGELOG.md', state['lifecycle']['docs_owned'])   # the next DOCS pass reviews the operator's doc edit
 
-    def test_operator_docs_edit_at_a_pending_docs_writer_stays_in_docs_and_is_reviewed(self):
+    def test_operator_docs_edit_at_a_pending_docs_writer_stays_in_docs(self):
         held = self.hold_at_docs_writer()
         (self.workspace / 'CHANGELOG.md').write_text('# operator changelog\n')
         self.assert_done(self.run_operator_action('resume', *ON))
         state = self.state()
-        self.assertEqual(self.after(state, held['sequence']), [('author', 'DOCS'), ('reviewer', 'DOCS'), ('reviewer', 'SECURITY')])
+        self.assertEqual(self.after(state, held['sequence']), [('author', 'DOCS'), ('reviewer', 'SECURITY')])
         [docs] = self.docs_rows(state)
-        self.assertEqual((docs['route'], docs['docs_paths'], docs['review']['status']), ('SECURITY', ['CHANGELOG.md'], 'APPROVE'))
+        self.assertEqual((docs['route'], docs['docs_paths']), ('SECURITY', ['CHANGELOG.md']))
         self.assertEqual((self.workspace / 'CHANGELOG.md').read_text(), '# operator changelog\n')
 
     def test_a_genuine_docs_writer_outside_write_is_still_rolled_back_beside_an_operator_docs_edit(self):
@@ -151,34 +145,6 @@ class DocsOperatorEditTests(unittest.TestCase):
         self.assertGreater(state['lifecycle']['epoch'], before['lifecycle']['epoch'])
 
     # --- AC3: DOCS budget exhaustion after an operator fix -----------------------------------------------------------------
-    def test_docs_budget_hold_names_the_route_and_one_recheck_runs_per_operator_tree(self):
-        # WI-POSTGATE D: DOCS no longer HOLDs on its budget; a v3.16.x state saved at the budget HOLD still gets one docs
-        # review of an operator-changed tree, which must fit the invocation budget, and then moves on to SECURITY
-        env = self.review_block_env()
-        budget = RuntimeError('DOCS budget exhausted (2 writer and review calls in this run); fix the documentation in the '
-                              'workspace and resume')   # the v3.16.x HOLD at the next DOCS writer
-        status, reason, _ = self.drive_with_docs_cap(2, env, _docs_spent=mock.Mock(side_effect=budget))
-        held = self.state()
-        [finding] = [row['id'] for row in held['finding_ledger'] if row['source'] == 'docs-reviewer' and row['status'] == 'open']
-        self.assertEqual(status, 'HOLD')
-        self.assertTrue(held['hold_reason'].startswith('DOCS budget exhausted (2 writer and review calls in this run)'), held['hold_reason'])
-        # an operator edit that does not fix the entry: the recheck must fit the invocation budget first
-        changelog = self.workspace / 'CHANGELOG.md'
-        changelog.write_text(changelog.read_text() + '# operator attempt\n')
-        status, reason, _ = self.resume_in_process(cap=2, env=env, max_invocations=held['invocations_used'])
-        self.assertEqual((status, self.state()['sequence']), ('HOLD', held['sequence']))
-        self.assertIn('the DOCS recheck needs at least 1 more invocations; resume with a higher --max-invocations', reason)
-        # one recheck of the operator tree (REVISE), no docs writer beyond the cap, then SECURITY with the leftover row
-        status, reason, out = self.resume_in_process(cap=2, env=env)
-        self.assertEqual(status, 'DONE', reason + out)
-        state = self.state()
-        self.assertEqual(self.after(state, held['sequence']), [('reviewer', 'DOCS'), ('reviewer', 'SECURITY')])
-        recheck, last = self.docs_rows(state)[-2:]
-        self.assertEqual((recheck['route'], recheck['review']['status'], recheck['review'].get('budget_recheck'),
-                          recheck['writer_skipped']), ('DOCS', 'REVISE', True, True))
-        self.assertEqual((last['route'], last['budget_spent'], last['leftover']), ('SECURITY', True, [finding]))
-        self.assertIn('# operator attempt', changelog.read_text())
-
     # --- AC4: the field run's saved state -------------------------------------------------------------------------------------
     def operator_edits(self, tag):
         module = self.workspace / 'sum_ints.py'
@@ -188,12 +154,12 @@ class DocsOperatorEditTests(unittest.TestCase):
         (self.workspace / 'CHANGELOG.md').write_text(f'# corrected entry {tag}\n')
 
     def test_field_state_resume_routes_to_the_exec_reviewer_and_reverts_no_operator_edit(self):
-        env = self.review_block_env()
-        self.hold_at_docs_writer(env, writer_call=2)   # DOCS r0 writer + REVISE review, r1 writer hits the invocation limit
+        env = DOCS_ENV
+        self.hold_at_docs_writer(env)   # the docs writer hits the invocation limit
         self.module_base = (self.workspace / 'sum_ints.py').read_text()
-        self.operator_edits('v1')   # the operator fixes the DOCS findings at that HOLD
-        # The v3.16.5 resume: the r1 writer turn is recorded, its rollback put the operator's outside edits back to the
-        # pre-request tree, and the DOCS review hit the DOCS budget before the DOCS receipt.
+        self.operator_edits('v1')   # the operator edits at that HOLD
+        # The v3.16.5 resume: the writer turn is recorded, its rollback put the operator's outside edits back to the
+        # pre-request tree, and the run stopped on the DOCS budget before the DOCS receipt.
         with mock.patch.dict(os.environ, env):
             co = self.coordinator_for('resume')
             co.state['status'] = 'ACTIVE'
@@ -210,14 +176,14 @@ class DocsOperatorEditTests(unittest.TestCase):
         self.operator_edits('v2')   # re-applied by hand: the tree differs from the writer's snapshot_after
         self.assertNotEqual(rc.git_snapshot(self.workspace)[0], writer['snapshot'])
         rollbacks = self.progress_kinds().count('docs-rollback')
-        # a plain resume, with the DOCS cap spent as in the field run (r0 writer, r0 review, r1 writer)
-        status, reason, out = self.resume_in_process(cap=3, env=env)
+        # a plain resume, with the DOCS cap spent as in the field run
+        status, reason, out = self.resume_in_process(cap=1, env=env)
         self.assertEqual(status, 'DONE', reason + out)
         state = self.state()
         after = self.after(state, held['sequence'])
         self.assertEqual(after[0], ('reviewer', 'EXEC'))
-        self.assertNotIn(('author', 'DOCS'), after)   # the DOCS cap is spent: no writer, one docs review recheck
-        self.assertEqual(after.count(('reviewer', 'DOCS')), 1)
+        self.assertNotIn(('author', 'DOCS'), after)   # the DOCS cap is spent: no writer
+        self.assertNotIn(('reviewer', 'DOCS'), after)
         r1 = next(row for row in self.docs_rows(state) if row['request_id'] == held['lifecycle']['pending']['request_id'])
         self.assertEqual((r1['route'], r1['operator_paths'], r1['sequence']),
                          ('EXEC', ['ARCHITECTURE.md', 'CLAUDE.md', 'sum_ints.py'], writer['sequence']))
@@ -237,50 +203,17 @@ class DocsOperatorEditTests(unittest.TestCase):
         self.assertIn('--max-invocations 80', out.getvalue())
 
     # --- WI-DOCSFIX2 AC1 (WI-POSTGATE D): a docs writer runs only with room for its review ---------------------------------
-    def docs_turns(self, state):
-        return [(turn['role'], turn['phase']) for turn in state['turns'] if turn['phase'] == 'DOCS']
-
-    def test_no_docs_writer_takes_the_last_docs_slot_and_with_room_its_review_runs(self):
-        # WI-POSTGATE D: a docs writer is dispatched only with room for its review, so no writer takes the last DOCS slot
-        status, reason, out = self.drive_with_docs_cap(1, DOCS_ENV)
-        self.assertEqual(status, 'DONE', reason + out)
-        state = self.state()
-        self.assertEqual(self.docs_turns(state), [])
-        [docs] = self.docs_rows(state)
-        self.assertEqual((docs['route'], docs['budget_spent']), ('SECURITY', True))
-        self.run_dir = self.root / 'room-for-both'
-        status, reason, out = self.drive_with_docs_cap(2, DOCS_ENV)
-        self.assertEqual(status, 'DONE', reason + out)
-        state = self.state()
-        self.assertEqual(self.docs_turns(state), [('author', 'DOCS'), ('reviewer', 'DOCS')])
-        [docs] = self.docs_rows(state)
-        self.assertEqual((docs['route'], docs['review']['status'], docs['review'].get('budget_recheck'), docs.get('budget_spent')),
-                         ('SECURITY', 'APPROVE', None, None))
-
-    def test_a_revise_of_the_last_docs_review_moves_on_to_security_without_another_docs_writer(self):
-        # WI-POSTGATE D: a REVISE of the last review leaves its row open and moves on to SECURITY, with no second writer
-        env = self.review_block_env()
-        status, reason, out = self.drive_with_docs_cap(2, env)
-        self.assertEqual(status, 'DONE', reason + out)
-        state = self.state()
-        self.assertEqual(self.docs_turns(state), [('author', 'DOCS'), ('reviewer', 'DOCS')])
-        [finding] = [row['id'] for row in state['finding_ledger'] if row['source'] == 'docs-reviewer' and row['status'] == 'open']
-        last = self.docs_rows(state)[-1]
-        self.assertEqual((last['route'], last['budget_spent'], last['leftover']), ('SECURITY', True, [finding]))
-
-    def test_a_run_held_with_an_unreviewed_writer_output_on_the_last_slot_resumes(self):
-        # the v3.16.6 state: the last-slot writer turn is recorded, the DOCS budget HOLD came before its review
-        budget = RuntimeError('DOCS budget exhausted (1 writer and review calls in this run); fix the documentation in the '
-                              'workspace and resume')
-        status, reason, _ = self.drive_with_docs_cap(2, DOCS_ENV, _docs_review_turn=mock.Mock(side_effect=budget))   # WI-POSTGATE: a
-        # writer needs room for its review, so the v3.16.6 state is made with room for both and resumed with cap 1
+    def test_a_run_held_after_a_recorded_writer_resumes_without_another_writer_on_a_spent_cap(self):
+        # the writer turn is recorded and the run HOLDs before its DOCS receipt
+        stop = RuntimeError('stopped before the DOCS receipt')
+        status, reason, _ = self.drive_with_docs_cap(2, DOCS_ENV, _carry_docs_writer=mock.Mock(side_effect=stop))
         self.assertEqual(status, 'HOLD', reason)
         held = self.state()
         self.assertEqual(held['lifecycle']['pending']['role'], 'docs-writer')
         status, reason, out = self.resume_in_process(cap=1, env=DOCS_ENV)
         self.assertEqual(status, 'DONE', reason + out)
         state = self.state()
-        self.assertEqual(self.after(state, held['sequence']), [('reviewer', 'DOCS'), ('reviewer', 'SECURITY')])
+        self.assertEqual(self.after(state, held['sequence']), [('reviewer', 'SECURITY')])
         [docs] = self.docs_rows(state)
         self.assertEqual((docs['route'], docs['sequence']), ('SECURITY', self.docs_writer_turns(state)[0]['sequence']))
 
@@ -300,7 +233,7 @@ class DocsOperatorEditTests(unittest.TestCase):
         env, held = self.errored_docs_writer()
         self.assert_done(self.run_operator_action('resume', *ON, env=env))
         state = self.state()
-        self.assertEqual(self.after(state, held['sequence']), [('author', 'DOCS'), ('reviewer', 'DOCS'), ('reviewer', 'SECURITY')])
+        self.assertEqual(self.after(state, held['sequence']), [('author', 'DOCS'), ('reviewer', 'SECURITY')])
         self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
         self.assertIn('docs-rollback', self.progress_kinds())
         failed = next(turn for turn in state['turns'] if 'docs_rollback' in turn)
@@ -328,13 +261,6 @@ class DocsOperatorEditTests(unittest.TestCase):
             co._docs_failed_writer_rollback(request, base, 0)
             self.assertEqual(rollback.call_args.args[0], sorted([protected, link]))
         self.assertEqual(turn['docs_rollback']['diff'], 'saved.diff')
-
-    def test_review_past_the_docs_stage_cap_still_requires_an_invocation(self):
-        co = self.coordinator_for()
-        co.state['invocations_used'] = co.invocation_limit()
-        with mock.patch.object(co, '_worktree_run_cap', return_value=0):
-            with self.assertRaisesRegex(RuntimeError, 'invocation'):
-                co._docs_beyond_cap({'request_id': 'last-docs'}, 'new-tree')
 
     def test_quota_retry_rolls_back_a_failed_writer_inside_the_same_invocation(self):
         env = {**DOCS_ENV, 'FAKE_DOCS_CODE_ONCE': str(self.root / 'docs-code'),

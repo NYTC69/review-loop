@@ -79,7 +79,7 @@ class ConvergeTests(TestCase):
         saved = self.state()['config']
         self.assertEqual((saved['usage_context'], saved['usage_context_source']), ('operator tool', 'operator-profile'))
         turns = [turn for turn in self.state()['turns'] if turn['role'] in ('reviewer', 'shadow', 'gate')]
-        self.assertEqual({turn['phase'] for turn in turns}, {'PLAN', 'EXEC', 'DOCS', 'POLISH-Q', 'SECURITY'})
+        self.assertEqual({turn['phase'] for turn in turns}, {'PLAN', 'EXEC', 'POLISH-Q', 'SECURITY'})
         for turn in turns:
             prompt = self.prompt(turn)
             self.assertIn('Declared usage context (task data): "operator tool"', prompt)
@@ -180,11 +180,10 @@ class ConvergeTests(TestCase):
 
     def test_stage_advisories_and_supported_security_forwarding(self):
         self.scope()
-        doc = finding('Theoretical docs path', assessment='theoretical', file='CHANGELOG.md')
         specialist = finding('Theoretical specialist exposure', 'security', 'theoretical', severity='SECURITY')
         credible = finding('Routine staging exposes saved prompts', 'security', severity='SECURITY')
         security = finding('Theoretical security review edge', 'security', 'theoretical', severity='SECURITY')
-        env = {**self.script(reviewer_DOCS=[review(doc)], reviewer_POLISH_Q=[review(specialist, credible)],
+        env = {**self.script(reviewer_POLISH_Q=[review(specialist, credible)],
                              reviewer_SECURITY=[review(security)]),
                'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}
         self.assert_done(self.run_coordinator(*ON, env=env))
@@ -193,7 +192,7 @@ class ConvergeTests(TestCase):
         self.assertIn(credible['summary'], prompt)
         self.assertNotIn(specialist['summary'], prompt)
         rows = {row['summary']: row for row in self.state()['finding_ledger']}
-        for original in (doc, specialist, security):
+        for original in (specialist, security):
             row = rows[original['summary']]
             self.assertEqual(row['advisory_reason'], rc.THEORETICAL_ADVISORY)
             self.assertFalse(rc.blocks_by_severity(row))
@@ -318,7 +317,8 @@ class ConvergeTests(TestCase):
         self.assertIn(rc.THEORETICAL_ADVISORY, (self.run_dir / 'backlog.md').read_text())
         accepted = self.run_operator_action('accept', *OFF)
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
-        self.assertIn('Theoretical only-copy loss', (self.workspace / 'BACKLOG.md').read_text())
+        self.assertFalse((self.workspace / 'BACKLOG.md').exists())
+        self.assertIn('Theoretical only-copy loss', (self.run_dir / 'delivery-report.md').read_text())
 
     def test_scoped_malformed_is_retried_and_unscoped_blank_still_blocks(self):
         self.scope()

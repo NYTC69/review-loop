@@ -521,9 +521,9 @@ class RoundSplitTests(unittest.TestCase):
         self.assertEqual(writer['state'], 'wrote')
         after_writer = [turn for turn in state['turns'] if turn['sequence'] > writer['sequence']]
         self.assertTrue({'reviewer', 'shadow'} <= {t['role'] for t in after_writer if t['phase'] == 'EXEC'})
-        self.assertTrue({'POLISH-Q', 'DOCS', 'SECURITY'} <= {t['phase'] for t in state['turns'] if t['role'] == 'reviewer'})
+        self.assertTrue({'POLISH-Q', 'SECURITY'} <= {t['phase'] for t in state['turns'] if t['role'] == 'reviewer'})
         for turn in [t for t in after_writer if t['phase'] == 'EXEC' and t['role'] in ('reviewer', 'shadow')] + [
-                t for t in state['turns'] if t['phase'] in ('POLISH-Q', 'DOCS', 'SECURITY') and t['role'] == 'reviewer']:
+                t for t in state['turns'] if t['phase'] in ('POLISH-Q', 'SECURITY') and t['role'] == 'reviewer']:
             self.assertIn('Transferred scope is out of scope, including under a new finding ID.', self.prompt(turn))
             self.assertIn('unresolved reviewer blocker', self.prompt(turn))
         rejected = self.run_operator_action('reject', *flags, '--text', 'Check revised input behavior.',

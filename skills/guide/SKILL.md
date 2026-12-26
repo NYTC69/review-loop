@@ -24,8 +24,8 @@ review-loop entry (resolves `entry`, runs the stage A checks)
     ├── PLAN   author drafts the plan → independent reviewer → iterate
     ├── EXEC   author implements → reviewer + shadow review → iterate
     ├── GATE   adversarial gate
-    ├── with lifecycle on: FINISH → POLISH-Q specialists → docs → security
-    │   (after the gate the stages report: POLISH-Q and DOCS findings never reopen EXEC; a security
+    ├── with lifecycle on: FINISH → POLISH-Q specialists → docs writer → security
+    │   (after the gate the stages report: POLISH-Q findings never reopen EXEC; a security
     │    reviewer finding gets a narrow fix loop: author fix, delta review, FINISH, docs touch-up, SECURITY)
     └── DONE (or HOLD) → at DONE the agent applies the acceptance rules below
 ```

@@ -384,17 +384,6 @@ class GateOnceTests(unittest.TestCase):
         self.assertIn(note, self.prompts(log)[-1])
         self.assertIn('# rejection applied', (self.workspace / 'CHANGELOG.md').read_text())
 
-    def test_a_docs_finding_on_a_path_the_docs_writer_cannot_edit_goes_to_the_run_backlog(self):
-        # R1 F6: a stale code comment the DOCS writer may not fix is non-blocking: run backlog, no DOCS repair loop
-        result = self.run_coordinator(*ON, env={'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_CODE_COMMENT': '1'})
-        state = self.assert_one_gate_then_done(result)
-        docs = [r for r in state['lifecycle']['receipts'] if r['stage'] == 'DOCS']
-        self.assertEqual([(r['route'], r['review']['status']) for r in docs], [('SECURITY', 'APPROVE')])
-        self.assertFalse([r for r in state['finding_ledger'] if r['source'] == 'docs-reviewer' and r['file'] == 'sum_ints.py'])
-        [entry] = state['backlog']
-        self.assertEqual((entry['source'], entry['file'], entry['summary']), ('docs-reviewer', 'sum_ints.py', 'stale code comment'))
-        self.assertIn('stale code comment', (self.run_dir / 'backlog.md').read_text())
-
     def test_a_rejection_repair_stays_with_the_exec_reviewer_until_it_approves(self):
         # R2 F5: a second docs-only correction the EXEC reviewer asks for is reviewed by it again, not by the DOCS shortcut
         log = self.root / 'docs-again-prompts.jsonl'
@@ -411,23 +400,6 @@ class GateOnceTests(unittest.TestCase):
         self.assertTrue(all('Name the rejected input.' in prompt for prompt in self.prompts(log)))
         self.assertNotIn('rejection_repair', state)
 
-    def test_a_docs_only_review_revise_goes_to_the_docs_writer(self):
-        # R1 F5: a pending docs-only REVISE is the DOCS writer's to fix, not the EXEC author's
-        co = rc.Coordinator(self.args('--lifecycle-mode', 'on'))
-        (self.workspace / 'CHANGELOG.md').write_text('# entry\n')
-        tree = rc.git_snapshot(self.workspace)[0]
-        [row] = co.record_findings('docs-reviewer', 'DOCS', 1, [
-            {'severity': 'MAJOR', 'file': 'CHANGELOG.md', 'summary': 'docs describe the wrong behavior'}])
-        life = co.state['lifecycle']
-        life.update(stage='EXEC', docs_only={'paths': ['CHANGELOG.md'], 'tree': tree})
-        epoch, rounds = life['epoch'], co.state['exec_rounds']
-        review = {'status': 'REVISE', 'sequence': co.state['sequence'] + 1, 'finding_ids': [row['id']]}
-        with mock.patch.object(co, '_docs_review_turn', return_value=review):
-            co.worktree_docs_review_only_turn()
-        life = co.state['lifecycle']
-        self.assertEqual((co.state['next'], life['stage'], life['epoch'], co.state['exec_rounds']), ('docs', 'DOCS', epoch, rounds))
-        self.assertEqual(life['docs_feedback'], [row['id']])
-
     def test_a_polish_q_fix_is_reviewed_without_a_gate(self):
         env = {**FAIL, 'FAKE_SPECIALIST_BLOCK': 'code-reviewer', 'FAKE_SPECIALIST_BLOCK_ONCE': str(self.root / 'block-once')}
         twl.WorktreeLifecycleActivationTests.existing_change(self)   # WI-POSTGATE: the POLISH-Q fix leg is review-only (Q1)
@@ -443,18 +415,7 @@ class GateOnceTests(unittest.TestCase):
         self.assertEqual((docs['route'], docs['docs_paths'], docs['rolled_back_outside']), ('SECURITY', ['CHANGELOG.md'], ['sum_ints.py']))
         self.assertNotIn('# docs comment fix', (self.workspace / 'sum_ints.py').read_text())
         self.assertTrue((self.workspace / 'CHANGELOG.md').is_file())
-        self.assertEqual([t['phase'] for t in state['turns'] if t['sequence'] > docs['sequence']], ['DOCS', 'SECURITY'])
-
-    def test_a_docs_review_revise_goes_back_to_the_docs_writer(self):
-        env = {**FAIL, 'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_BLOCK_ONCE': str(self.root / 'docs-block')}
-        state = self.assert_one_gate_then_done(self.run_coordinator(*ON, env=env))
-        docs = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'DOCS']
-        self.assertEqual([row['route'] for row in docs], ['DOCS', 'SECURITY'])
-        self.assertEqual({row['epoch'] for row in docs}, {docs[0]['epoch']})   # EXEC was not reopened
-        between = [(t['role'], t['phase']) for t in state['turns'] if docs[0]['sequence'] < t['sequence'] <= docs[1]['sequence']]
-        self.assertEqual(between, [('reviewer', 'DOCS'), ('author', 'DOCS')])
-        self.assertIn('# corrected entry', (self.workspace / 'CHANGELOG.md').read_text())
-        self.assertNotIn('docs_feedback', state['lifecycle'])
+        self.assertEqual([t['phase'] for t in state['turns'] if t['sequence'] > docs['sequence']], ['SECURITY'])
 
     def test_a_security_stage_change_goes_to_the_reviewer_only(self):
         co = rc.Coordinator(self.args())

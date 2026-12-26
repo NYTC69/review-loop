@@ -205,7 +205,7 @@ class ReviewOnlyEntryTests(unittest.TestCase):
         self.assertEqual(delta, self.git('diff', '--no-ext-diff', '--no-textconv', '--binary', base, '--') + '\n')
         self.assertIn('committed.py', delta)
         self.assertEqual(sorted(co._changed_paths()), ['committed.py', 'tracked.txt'])   # HEAD-relative would miss committed.py
-        self.assertIn('python-reviewer', wl.specialists(co._changed_paths()))
+        self.assertIn('python-reviewer', wl.report_specialists(co._changed_paths()))
         self.run_dir = self.root / 'w-parent'
         with mock.patch.object(rc, 'REVIEW_ONLY_LIFECYCLE_READY', True):   # LG1-c lifts the refusal; the parent is HEAD now
             w = rc.Coordinator(self.args('--base', 'HEAD~1', '--lifecycle-mode', 'on'))
@@ -363,9 +363,9 @@ class ReviewOnlyEntryTests(unittest.TestCase):
         accepted = self.run_operator_action('accept', *self.W, '--exercise-revisions')
         self.assertEqual(accepted.stdout.strip().splitlines()[-1], 'ACCEPTED', accepted.stdout + accepted.stderr)
         manifest = sorted(path for path, value in self.state()['approved_manifest'] if value != 'missing')
-        # WI-GATE1 S3 (owner Q1): the open non-blocking rows (the exercise's MINOR) ride in the accepted commit's BACKLOG.md
-        self.assertEqual(self.git('ls-tree', '-r', '--name-only', 'HEAD').splitlines(), sorted([*manifest, 'BACKLOG.md']))
-        self.assertIn('(review-loop run', self.git('show', 'HEAD:BACKLOG.md'))
+        # the open non-blocking rows (the exercise's MINOR) stay in the report: the accepted commit holds the change only
+        self.assertEqual(self.git('ls-tree', '-r', '--name-only', 'HEAD').splitlines(), manifest)
+        self.assertIn('## 其余未关闭的发现', (self.run_dir / 'delivery-report.md').read_text())
         self.assertIn('raise TypeError', self.git('show', 'HEAD:sum_ints.py'))   # the author's fix is delivered
         self.assertEqual(self.git('status', '--porcelain'), '')
 
@@ -378,7 +378,7 @@ class ReviewOnlyEntryTests(unittest.TestCase):
         state = self.state()
         self.assertEqual(state['lifecycle']['docs_pre_owned'], ['CHANGELOG.md'])
         [docs] = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'DOCS']
-        self.assertEqual((docs['status'], docs['route'], docs['review']['status']), ('READY', 'SECURITY', 'APPROVE'))
+        self.assertEqual((docs['status'], docs['route']), ('READY', 'SECURITY'))
         co = rc.Coordinator(self.args(*self.W[1:], action='resume'))
         note = co._docs_reserved_note()
         self.assertIn('CHANGELOG.md', note)

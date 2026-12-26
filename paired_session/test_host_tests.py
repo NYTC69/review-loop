@@ -608,14 +608,14 @@ class HostDocsTests(HostHarness, unittest.TestCase):
 
     def docs_run(self, **env):
         return self.run_coordinator('--lifecycle-mode', 'on', '--max-invocations', '60', env={
-            'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST': '1', **env})
+            'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', **env})
 
     def test_docs_host_pass_and_failure(self):
         done = self.docs_run()
         self.assertIn(twl.DONE, done.stdout, done.stdout + done.stderr)
         self.assertEqual(self.calls(), 1)
-        self.assertIn('coordinator_test_evidence',
-                      [row for row in self.saved()['lifecycle']['receipts'] if row['stage'] == 'DOCS'][-1]['review'])
+        [record] = self.saved()['operator_verifications']
+        self.assertEqual((record['actor'], record['tree_sha256']), ('coordinator', self.saved()['approved_snapshot']))
         for name, env in (('code', {}), ('docs', {'FAKE_AUTHOR_TEST_FAILURE_DOCS': '1'})):
             with self.subTest(repair=name):
                 self.tearDown_workspace()
@@ -626,7 +626,7 @@ class HostDocsTests(HostHarness, unittest.TestCase):
                 self.assertNotIn('already touches docs allowlist paths', done.stdout)
                 state = self.saved()
                 self.assertIn('CHANGELOG.md', state['lifecycle']['docs_owned'])
-                routed = [row for row in state['lifecycle']['receipts'] if row.get('route') == 'EXEC' and row['stage'] == 'DOCS']
+                routed = [row for row in state['lifecycle']['receipts'] if row.get('route') == 'TEST-FAILED' and row['stage'] == 'SECURITY']
                 self.assertEqual(len(routed), 1)
                 author = list(self.prompts('*exec-author.prompt.txt').values())[-1]
                 self.assertIn('a delivered docs finding or a delivered test failure', author)
@@ -672,14 +672,14 @@ class HostDocsTests(HostHarness, unittest.TestCase):
                 subprocess.run(['git', 'reset', '-q', '--hard'], cwd=self.workspace, check=True)
                 subprocess.run(['git', 'clean', '-qfd'], cwd=self.workspace, check=True)
 
-    def test_docs_tree_change_while_waiting_goes_to_the_reviewer(self):
+    def test_a_tree_change_while_the_final_test_waits_goes_to_the_reviewer(self):
         co = self.in_process('--lifecycle-mode', 'on', '--max-invocations', '60')
-        self.change_while_waiting(lambda: (self.workspace / 'tracked.txt').write_text('changed while DOCS waited\n'))
-        with patch.dict(os.environ, {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md', 'FAKE_DOCS_REVIEW_NO_TEST': '1'}):
+        self.change_while_waiting(lambda: (self.workspace / 'tracked.txt').write_text('changed while SECURITY waited\n'))
+        with patch.dict(os.environ, {'FAKE_LIFECYCLE_DOCS_FILE': 'CHANGELOG.md'}):
             self.assertEqual(co.drive(), 'DONE', co.state.get('hold_reason'))
         state = self.saved()
-        docs = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'DOCS']
-        self.assertEqual([row['route'] for row in docs], ['EXEC', 'SECURITY'])
+        security = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'SECURITY']
+        self.assertEqual([row['route'] for row in security], ['SECURITY-FIX', 'DONE'])
         self.assertIn('CHANGELOG.md', state['lifecycle']['docs_owned'])
         # nothing ran or was recorded for the changed tree; after its review, the reviewer's own run covers the next pass
         self.assertEqual((self.calls(), state.get('operator_verifications', [])), (0, []))
@@ -774,16 +774,14 @@ class HostDocsTests(HostHarness, unittest.TestCase):
             co.state['lifecycle'].update(stage='DOCS', candidate_oid=tree, docs_approval=co._save_approval_manifest('docs'))
             return co
 
-        def failed(co):
-            def review(tree, paths, recheck=False):
-                rows = co._host_failure_findings(self.record(co, 1), 0)
-                return {'sequence': 0, 'test_failure': rows, 'finding_ids': []}
-            return review
-
         def check(co):
+            self.assertEqual(co.state['next'], 'security')
+            self.record(co, 1)   # the coordinator's run of this tree failed
+            co.state['operator_verifications'][-1]['actor'] = 'coordinator'
+            co.worktree_security_turn()
             life = co.state['lifecycle']
             self.assertEqual((life['stage'], life['pending'], life['receipts'][-1]['route'], co.state['next']),
-                             ('EXEC', None, 'EXEC', 'author'))
+                             ('EXEC', None, 'TEST-FAILED', 'author'))
             self.assertIn('CHANGELOG.md', life['docs_owned'])
             self.assertFalse({'writer_git', 'docs_feedback', 'docs_recheck', 'docs_skip', 'docs_only'} & set(life))
             self.assertIn('"source": "test-failure"', co.state['delivered_review'])
@@ -793,7 +791,6 @@ class HostDocsTests(HostHarness, unittest.TestCase):
             co = prepared()
             (self.workspace / 'CHANGELOG.md').write_text('operator docs\n')
             co.state['lifecycle']['candidate_oid'] = self.tree()
-            co._docs_review_turn = failed(co)
             request = twl.wl.stage_request(co.state['lifecycle'], 'docs-writer')
             self.assertTrue(co._docs_writer_skip(request))
             check(co)
@@ -802,7 +799,6 @@ class HostDocsTests(HostHarness, unittest.TestCase):
             co = prepared()
             (self.workspace / 'CHANGELOG.md').write_text('author docs\n')
             co.state['lifecycle'].update(candidate_oid=self.tree(), docs_only={'paths': ['CHANGELOG.md'], 'tree': self.tree()})
-            co._docs_review_turn = failed(co)
             co.worktree_docs_review_only_turn()
             check(co)
 

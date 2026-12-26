@@ -620,3 +620,30 @@ Run the gate again; let the reviewer alone confirm, as before; or let the gate's
    first and the result of the same run is routed after it.
 
 This adds to ADR-22 and ADR-23; the older entries stay as written.
+
+## ADR-25: the stages after the gate keep what finds delivery problems (owner 2026-12-26)
+
+**Date** 2026-12-26. **Status** Accepted by Yuan.
+
+**Context**
+
+The stages after the gate spent model turns on documents, style and missing tests, and accept copied every open row into
+`BACKLOG.md`. The tool is a single-user local tool: it guards against reasonable mistakes, not against every edge case.
+
+**Options considered**
+
+Add settings that turn each stage off; or remove the stages that rarely change a delivery.
+
+**Decision**
+
+1. Delivery and review-only runs start no `pr-test-analyzer` and no `python-reviewer`. A delivery run's specialists
+   report only correctness, data loss, security and money problems. Report runs keep every aspect.
+2. There is no docs review. The docs writer keeps its permissions, rollback and guards, and the run goes to SECURITY.
+3. DONE needs a passing result of the configured test on the final tree, or a waiver named in the report: the
+   coordinator runs the command, or with host tests off the security reviewer does.
+4. A run writes a changelog entry only into a configured file that exists.
+5. Accept writes into `BACKLOG.md` only the findings that need the owner's decision, and the automatic-split
+   follow-ups; the report lists the others.
+6. No setting is added. A saved run goes on with plain `resume`.
+
+This replaces the docs-review rules of the earlier entries; those entries stay as written.

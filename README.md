@@ -212,10 +212,10 @@ through its four skills (`review-loop`, `guide`, `paired-session`, `review-pr`).
 ├── EXEC       implement → persistent review each round, fresh shadow at first/final decisions → fix until approved
 ├── GATE       a fresh adversarial gate checks the approved change once against the acceptance criteria
 ├── FINISH     a fresh finisher runs the tests and fixes only what blocks delivery inside the plan
-├── POLISH-Q   read-only specialists: language reviewers by file type, code-reviewer, silent-failure-hunter,
-│              pr-test-analyzer (plus the simplifier and test consolidation when the quality writers are on)
-├── DOCS       a docs writer brings the docs in line and adds the run's entry to the docs file; a reviewer checks it
-├── SECURITY   a secret and .gitignore scan, then a fresh security reviewer
+├── POLISH-Q   read-only specialists: language reviewers by file type, code-reviewer, silent-failure-hunter
+│              (plus the simplifier and test consolidation when the quality writers are on)
+├── DOCS       a docs writer brings the docs in line and adds the run's entry to the docs file, when that file exists
+├── SECURITY   a secret and .gitignore scan, the configured test on the final tree, then a fresh security reviewer
 └── DONE       apply the acceptance rules below
 ```
 
@@ -227,14 +227,15 @@ money) with evidence, the smallest change and its proof, and every later EXEC re
 fixed. When the review of that repair passes, the gate's model checks the failed items once
 ([the recheck](paired_session/README.md#the-recheck-of-the-gates-fail-items-v3340); `--gate-recheck off` turns it off).
 
-After the gate, the stages report instead of reopening EXEC (v3.17.0). In a delivery run a POLISH-Q specialist finding never
-goes back to the author: a blocking one flagged or categorized as security goes to the SECURITY reviewer, a blocking one
-about correctness, data loss or money (or without a category) is listed for your decision, and every other one goes to the
-backlog. A review-only run (code-quality-loop) keeps the POLISH-Q fix leg. DOCS never stops the run on its findings or its
-budget: a DOCS write outside the docs is rolled back, a docs writer runs only while the DOCS budget has room for it and its
-review, a DOCS-review REVISE goes back to the docs writer while the budget lasts, and a spent budget moves DOCS on to
-SECURITY with the docs findings still open. The findings for your decision head the delivery report under
-`## 不阻塞、需要你决定` (and `open-findings.md` at DONE) and go to BACKLOG.md under `## P1` at accept.
+After the gate, the stages report instead of reopening EXEC (v3.17.0). In a delivery run the POLISH-Q specialists report only
+correctness, data loss, security and money problems, and a finding never goes back to the author: a blocking one flagged or
+categorized as security goes to the SECURITY reviewer, a blocking one about correctness, data loss or money (or without a
+category) is listed for your decision, and every other one stays in the report. A review-only run (code-quality-loop) keeps
+the POLISH-Q fix leg. DOCS has no reviewer: a docs writer runs once, a write outside the docs is rolled back, and the run goes
+on to SECURITY. DONE needs a passing result of the configured test on the final tree (a passing run, one with only declared
+known failures, or your waiver): the coordinator runs the command itself, or with `--host-tests off` the security reviewer
+runs it. The findings for your decision head the delivery report under `## 不阻塞、需要你决定` (and `open-findings.md` at DONE);
+at accept only these and the automatic-split follow-ups go to BACKLOG.md, under `## P1` and `## P2`.
 
 SECURITY stops the run for sensitive-looking paths or content hits in files the run added or changed, including
 additions left in the index after a rename or deletion, for added or changed files over 8 MiB, for content scans over
@@ -245,8 +246,7 @@ and that is still in the index is also named in a NOTE. Such a file over 8 MiB i
 A file that passes through a Git filter, for example Git LFS, or an end-of-line conversion counts as changed.
 When SECURITY stops only on the security reviewer's findings (forwarded POLISH-Q and DOCS rows included), the run
 repairs them in a narrow loop: the author fixes them without using an EXEC round, the EXEC reviewer reviews only the fix
-delta (no shadow; the gate verdict stands), FINISH runs, a docs writer updates the docs the fix affects (no docs review;
-the delivery report lists it), and SECURITY runs again. The author gets at most two such fixes per run, each only while
+delta (no shadow; the gate verdict stands), FINISH runs, a docs writer updates the docs the fix affects, and SECURITY runs again. The author gets at most two such fixes per run, each only while
 the SECURITY budget (3 reviews) and the invocations leave room. Scan hits, an author HOLD, an invocation shortage, and a
 cap HOLD stay with you: fix it outside the run and resume, and your change takes the same
 narrow chain. With the default caps the loop cap and the SECURITY budget run out together after two failed author
@@ -294,9 +294,8 @@ flowchart TD
   Q -.->|"review-only: specialist blocker fix, then specialist re-reviews"| AUTH
   Q -.->|"code-quality-loop: optional advisory fix"| AUTH
   Q -.->|"optional: simplifier / test-writer (main: off; review-only: both by default)"| REV
-  Q -->|"findings reported; security rows go to SECURITY"| D["DOCS: docs writer, then docs reviewer"]
-  D -->|"docs-review REVISE: docs writer revises while the budget lasts"| D
-  D --> S["SECURITY: secret + .gitignore scan, security reviewer"]
+  Q -->|"findings reported; security rows go to SECURITY"| D["DOCS: docs writer"]
+  D --> S["SECURITY: secret + .gitignore scan, final-tree test, security reviewer"]
   S -->|"reviewer finding: the author fixes it"| SF["narrow loop: delta review, FINISH, docs touch-up"]
   S -->|"scan hit, cap or author HOLD: you fix it, then resume"| SF
   SF --> S
@@ -321,7 +320,7 @@ A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and say
   `.review-loop/config.md` keeps it uncommitted. The main pipeline commits only when the operator profile sets
   `auto_commit` and lifecycle is on. Lifecycle off always returns the uncommitted tree. Nothing is ever pushed.
 - **reject** — with your note, the run reopens EXEC and the author works on it.
-- **withdraw-findings** — overrule eligible open findings only on the user's explicit decision naming the findings and reason, never in handsfree mode; use `--finding`, `--reason`, then intent/`--expect` (see [operator commands](paired_session/README.md#acceptance-rejection-and-round-limits)). At a stop for missing test evidence (the test-evidence HOLD, or an EXEC or DOCS approval without an observed passing run) it takes only the open `test-failure` row, or `--reason` alone when no such row is open: `resume` then reviews the same tree again, and the run reports the configured test as [unverified on that tree](paired_session/README.md#waiving-the-configured-test-on-one-tree) until that tree has passing evidence.
+- **withdraw-findings** — overrule eligible open findings only on the user's explicit decision naming the findings and reason, never in handsfree mode; use `--finding`, `--reason`, then intent/`--expect` (see [operator commands](paired_session/README.md#acceptance-rejection-and-round-limits)). At a stop for missing test evidence (the test-evidence HOLD, an EXEC approval without an observed passing run, or the SECURITY stop without a passing result on the final tree) it takes only the open `test-failure` row, or `--reason` alone when no such row is open: `resume` then goes on from the same tree (at SECURITY the stored clean review is used), and the run reports the configured test as [unverified on that tree](paired_session/README.md#waiving-the-configured-test-on-one-tree) until that tree has passing evidence.
 - Under `handsfree` the agent accepts by the DONE rule above and never rejects or withdraws findings.
 
 ## Run control
@@ -383,8 +382,9 @@ strategy as blocking; the author revises and the reviewer approves on round 2.
 **EXEC** — The author implements the plan. The reviewer catches that `RateLimitLayer` was applied globally instead of
 per route, a deviation from the approved plan; the author fixes it, and the reviewer and the shadow approve.
 
-**GATE to SECURITY** — The gate finds nothing blocking. In POLISH-Q, `rust-reviewer` checks the change and
-`pr-test-analyzer` notes a missing test for the 429 response; the author adds it, and EXEC review checks the updated tree. DOCS adds the run’s entry to `CHANGELOG.md`. SECURITY
+**GATE to SECURITY** — The gate finds nothing blocking. In POLISH-Q, `rust-reviewer`, `code-reviewer` and
+`silent-failure-hunter` check the change and report no correctness, data-loss, security or money problem. DOCS adds the run’s
+entry to the existing `CHANGELOG.md`. SECURITY
 finds no secret and confirms full `.gitignore` coverage.
 
 **DONE** — The agent accepts and shows the delivery report (see Ending a run for the exceptions). The change stays uncommitted unless the operator profile
@@ -395,7 +395,7 @@ sets `auto_commit`.
 ### `/review-loop:code-quality-loop`
 
 A paired-session review-only run on the uncommitted change. With lifecycle on, it reviews, fixes,
-runs one fix round for non-blocking findings, simplifies, consolidates tests, and runs docs and security.
+runs one fix round for non-blocking findings, simplifies, consolidates tests, and runs the docs writer and security.
 Acceptance normally makes one local commit unless `auto_commit: false`. With lifecycle off,
 it stops after the gate; acceptance returns the uncommitted tree.
 Argument: `[max-rounds]`, an integer of at least 2 (round 1 reviews the existing change), which becomes
@@ -476,7 +476,7 @@ tree. A repeat stale approval on the same tree HOLDs. A completed gate verdict s
 | `soft_limit_plan` | `3` | `--max-plan-rounds`: PLAN cap, with operator grants (and up to two automatic rounds with `auto_split_rounds` on) |
 | `soft_limit_exec` | `3` | `--max-exec-rounds`: pre-gate EXEC cap, plus operator grants and up to two coordinator rounds (`auto_exec_rounds`) |
 | `auto_commit` | `false` | Not applied on the main pipeline: paired-session reads `auto_commit` from the operator profile and prints a warning when `auto_commit: true` is set here. Review-only runs (`/review-loop` on existing code, code-quality-loop) default to `true`: one local commit at `accept` with lifecycle on, never a push; lifecycle off returns the uncommitted tree; both honour an explicit `auto_commit: false` here |
-| `docs_file` | `CHANGELOG.md` | File to append delivery summary; `""` to skip |
+| `docs_file` | `CHANGELOG.md` | File to append delivery summary, when it exists (a run creates no changelog); `""` to skip |
 | `handsfree` | `false` | Nobody answers questions: a stage A question fails the entry, `accept` follows the DONE rule, and `reject` / `withdraw-findings` are never run |
 | `review_focus` | `""` | Project-specific review priorities (free text); paired-session: `--review-focus` (L105), frozen at run start, for the reviewer, shadow and gate |
 | `usage_context` | absent | Paired-session reviewer scope, e.g. `"usage_context": "single-user local tool"`. A `usage-context:` work-item header takes precedence. The coordinator freezes the selected value at run creation. |
@@ -638,14 +638,17 @@ failure. A run that fails only on tests declared with `known-failure:` lines cou
 The roles review independently, and missing host verification is never a finding. When test evidence
 is the only obstacle, the run HOLDs without using a round: attach a passing host run, or waive the test for that tree
 with `withdraw-findings` (naming the open `test-failure` row, if there is one), then run plain `resume`. The coordinator rechecks reused proof before the gate.
-Open advisory rows go to the run's `backlog.md` and, at `accept`, to the workspace `BACKLOG.md` (not when it is a symbolic link,
-not a regular file or ignored by git; then they stay in `backlog.md`). Since v3.17.0 accept writes only the rows still open
-at that point, under `## P2` (the rows that need your decision under `## P1`), creating a missing section before `## Done`. See
+Open advisory rows go to the run's `backlog.md`. At `accept` the workspace `BACKLOG.md` (not when it is a symbolic link,
+not a regular file or ignored by git; then the rows stay in `backlog.md`) gets only the open rows that need your decision
+(under `## P1`) and the automatic-split follow-ups (under `## P2`), creating a missing section before `## Done`; the delivery
+report lists every other open finding. See
 [the advisory rules](paired_session/README.md#minor-only-review-revisions).
 
 **Quality Polish (POLISH-Q)** — With lifecycle on, after the gate and FINISH, read-only specialists review the change: the language
-reviewers for the changed file types (`go-reviewer`, `rust-reviewer`, `python-reviewer`,
-`frontend-security-reviewer`) plus `code-reviewer`, `silent-failure-hunter` and `pr-test-analyzer`. The quality
+reviewers for the changed file types (`go-reviewer`, `rust-reviewer`,
+`frontend-security-reviewer`) plus `code-reviewer` and `silent-failure-hunter`; in a delivery run they report only
+correctness, data-loss, security and money problems. A review-pr report run also has `python-reviewer` and
+`pr-test-analyzer` and keeps every aspect. The quality
 writers (a fresh simplifier, then test consolidation) are on by default for review-only runs and
 code-quality-loop, and off on the main pipeline (turn them on with the operator setting `quality_writers` or
 `--quality-writers both`, about +10 invocations); a writer's change is kept only when the tests pass and the reviews

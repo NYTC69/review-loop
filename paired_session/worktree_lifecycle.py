@@ -14,7 +14,8 @@ DOCS_HOLD_PARTS = {*docs_policy.PROTECTED_PARTS, '.claude-plugin', '.codex-plugi
 LANGUAGE_AGENTS = {'.go': 'go-reviewer', '.rs': 'rust-reviewer', '.py': 'python-reviewer',
                    **dict.fromkeys(('.ts', '.tsx', '.js', '.jsx', '.html', '.vue', '.svelte'),
                                    'frontend-security-reviewer')}
-QUALITY_AGENTS = ('code-reviewer', 'silent-failure-hunter', 'pr-test-analyzer')
+QUALITY_AGENTS = ('code-reviewer', 'silent-failure-hunter')
+REPORT_ONLY_AGENTS = ('pr-test-analyzer', 'python-reviewer')   # only a report run (review-pr) dispatches these
 SEVERITY = {'CRITICAL': 'CRITICAL', 'HIGH': 'MAJOR', 'MAJOR': 'MAJOR', 'MEDIUM': 'MAJOR', 'SECURITY': 'SECURITY',
             'MINOR': 'MINOR', 'LOW': 'MINOR'}   # doc 1 taxonomy: MEDIUM maps to MAJOR, unknown labels HOLD; WI-GATE1 S3: a
                                                 # MAJOR blocks only with a blocking category and reachability (category_blocks)
@@ -113,7 +114,7 @@ def writer_prompt(writer, body, paths, test_command, reserved, host_only=False):
             'supplied schema.')
 
 
-def docs_prompt(docs_file, allowlist, run_id, workitem):
+def docs_prompt(docs_file, allowlist, run_id, workitem, missing=None):
     return ('Role: docs writer, fresh. Phase: DOCS.\n'
             'The reviewed change in this worktree is ready for delivery. Bring the documentation in line with it: '
             'update docs that describe changed behavior, APIs or logic. Documentation paths you may write: ' +
@@ -124,6 +125,7 @@ def docs_prompt(docs_file, allowlist, run_id, workitem):
              'replacing an earlier entry for this run. Do not state test, check, review or security results unless '
              'you ran or read them yourself in this turn and can name them; final review, security and commit facts '
              'belong to the delivery report, not the docs. ' if docs_file else '') +
+            (f'This repository has no {missing}: do not create a changelog and write no changelog entry. ' if missing else '') +
             'Write only facts supported by the diff, the worktree, a command you ran or results you read yourself in this turn; never claim '
             'tests, checks or results that were not observed. '
             'Do not commit, stage, push or change branches, refs or the index. Do not edit outside the workspace or '
@@ -215,8 +217,9 @@ def writer_report_lines(state):
 
 
 def specialists(paths):
-    """Language reviewers for the changed paths, then the code and test quality reviewers."""
-    languages = sorted({LANGUAGE_AGENTS[ext] for ext in (Path(path).suffix for path in paths) if ext in LANGUAGE_AGENTS})
+    """A delivery or review-only run's specialists: language reviewers for the changed paths, then the code reviewers."""
+    languages = sorted({LANGUAGE_AGENTS[ext] for ext in (Path(path).suffix for path in paths) if ext in LANGUAGE_AGENTS}
+                       - set(REPORT_ONLY_AGENTS))
     return (*languages, *QUALITY_AGENTS)
 
 
@@ -251,6 +254,8 @@ def post_gate_class(row, review_only, blocks):
     a --review-only run, which keeps its fix leg (owner Q1)."""
     if row.get('status') != 'open':
         return None
+    if retired := row.get('retired'):   # a dropped role's row of an earlier release: fixed class, never a blocker
+        return retired
     if row.get('phase') == 'POLISH-Q' and str(row.get('owner_role') or '').startswith('specialist:'):
         if review_only:
             return None
@@ -263,10 +268,25 @@ def post_gate_class(row, review_only, blocks):
     return 'decide' if 'category' not in row or row['category'] in POST_GATE_DECIDE else 'report'
 
 
+RETIRED_OWNERS = tuple('specialist:' + name for name in REPORT_ONLY_AGENTS)
+
+
+def is_retired_row(row):
+    """An open row of a role a delivery or review-only run no longer dispatches (saved by an earlier release)."""
+    return row.get('status') == 'open' and (row.get('owner_role') in RETIRED_OWNERS
+                                            or (row.get('source') == 'docs-reviewer' and row.get('phase') == 'DOCS'))
+
+
+def retired_class(row, blocks):
+    """The class a retired row keeps: 'decide' when it would have blocked on correctness, data loss, security or money
+    (or without a category), else 'report'."""
+    decides = row.get('security') is True or 'category' not in row or row['category'] in (*POST_GATE_DECIDE, 'security')
+    return 'decide' if blocks and decides else 'report'
+
+
 def owner_decision_lines(state, classes):
     """WI-POSTGATE F: the lines of `## 不阻塞、需要你决定`: the 'decide' rows (classes: finding id -> post_gate_class),
-    risk-first, a DOCS pass that spent its budget with the docs rows it left open, and every docs touch-up of the narrow
-    SECURITY loop that changed docs no docs reviewer saw."""
+    risk-first."""
     rows = review_report.risk_first([row for row in state['finding_ledger'] if classes.get(row['id']) == 'decide'])
     lines = []
     for row in rows:
@@ -275,15 +295,6 @@ def owner_decision_lines(state, classes):
                      + (f", {row['category']}" if row.get('category') else '')
                      + f"; {str(row.get('owner_role') or row.get('source')).replace('specialist:', 'specialist ')}, {row.get('phase')}] "
                      + f"{row.get('file') or '-'}: {' '.join(str(row.get('summary', '')).split())}")
-    docs = next((row for row in reversed(state['lifecycle']['receipts']) if row.get('stage') == 'DOCS' and not row.get('touchup')), {})
-    if docs.get('budget_spent'):
-        left = [row['id'] for row in state['finding_ledger'] if row.get('status') == 'open' and row.get('source') == 'docs-reviewer']
-        lines.append('- DOCS 预算已用完，文档评审未关闭的发现：' + ('、'.join(left) if left else '无'))
-        if docs.get('unreviewed_docs'):
-            lines.append('- DOCS 预算用完时尚未评审的文档：' + '、'.join(docs['unreviewed_docs']))
-    for row in state['lifecycle']['receipts']:   # WI-POSTGATE E (owner Q3): the narrow security loop's docs touch-up
-        if row.get('stage') == 'DOCS' and row.get('touchup') and row.get('docs_paths'):
-            lines.append(f"- 安全修复后的文档补写（DOCS touch-up，{row['request_id']}）没有经过文档评审：" + '、'.join(row['docs_paths']))
     return lines
 
 
@@ -345,6 +356,12 @@ def owned_ledger(owned):
     return (f'Open finding ledger ({len(owned)} open, owned by you): give each a prior_findings disposition '
             '(fixed, withdrawn or still_open) with evidence from the current tree, and do not repeat these '
             'findings in full_review.\n' + ''.join(f"- {row['id']}: [severity={row['severity']}] {row['summary']}\n" for row in owned))
+
+
+DELIVERY_SPECIALIST_SCOPE = (
+    '\nScope of this pass: report only problems in correctness, data loss, security or money, whatever their severity, a '
+    'MINOR one included. Leave out style, naming, comments, missing tests and ideas for a refactoring. This scope overrides '
+    'the agent body, the shared severity guidance and the operator quality guidance wherever they ask for other findings.\n')
 
 
 def specialist_prompt(name, body, test_command, owned, protocol, change='the uncommitted change in this worktree',
