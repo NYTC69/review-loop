@@ -18,6 +18,7 @@
     - `test_wi_switch`：工作区 profile 的旧 vendor 打印 NOTE、从未用过的 vendor 被拒 → 一律忽略；profile vendor 配合 `--reviewer-model` 的拒绝信息改为“模型不属于保存的 vendor”。
     - `test_wi_note`、`test_v319`、`test_wi_postgate`、`test_worktree_lifecycle`、`test_replan`（打印的提示）：只写动作的片段（`reject --intent-only …`、`note --text …`、`reject --text`、`accept --expect …`、`note --replan`）→ 带 `--run-dir` 的完整命令。
     - `test_wi_resume`：带 `--config` 的 `resume` 没有任何 NOTE → 有一条“运行保留自己的角色和上限” NOTE。
+    - `test_field23_repo_text_scan`：模拟旧版本保存的运行时去掉 `stop_after_plan`，因为旧版本不保存它；断言不变。
 
 ### v3.37.0：做完的 run 记下模型会话、驱动会话和每个模型请求
 

@@ -471,6 +471,7 @@ class SavedRunTests(Base):
         state = self.state()
         self.assertEqual(state['status'], 'HOLD', held.stdout + held.stderr)
         accepted = (self.h.run_dir / 'plan-01.md').read_bytes()
+        del state['stop_after_plan']   # the releases with this rewrite did not save it
         state.update(phase='PLAN', next='author', delivered_review='Rewrite-only turn.', plan_stop_done=False,
                      plan_history_rewrite={'status': 'requested', 'requested_sequence': 2, 'approved_plan_round': 1,
                                            'approved_plan_sha256': hashlib.sha256(accepted).hexdigest()})
