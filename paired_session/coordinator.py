@@ -5630,7 +5630,7 @@ class Coordinator:
         atomic_text(self.run_dir / 'delivery-report.md', worktree_lifecycle.delivery_report(
             self.state, self.run_dir.name, self.workitem.read_text(encoding='utf-8'), delivery, self._owner_decision_lines()) + '\n'
             + review_report.delivery_section(self.state, waived_test_evidence(self.state)))
-        keylog.append_driver(self.run_dir, self.args.action)
+        keylog.append_driver(self.run_dir, 'accept')
         self.save()
         self.write_comparison()
         self._progress_terminal('ACCEPTED')
@@ -6194,7 +6194,13 @@ class Coordinator:
         self._record_abandoned(receipt)
 
     def _reread_turn(self, receipt: dict) -> None:
-        """Take a stopped turn's usage and provider id again from its evidence."""
+        """Take a stopped turn's usage and provider id again from its evidence. If that fails, what was counted stays."""
+        try:
+            self._reread_evidence(receipt)
+        except Exception as exc:
+            print(f'WARNING: evidence of a stopped turn not read: {type(exc).__name__}: {exc}', file=sys.stderr)
+
+    def _reread_evidence(self, receipt: dict) -> None:
         sequence = receipt.get('sequence')
         # The child may have finished writing after the coordinator stopped. Rebuild from
         # the evidence rather than appending to the partial usage persisted before the stop.
@@ -6214,7 +6220,10 @@ class Coordinator:
                     keylog.note_rollout(recovered, sent)
             if recovered.get('provider_session_id'):
                 receipt['provider_session_id'] = recovered['provider_session_id']
-            if recovered['usage_requests']:
+            tokens = lambda turn: sum(use.get('input', 0) + use.get('output', 0) for use in turn.get('usage_requests', []))
+            total = lambda turn: any(str(use.get('source')).startswith('turn.completed') for use in turn.get('usage_requests', []))
+            # a crash can cut a file off: the larger reading counts, but a total of the Codex stream gives way to its session file
+            if recovered['usage_requests'] and (tokens(recovered) >= tokens(receipt) or total(receipt) and not total(recovered)):
                 receipt.update(usage_requests=recovered['usage_requests'], model_requests=recovered['model_requests'])
                 read = {entry['message_id']: entry['ts'] for entry in receipt.get('request_log', []) if entry['message_id']}
                 for entry in recovered['request_log']:   # the time the live turn read it
@@ -6223,6 +6232,7 @@ class Coordinator:
                                 if key in recovered})
                 if not receipt.get('usage_read_at') and recovered.get('usage_read_at'):
                     receipt['usage_read_at'] = recovered['usage_read_at']
+
     def _record_abandoned(self, receipt: dict) -> None:
         sequence = receipt.get('sequence')
         rows = self.state.setdefault('abandoned_turns', [])

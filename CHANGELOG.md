@@ -7,6 +7,7 @@
 - 新增 `usage-requests.jsonl`：Claude 每个模型请求一行，Codex 和 Gemini 每轮一行。厂商没有报告的值为 null，不写 0。
 - `run` 新增可选参数 `--wi <ID>`；不给时取标题里的第一个 `WI-` 编号。
 - 改变 run 的命令把 `CLAUDE_CODE_SESSION_ID` 记到 run 目录的 `drivers.jsonl`；`status`、预览、被拒绝或什么都没改变的命令不记。
+- `abort` 把停在半路的那一轮已记下的用量计入 `usage.json`，和逐请求的文件一致；这一轮的输出残缺或读不了时，保留已记下的用量。
 - 只做记录：写入失败只报警告，不改变 run 的状态。state 版本不变；旧版本保存的 run 也能得到两个文件，缺的值为 null。
 - 有意改变的测试（旧 → 新）：`test_keylog` 的 `test_accept` 原来只允许关键日志里有 `progress.jsonl` 这一个 `.jsonl`，现在还允许 `usage-requests.jsonl`。
 

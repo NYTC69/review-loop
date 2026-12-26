@@ -1,6 +1,7 @@
 """WI-RUN-SESSIONS: the key log of a run names its model sessions, its driving sessions, its work item and every model
 request."""
 from datetime import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -222,6 +223,10 @@ class RunSessionsTests(unittest.TestCase):
             [line] = keylog.request_lines([turn])
             self.assertEqual((line['input'], line['cache_read'], line['output']), (9, None, 0))
             self.assert_time(line['ts'])
+        for sequence, source, kept in ((91, 'turn.completed-stream', (9, 0)), (92, str(sessions / 'rollout-only-thread.jsonl') + ':1', (100, 10))):
+            co.state['active'] = {**receipt, 'sequence': sequence, 'usage_requests': [{'input': 100, 'cached': 0, 'output': 10, 'source': source}]}
+            co.abandon_stopped_turns()   # the session file replaces a total of the stream, never a fuller reading of itself
+            self.assertEqual([(use['input'], use['output']) for use in co.state['abandoned_turns'][-1]['usage_requests']], [kept])
 
     @unittest.skipIf(os.name == 'nt', '--detach is POSIX only')
     def test_abort_of_a_stopped_turn(self):
@@ -235,6 +240,40 @@ class RunSessionsTests(unittest.TestCase):
         self.assertEqual((line['turn'], line['input'], line['cache_read'], line['output']), (1, 38, 10, 14))
         self.assertEqual(self.metrics()['sessions'][0]['turns'], 1)
         self.assert_sums(self.lines())
+
+    def test_abort_keeps_the_usage_already_counted(self):
+        self.done()
+        argv = self.command(*OFF)[2:]
+        co = rc.Coordinator(rc.configure_parser(rc.parser(), argv).parse_args(argv))
+        started = [json.dumps({'type': 'stream_event', 'event': {'type': 'message_start', 'message': {
+            'id': name, 'usage': {'input_tokens': 5, 'output_tokens': 1}}}}) + '\n' for name in 'abc']
+        ended = json.dumps({'type': 'stream_event', 'event': {'type': 'message_delta', 'usage': {'output_tokens': 9}}}) + '\n'
+        live = started[0] + started[1] + ended
+        cases = {91: ('a request lost', started[0], (2, 10, 10), 0), 92: ('its end lost', started[0] + started[1], (2, 10, 10), 0),
+                 93: ('unreadable', 'null\n', (2, 10, 10), 1), 94: ('went on after the stop', live + started[2], (3, 15, 11), 0)}
+        for sequence, (case, evidence, expected, warnings) in cases.items():
+            with self.subTest(case):
+                receipt = {'vendor': 'claude', 'role': 'author', 'phase': 'EXEC', 'sequence': sequence, 'usage_requests': []}
+                path = co.evidence / f'{sequence:03d}-exec-author.stdout.jsonl'
+                path.write_text(live)
+                rc.Coordinator._drain_usage_stream(path, 0, b'', None, receipt, final=True)
+                co.state['active'] = receipt
+                path.write_text(evidence)
+                with patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                    co.abandon_stopped_turns()
+                self.assertIsNone(co.state['active'])
+                self.assertEqual(stderr.getvalue().count('WARNING'), warnings, stderr.getvalue())
+                lines = keylog.request_lines([co.state['abandoned_turns'][-1]])
+                self.assertEqual((len(lines), sum(line['input'] for line in lines), sum(line['output'] for line in lines)), expected)
+                co.write_usage()
+                counted = json.loads((self.run_dir / 'usage.json').read_text(encoding='utf-8'))['abandoned_turn_usage'][-1]
+                self.assertEqual((counted['sequence'], len(counted['requests']), counted['input_tokens'], counted['output_tokens']),
+                                 (sequence, *expected))
+        (co.evidence / '095-exec-author.stdout.jsonl').write_text('null\n')
+        with patch('sys.stderr', new_callable=io.StringIO) as stderr:
+            co.archive_abandoned_turn({**receipt, 'sequence': 95})   # `resume --retry-uncertain` goes on in the same way
+        self.assertIn('WARNING: evidence of a stopped turn not read', stderr.getvalue())
+        self.assertEqual((co.state['abandoned_turns'][-1]['sequence'], len(co.state['abandoned_turns'][-1]['usage_requests'])), (95, 2))
 
     def test_two_drivers(self):
         self.done()
