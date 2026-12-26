@@ -30,9 +30,6 @@
 # and its files deleted).
 # entry: paired-session
 
-# For work about tool-state directories, declare the applicable subjects in the work item:
-# history-scan-subject: claude codex gemini
-
 # soft_limit_plan: 3            # Maps to --max-plan-rounds
 # soft_limit_exec: 3            # Maps to --max-exec-rounds, the pre-gate cap
 # At an EXEC limit the coordinator adds up to two rounds while each closes the earlier blockers (--auto-exec-rounds 0-2,

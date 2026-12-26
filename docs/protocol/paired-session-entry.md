@@ -182,9 +182,6 @@ A declaration in the opening metadata without a `# ` title prints a NOTE and lea
 Add a `secret-scan-allow: <path or glob>` line (one per path) only when the user says a secret-like literal under that path is a deliberate test fixture; the coordinator's secret scan otherwise blocks it.
 Declare exemptions before starting the run. If a deliberate fixture or false positive appears later, start a new run with the exemption; resume uses the frozen work item.
 Add a `known-failure: <test id>` line (one per test) only when the user says the base branch already fails that test; the coordinator then counts a configured-test run that fails only on declared tests as passing, and any other failure still blocks.
-For an approved work item about tool-state directories, add a line such as `history-scan-subject: claude codex gemini` with only the applicable IDs.
-The frozen declaration applies to the plan and added lines in both delta patches. For a held run, use `abort` and start a new run with the declaration in its work item.
-On a dirty lane, the new run starts from HEAD, includes the earlier uncommitted edits in its change, and presents the already-implemented tree to the PLAN author.
 Include only user-approved requirements; mark uncertainties as questions
 instead of inventing acceptance criteria. Set the test command from the loaded
 profile or the verified project command and pass it as one quoted argument;
@@ -216,20 +213,13 @@ create or switch to a dedicated worktree for it.
   `auto_commit: false` wins, and `accept` then lists the uncommitted files. Lifecycle off always returns the uncommitted tree. `--plan-only` does not apply: refuse it in stage A.
 - `WORKITEM.md` starts with a title that names the change (`# <one-line summary
   of the change>`, see Work item), then states the review goal (one line such as
-  "Review the change for correctness" is enough) and carries no review history
-  (ledger ids or earlier findings).
+  "Review the change for correctness" is enough).
 - Pass `--review-only` (and `--base`) to `run`, with the lifecycle flag of any new run (The first command).
   Later commands read
   the entry and base from the saved state; never pass a different `--base`.
 - `run` refuses before creating any state when the change is empty, the index
   has unmerged entries or partially staged paths, the base is not an ancestor of
-  `HEAD`, or the work item carries review history; report the refusal verbatim.
-  The change as created is the user's code (FIELD-26/27): its content and its
-  paths pass the fresh shadow and gate scan even when they name a vendor or a
-  review (`bin/codex-run`, `docs/gate-review-notes.md`); text or paths a later
-  fix round adds are scanned as before. A changed path shaped like a ledger id
-  or a verdict (`docs/F001.md`, `APPROVE.txt`) is still refused: tell the user
-  to rename the path or review that change by hand.
+  `HEAD`; report the refusal verbatim.
 
 ## Code-quality-loop entry
 
@@ -254,7 +244,7 @@ and refusals). code-quality-loop takes no base, so no `--base` is passed.
   warning for `auto_commit` on this handoff). With lifecycle on, `accept` normally makes one local commit and never pushes. Lifecycle off returns the uncommitted tree.
 - `WORKITEM.md`: the first line is `# code-quality-loop: <one-line summary of the uncommitted change>` (the commit title), then
   the goal "Review and improve the quality of the uncommitted change: correctness, error
-  handling, tests and simplicity; fix what the reviews find." No review history. `quality_focus` and
+  handling, tests and simplicity; fix what the reviews find." `quality_focus` and
   `review_style` reach the review roles through the run flags of Profile and settings, not the work item.
 - Non-blocking fix round: pass `--advisory-fix-round true` in both blocks (owner decision "加一轮修非阻塞"). After the first clean
   POLISH-Q the author gets one round for the open non-blocking findings: fix what is
@@ -295,7 +285,7 @@ change and writes a report; it never fixes, commits, pushes or posts on its own.
   PR's test code then runs on this machine. Never ask about tests under handsfree; a declined or
   unanswered offer leaves the run without tests and never refuses the request.
 - `WORKITEM.md` states the review goal and the pins (target repository, PR URL and number, head OID,
-  pinned base OID, merge base), and no review history. Write the materializer's JSON object, unchanged, to
+  pinned base OID, merge base). Write the materializer's JSON object, unchanged, to
   `RUN_DIR/pr-pins.json`.
 - `run` gets `--review-only --review-report --lifecycle-mode on
   --auto-commit false`, `--workspace` the clone (or the current worktree), `--base <merge_base>` and
@@ -332,7 +322,6 @@ Do not pass `--skip-probe`, `--strict` or any `--accept-*` waiver: since v3.7.0 
 For entries other than review-pr, when the user selects the stop-after-gate route, pass `--lifecycle-mode off`.
 The removed `--adversarial-gate off`, `--override-rejection`, `--accept-unverified-claude-author` and
 `--accept-probe-skip` options are refused; `--accept-unverified-codex-cli` prints a NOTE and is ignored.
-If a fresh-review HOLD names a delivered note or rejection, ask the operator to restate the same behavior without the earlier verdict. Save their wording with `note --fresh-for <ID> --text "<requirement>"`, then resume the run.
 
 For an operator-requested uncommitted acceptance, pass `--auto-commit false` on both the intent request and its matching accept command.
 
@@ -355,8 +344,7 @@ opt-in at run creation. The work item needs one to three nonempty top-level list
 `*`, `?`, or `[` under `## Files to change`, and at least one nonempty list item under
 `## Acceptance criteria`. Only file items at the smallest indentation count.
 The PLAN author carries those declarations into a draft with a scenario matrix. The coordinator
-enters EXEC directly if the first draft passes matrix validation and the history scan required by
-a configured fresh shadow or pending gate. Otherwise it sends the draft to ordinary PLAN review.
+enters EXEC directly if the first draft passes matrix validation. Otherwise it sends the draft to ordinary PLAN review.
 EXEC review, the configured shadow, the gate and its matrix audit, and the selected lifecycle still run.
 `status` shows the outcome and reason on stderr and returns state JSON on stdout. Review-only,
 report, and code-quality routes refuse `--fast-plan`.

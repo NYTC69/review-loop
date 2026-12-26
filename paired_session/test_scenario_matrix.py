@@ -372,23 +372,14 @@ class ScenarioMatrixRunTests(unittest.TestCase):
                         'content': prompt, 'sha256': hashlib.sha256(prompt.encode()).hexdigest()})
                     self.assertIn(excerpt, prompt)
 
-    def test_shadow_scans_history_outside_matrix_excerpt(self):
-        co = self.coordinator('--lifecycle-mode', 'off', '--shadow', 'on', '--reviewer-vendor', 'codex')
+    def test_shadow_prompt_parts_join_to_the_shadow_prompt(self):
+        co = self.coordinator('--lifecycle-mode', 'off', '--shadow', 'on')
         co.state['phase'] = 'EXEC'
         (co.context / 'plan.md').write_text('# Plan\n' + TOOL_PATH_MATRIX)
         snapshot, _ = tgo.rc.git_snapshot(self.workspace)
         parts = co._shadow_prompt_parts(snapshot)
         self.assertEqual(''.join(parts), co._review_prompt('shadow', snapshot))
         self.assertIn('/tmp/claude-501/frames/', parts.matrix_excerpt)
-        marker = self.root / 'shadow-mutated'
-        with patch.dict(os.environ, {'FAKE_MUTATION': 'checkout', 'FAKE_MUTATION_ROLE': 'Role: shadow,',
-                                     'FAKE_MUTATION_ONCE': str(marker)}), self.assertRaisesRegex(
-                RuntimeError, 'shadow independence check rejected history in prompt: claude'):
-            co.invoke('shadow', 'EXEC', parts.append('\n\nPrior notes in /tmp/claude-501/frames/'),
-                      tgo.rc.fresh_review_schema(), fresh=True)
-        self.assertFalse(marker.exists())
-        self.assertFalse(co.state['turns'])
-        self.assertFalse(list(co.evidence.glob('*-shadow.independence-inputs.json')))
 
     def test_gate_matrix_excerpt_survives_malformed_verdict_retry(self):
         self.host_tests = 'off'   # these pin the stop of a run without a host test run
@@ -413,17 +404,6 @@ class ScenarioMatrixRunTests(unittest.TestCase):
             scan = json.loads((evidence / f'{sequence:03d}-gate.independence-inputs.json').read_text())
             self.assertEqual(scan['inputs']['prompt'], {
                 'content': expected, 'sha256': hashlib.sha256(dispatched).hexdigest()})
-
-    def test_gate_scans_history_after_matrix_excerpt(self):
-        co = self.coordinator(*tgo.OFF)
-        co.state['phase'] = 'EXEC'
-        (co.context / 'plan.md').write_text('# Plan\n' + TOOL_PATH_MATRIX)
-        counter = self.root / 'gate-replies.count'
-        with patch.dict(os.environ, {'FAKE_GATE_REPLIES': 'empty,ok', 'FAKE_GATE_REPLIES_COUNT': str(counter)}), \
-                patch.object(tgo.rc, 'gate_answer_error', return_value='prior notes in /tmp/codex-reviews/'), \
-                self.assertRaisesRegex(RuntimeError, 'gate independence check rejected history in prompt: codex'):
-            co._gate_answer()
-        self.assertEqual(counter.read_text(), '1')
 
     def test_gate_exempts_a_legacy_plan_and_audits_plans_approved_with_the_matrix_requirement(self):
         for name, draft, evidence in (('legacy', FAKE_SCENARIO_MATRIX, ''),

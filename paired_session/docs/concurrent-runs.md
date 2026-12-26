@@ -5,16 +5,13 @@ For CODEX_HOME provisioning, persistent run roots and fallback rules, see the
 
 On macOS scratch lives under `/private/tmp/review-loop-<user>/<run-hash>/` (the resolved `/tmp`),
 including extracted workspace mirrors. New-layout persistent baselines are atomic, uncompressed
-`internal/last-review.tar`, `internal/review-start.tar` and (for scope-change handover)
-`internal/history-start.tar` archives. They preserve file modes, empty files and symlinks without
+`internal/last-review.tar` and `internal/review-start.tar`
+archives. They preserve file modes, empty files and symlinks without
 a walkable source tree in the repo. On the first read of each mirror in a coordinator process, the archive is extracted afresh into
 `<scratch_root>/mirrors/<name>`, replacing any existing tree; `current-review` stays transient.
 After reboot or partial scratch cleanup, a fresh coordinator therefore restores review comparisons. New-layout scratch is removed on ACCEPTED, REPORTED
 or abort; legacy runs keep their original `internal/<mirror>` trees. A missing last-review
-archive omits the optional delta; a missing review-start/history-start archive gives the
-existing FIELD-27 HOLD (restore it or start a new run). A new-layout scope-change successor
-archives an inherited legacy baseline into its own `internal/history-start.tar`, preserving
-the legacy parent's original tree.
+archive omits the optional delta.
 
 Use a separate, absolute `CODEX_HOME` for each concurrently active lane/run.
 Keep each lane's home stable across its run and supported

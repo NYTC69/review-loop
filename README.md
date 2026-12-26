@@ -9,7 +9,7 @@ The plugin does not create `CODEX_HOME`. For an isolated home, provision
 Here `<repo>` is the main checkout: resolve `git rev-parse --path-format=absolute --git-common-dir`
 and take its parent when it ends in `/.git` and its parent is a work tree. Persistent run output defaults to
 `<repo>/.review-loop/runs/<UUID>/` (gitignored); transient scratch stays outside the repo. New-layout review baselines persist as
-`internal/{last-review,review-start,history-start}.tar` archives and are extracted into
+`internal/{last-review,review-start}.tar` archives and are extracted into
 external `scratch_root/mirrors/` on demand; legacy runs retain their expanded internal mirrors.
 When the main checkout cannot be resolved (not a Git repo, a bare repo or a submodule/separate-git-dir checkout), the run root
 falls back to `${XDG_STATE_HOME:-$HOME/.local/state}/review-loop` with a notice.
@@ -592,17 +592,6 @@ The rules are one table (`scripts/content_rules.py`) with a scope per rule: the 
 delivery, files the run never touched included (a hit there is a NOTE, not a HOLD), with only the six rules it always had (private-key blocks, AWS key
 ids, GitHub, Slack, Google and Stripe live tokens), and the marker does not exempt those; the JWT, `sk-` and
 key-named-literal rules apply only to lines the run adds and to a review-pr post body.
-
-**History scan subjects** — For work that reads vendor session logs or otherwise uses tool-state directories, add
-`history-scan-subject: claude codex gemini` to the work item with the applicable IDs. Use a plain line or a Markdown list item.
-IDs are case-insensitive and whitespace-separated. Valid lines combine, and a line with an unknown ID or path is ignored.
-The declaration lets the plan and added lines in both delta patches name the listed vendors' state directories and
-any path component that names only listed vendors (`codex-homes/`, `tests/fixtures/codex/`).
-The scan still checks review attributions, finding IDs, verdict words, and review-history wording.
-
-The run freezes the declaration when it starts. For a held run, use `abort` (the workspace stays untouched),
-then start a new run with the declaration in its work item. On a dirty lane, the new run uses HEAD as its base.
-Its change includes the earlier uncommitted edits, and the new PLAN author sees the already-implemented tree.
 
 **Known inherited failures** — When the base already fails some tests, declare each one with a `known-failure: <test id>` line in the work item (one per test).
 To find the ids, run the configured test command on the base and copy the ids from its `FAILED`/`ERROR` lines (pytest) or its `FAIL:`/`ERROR:` headers (unittest, as `module.Class.method`).

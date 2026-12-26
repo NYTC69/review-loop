@@ -178,12 +178,8 @@ class RunRootTests(unittest.TestCase):
         restored = self.coordinator()
         restored.materialize_review_context()
         self.assertIn('changed workspace test fixture', (restored.context / 'delta-since-last-review.patch').read_text())
-        self.assertIsNone(restored._missing_review_start_issue())
-        self.assertEqual((restored._review_start_root() / marker.name).read_text(), 'workspace test fixture')
+        self.assertEqual((restored._baseline('review-start') / marker.name).read_text(), 'workspace test fixture')
         self.assertEqual(list((self.workspace / '.review-loop').rglob(marker.name)), [])
-        archive.unlink()
-        self.assertEqual(restored.resume(), 'HOLD')
-        self.assertIn('FIELD-27 review-start mirror is missing', restored.state['hold_reason'])
 
     def test_partial_mirrors_are_restored_once_per_coordinator_and_capture_invalidates(self):
         self.run_dir = self.workspace / '.review-loop/runs/partial'
@@ -195,7 +191,8 @@ class RunRootTests(unittest.TestCase):
         archive = co._capture_baseline('review-start')
         co.state['review_only'] = {'mirror': str(archive)}
         co.save()
-        expected = co._review_start_paths()
+        listed = lambda run: sorted(path.name for path in run._baseline('review-start').rglob('*'))
+        expected = listed(co)
         co._baseline('last-review')
         for name in ('last-review', 'review-start'):
             (co.mirror_base / name / marker.name).unlink()
@@ -205,9 +202,9 @@ class RunRootTests(unittest.TestCase):
         with patch.object(rc.tarfile, 'open', wraps=rc.tarfile.open) as opened:
             restored.materialize_review_context()
             self.assertEqual((restored.context / 'delta-since-last-review.patch').read_text(), '')
-            self.assertEqual(restored._review_start_paths(), expected)
+            self.assertEqual(listed(restored), expected)
             restored.materialize_review_context()
-            self.assertEqual(restored._review_start_paths(), expected)
+            self.assertEqual(listed(restored), expected)
             self.assertEqual(opened.call_count, 2)
         self.assertFalse((restored.mirror_base / 'last-review/partial-only').exists())
         marker.write_text('new baseline')
@@ -253,8 +250,7 @@ class RunRootTests(unittest.TestCase):
             self.assertTrue(root.is_dir())
             self.assertFalse((co.internal / (name + '.tar')).exists())
         co.state['review_only'] = {'mirror': str(root)}
-        self.assertIsNone(co._missing_review_start_issue())
-        self.assertEqual(co._review_start_root(), root)
+        self.assertEqual(co._baseline('review-start'), root)
 
     def test_terminal_cleanup_preserves_legacy_and_removes_new_scratch(self):
         for legacy in (False, True):

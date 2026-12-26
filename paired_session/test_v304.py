@@ -5,43 +5,6 @@ from types import SimpleNamespace
 
 from paired_session import coordinator as rc
 from paired_session import worktree_lifecycle as wl
-from paired_session import test_v303a as v303a
-
-
-class FreshInputTests(unittest.TestCase):
-    setUp = v303a.FrozenProductNameTests.setUp
-    freeze = v303a.FrozenProductNameTests.freeze
-    markers = v303a.FrozenProductNameTests.markers
-
-    def test_hyphenated_model_id_exempts_bare_code_name(self):
-        self.freeze('Implement gpt-6-astra.')
-        self.assertEqual(self.markers('ASTRA = "astra"'), [])
-        for line in ('Astra approved this', 'readers/astra/cache', '/opt/astra-tools/'):
-            with self.subTest(line=line):
-                self.assertTrue(self.markers(line))
-
-    def test_delta_since_last_review_exemption(self):
-        self.freeze('Implement gpt-6-astra.')
-        with patch.object(self.co, '_git_names', return_value=[]):
-            self.assertEqual(self.markers('ASTRA = "astra"', 'context/delta-since-last-review.patch'), [])
-
-    def test_missing_frozen_work_item_does_not_exempt(self):
-        self.assertEqual(self.markers('ASTRA = "astra"'), ['ASTRA', 'astra'])
-
-    def test_full_gate_fresh_prompt_reads_added_astra(self):
-        self.freeze('Implement the Astra reader.')
-        self.co.workitem.write_text('Implement the Astra reader.')
-        gate = self.co.run_dir / 'gate.md'
-        gate.write_text('Review this change.')
-        self.co.args.gate_prompt = str(gate)
-        self.co.state.update(finding_ledger=[], sequence=0)
-        self.co.evidence.mkdir()
-        (self.co.context / 'delta.patch').write_text(
-            'diff --git a/reader.py b/reader.py\nnew file mode 100644\n'
-            '--- /dev/null\n+++ b/reader.py\n@@ -0,0 +1 @@\n+ASTRA = "astra"\n')
-        with patch.object(self.co, '_mask_guidance', side_effect=lambda text: text):
-            self.co.assert_fresh_prompt('gate', 'Review this change.')
-        self.assertTrue((self.co.evidence / '001-gate.independence-inputs.json').is_file())
 
 
 class DocsScopeTests(unittest.TestCase):

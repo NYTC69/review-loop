@@ -1,5 +1,26 @@
 # Changelog
 
+### v3.33.0：找评审用词的检查不再停止运行，也不再花掉一轮
+
+- 问题：shadow 和 gate 本来就用全新会话、提示由程序拼装，协调器却还在工作项、note、计划、操作者理由和每一条新增代码行里找评审用词。实际运行里 69 条阻断发现只有 1 条是真的，约 20 次停止、37 次命令被拒，4 个完成的工作项没经过 gate 就交付。
+- 删除该查找：工作项开始时、`--review-only` 创建、note、scope change、replan、`withdraw-findings` 和 `accept` 的理由、计划通过时、改动的新增行、附加的主机日志、shadow 和 gate 启动前，都不再按用词拒绝、停止、加发现或要求改写。
+- 保留独立性的三件事：shadow 和 gate 总是全新会话；程序不把发现、结论或评审文字放进它们的提示；本次 run 账本里的发现编号，在给它们的提示（含操作者决定）以及它们读的工作项和计划里打码。打码副本在 `context/fresh/`，原文件、代码、补丁和测试日志不改，一条 NOTE 写明打了几处。程序自己写进提示的配置命令和路径保持原样；计划、工作项和操作者决定里引用它们时照样打码。紧挨中文或日文的编号算整词。
+- 操作者决定和 note 按原文送给全新角色；开头单独一句只报告结论的话仍可省略。不再要求任何人重写。
+- 删除计划改写专用回合和 EXEC 之后的改措辞回合。3.32.0 及更早版本保存的、正在等待改写、改措辞或被该查找停住的 run，直接 `resume` 继续；树没有变化时沿用已保存的评审结论，不为此多调用一次评审。
+- `--fresh-for` 和工作项行 `history-scan-subject:` 仍接受，不起作用，各打印一条 NOTE。
+- 角色提示只留一句：代码、注释和测试描述行为而不是评审过程；评审可把讲述评审经过的注释记为普通非阻断发现。
+- 保留：新增行的秘密扫描、note 里 `reviewer-commands` 块的拒绝、gate 提示文件。
+- 有意改变或删除的测试（旧 → 新 / 删除原因）：
+    - `test_field23_repo_text_scan`：查找的用例删除；新增“用词不停止、编号打码、旧状态恢复、废弃输入”用例；原“长路径在 delta.stat 里不缩短”的断言保留在新的长路径用例里；note 等待用例改从保存的提示读内容。
+    - `test_field11_plan_ledger_ids`、`test_field11b_plan_rewrite`、`test_history_scan_subject`、`test_field27`、`test_field29`、`test_field30`、`test_field31`、`test_field33`、`test_field34`、`test_v303a`、`test_v323_loc`、`test_v326_data`、`test_v326_scope`（其中 scope change 成功后打印启动命令、旧 run 为 `scope-change` 中止的断言移到 `test_field23_repo_text_scan`）、`test_v328_mask`、`test_v385_path`：删除（只测已删的查找、改写和改措辞回合）。
+    - `test_field26`（`ReviewOnlyCreationTextTests`）、`test_v304`（`FreshInputTests`）、`test_v312`（`FirstComponentModelIdTests`）、`test_v317fa`（`HistoryFilenameTests`）、`test_l105`（3 条）、`test_gemini_vendor`（1 条）、`test_scenario_matrix`（2 条，其中“shadow 提示分段拼起来等于完整提示”的断言移到 `test_shadow_prompt_parts_join_to_the_shadow_prompt`）、`test_v317ff`（2 条）、`test_v317g1`（1 条）、`test_v317_plan`（改写回合 3 条）、`test_v322_field`（2 条）：删除（函数已删）。
+    - `test_wi_e3`：账本外的编号原样保留；旧的拒绝（None）→ 原文返回；要求重述的用例删除。`test_wi_note`：只有 shadow 和 gate 打码；要求重述的用例删除。
+    - `test_review_only_entry`：工作项和路径拒绝、继承归档的用例删除；`_review_start_root` → 保存的基线。`test_keylog`：`history_mirror` 断言 → `mirror`。
+    - `test_operator_verification`：日志用词拒绝删除。`test_host_tests`：“扫描拒绝后省略日志尾部”一半删除。`test_v317b`：理由用词拒绝删除。
+    - `test_real_coordinator`：扫描用例删除；台账通道和启动输入记录两条只留非扫描断言；scope change 与 note 用例去掉拒绝和提示断言。
+    - `test_v312s`：原来借用查找模块的仓库夹具 → 自带夹具（断言不变）。`test_run_root_in_repo`：`_review_start_*` → 保存的基线；缺基线时的 HOLD 断言删除（该 HOLD 只服务于已删的查找）。`test_claude_temp`：计划扫描掩码用例删除。
+    - `test_v317b3`、`test_v317ct`、`test_v317p`、`test_v317sp`、`test_v317fa`、`test_v318cap`、`test_v319rule`、`test_v325_note`、`test_v3a3`、`test_v317g1`、`test_v317ff`：只去掉或替换途中碰到已删函数和常量的行，其它断言保留。
+
 ### v3.32.0：只看到别的进程改动的检查，改为提示
 
 - 问题：几项检查比较回合前后的机器状态，把所有差异都算到角色头上。776 次实际运行里停了 49 次，没有一次是角色真的越界；改动来自别的会话、操作者或项目自己的测试。

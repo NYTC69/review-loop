@@ -37,15 +37,14 @@ class PromptAndPreflightTests(unittest.TestCase):
                  ('gate', co._gate_prompt(snapshot), REVIEW_NOTICE)]
         return rows
 
-    def test_full_lifecycle_prompts_share_configured_docs_paths_and_fresh_scans_pass(self):
+    def test_full_lifecycle_prompts_share_configured_docs_paths(self):
         co = self.coordinator('--lifecycle-mode', 'on', '--docs-file', 'docs/changes.md',
                               '--docs-allowlist', 'docs/guide.md')
         for role, prompt, notice in self.prompts(co):
             with self.subTest(role=role):
                 self.assertIn(notice + 'docs/changes.md, docs/guide.md.', prompt)
-                co.assert_fresh_prompt(role, prompt)
 
-    def test_reserved_document_names_are_masked_for_scans_and_visible_to_models(self):
+    def test_reserved_document_names_are_visible_to_models(self):
         paths = ('docs/gate-review.md', 'docs/F100.md')
         for mode in ('on', 'off'):
             with self.subTest(mode=mode):
@@ -56,24 +55,13 @@ class PromptAndPreflightTests(unittest.TestCase):
                     if role not in ('shadow', 'gate'):
                         continue
                     for path in paths:
-                        if mode == 'on':
-                            self.assertIn(path, prompt)
-                            self.assertNotIn(path, co._fresh_history_text('prompt', prompt))
-                        else:
-                            self.assertNotIn(path, prompt)
-                    co.assert_fresh_prompt(role, prompt)
-                    receipt = json.loads((co.evidence / f'{co.state["sequence"] + 1:03d}-{role}.independence-inputs.json').read_text())
-                    self.assertEqual(receipt['inputs']['prompt']['content'], prompt)
-                if mode == 'on':
-                    self.assertIn('gate-review', co._introduced_history('context/plan.md', paths[0]))
-                    self.assertIn('F100', co._introduced_history('context/plan.md', paths[1]))
+                        (self.assertIn if mode == 'on' else self.assertNotIn)(path, prompt)
 
     def test_default_docs_file_is_reserved_in_plan_and_reviews(self):
         co = self.coordinator('--lifecycle-mode', 'on')
         for role, prompt, notice in self.prompts(co):
             with self.subTest(role=role):
                 self.assertIn(notice + 'CHANGELOG.md.', prompt)
-                co.assert_fresh_prompt(role, prompt)
 
     def test_stop_after_gate_prompts_have_no_docs_stage_notice(self):
         co = self.coordinator('--lifecycle-mode', 'off', '--docs-file', 'docs/changes.md',
@@ -81,7 +69,6 @@ class PromptAndPreflightTests(unittest.TestCase):
         for role, prompt, notice in self.prompts(co):
             with self.subTest(role=role):
                 self.assertNotIn(notice, prompt)
-                co.assert_fresh_prompt(role, prompt)
 
     def test_review_only_reserves_future_docs_but_not_pre_owned_docs(self):
         (self.workspace / 'CHANGELOG.md').write_text('The existing change includes documentation.\n')
@@ -100,7 +87,6 @@ class PromptAndPreflightTests(unittest.TestCase):
         for role in ('reviewer', 'shadow', 'gate'):
             prompt = co._gate_prompt('') if role == 'gate' else co._review_prompt(role, '')
             self.assertNotIn(REVIEW_NOTICE, prompt)
-            co.assert_fresh_prompt(role, prompt)
 
     def test_finisher_and_both_quality_writer_call_sites_include_long_command_rule(self):
         co = self.coordinator('--lifecycle-mode', 'on', '--quality-writers', 'both')
@@ -199,31 +185,6 @@ class PromptAndPreflightTests(unittest.TestCase):
                 if mode == 'on':
                     [receipt] = [row for row in state['lifecycle']['receipts'] if row['stage'] == 'SECURITY']
                     self.assertEqual(receipt['preflight']['status'], 'clean')
-
-    def test_refusal_explains_ordinary_review_phrase_on_both_routes(self):
-        self.workitem.write_text("Show the customer's previous review on the product page.\n")
-        for mode in ('on', 'off'):
-            with self.subTest(mode=mode):
-                with self.assertRaises(ValueError) as caught:
-                    self.coordinator('--lifecycle-mode', mode)
-                self.assertIn("The phrase reads as this run's review history; say it another way", str(caught.exception))
-                self.assertIn('put it in backticks when the repository already contains it', str(caught.exception))
-                self.assertFalse(self.run_dir.exists())
-
-    def test_backticks_exempt_only_existing_repository_phrase_at_creation(self):
-        phrase = 'previous review'
-        (self.workspace / 'tracked.txt').write_text('Display the ' + phrase + '.\n')
-        subprocess.run(['git', 'add', 'tracked.txt'], cwd=self.workspace, check=True)
-        subprocess.run(['git', 'commit', '-qm', 'product wording'], cwd=self.workspace, check=True)
-        for mode in ('on', 'off'):
-            self.run_dir = self.root / ('quote-' + mode)
-            self.workitem.write_text('Show the customer\'s `' + phrase + '` on the product page.\n')
-            self.coordinator('--lifecycle-mode', mode)
-            self.run_dir = self.root / ('absent-' + mode)
-            self.workitem.write_text('Show the `earlier verdict` on the product page.\n')
-            with self.assertRaisesRegex(ValueError, 'independence check rejected history'):
-                self.coordinator('--lifecycle-mode', mode)
-
 
 class ContentAndLimitTests(unittest.TestCase):
     def test_aws_example_is_not_a_hit_in_security_or_added_text_but_real_id_hits(self):

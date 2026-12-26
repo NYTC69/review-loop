@@ -7,45 +7,12 @@ from paired_session import test_real_coordinator as trc
 
 rc = trc.rc
 PREFIX = 'next author turn is unavailable; note remains undelivered; '
-WORKITEM_RECOVERY = ("this run's frozen work item cannot change. Edit the work-item file {} "
-                     'to describe the point in words (no finding ids), then use note --scope-change --text "..." '
-                     'and run the printed Start: command (a successor with a fresh PLAN), '
-                     'or abort and start a new run')
-PLAN_RECOVERY = ('resume does not rewrite the approved plan. Use note --scope-change --text "..." '
-                 '(no finding ids) and run the printed Start: command for a successor '
-                 'with a fresh PLAN, or abort and start a new run')
 
 
 class FieldMessageTests(unittest.TestCase):
     locals().update({name: getattr(trc.RealCoordinatorTests, name) for name in (
         'setUp', 'tearDown', '_assert_no_real_provider_cli', '_guarded_test_popen',
         'fake_codex_cli', 'fake_claude_cli', 'coordinator')})
-
-    def test_ids_are_unique_sorted_bounded_and_from_the_masked_input(self):
-        co = self.coordinator('--test-command', 'echo F999')
-        for role in ('gate', 'shadow'):
-            for name in ('workitem.md', 'plan.md'):
-                with self.subTest(role=role, name=name):
-                    for other in ('workitem.md', 'plan.md'):
-                        (co.context / other).write_text('Describe the feature.\n')
-                    (co.context / name).write_text('echo F999\nF008 F003 F008 F001 F007 F002 F004\n')
-                    with self.assertRaises(RuntimeError) as caught:
-                        co.assert_fresh_prompt(role, 'Review the delta.')
-                    recovery = WORKITEM_RECOVERY.format(co.workitem) if name == 'workitem.md' else PLAN_RECOVERY
-                    self.assertEqual(str(caught.exception),
-                        '{} independence check rejected ledger ids in context/{}: '
-                        'F001, F002, F003, F004, F007, …; {}'.format(role, name, recovery))
-
-    def test_single_id_and_fully_masked_input(self):
-        co = self.coordinator('--test-command', 'echo F999')
-        (co.context / 'plan.md').write_text('echo F999\nF008 F008\n')
-        with self.assertRaises(RuntimeError) as caught:
-            co.assert_fresh_prompt('gate', 'Review the delta.')
-        self.assertEqual(str(caught.exception),
-                         'gate independence check rejected ledger ids in context/plan.md: F008; ' + PLAN_RECOVERY)
-        (co.context / 'plan.md').write_text('echo F999\n')
-        co.assert_fresh_prompt('gate', 'Review the delta.')
-        co.assert_fresh_prompt('shadow', 'Review the delta.')
 
     def test_scope_change_uses_restated_original_and_a_fresh_plan(self):
         co = self.coordinator()

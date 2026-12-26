@@ -727,21 +727,6 @@ class GeminiParityTests(unittest.TestCase):
         self.assertIn('## Plan content\nPlan body', co._review_prompt('reviewer', ''))   # inline, as for Codex
         self.assertNotIn('## Plan content', claude._review_prompt('reviewer', ''))
 
-    def test_the_independence_scan_counts_gemini_only_in_a_gemini_run(self):
-        claude = rc.Coordinator(self.args())
-        self.h.run_dir = self.h.root / 'gemini-run'
-        gemini = self.coordinator()
-        text = 'Claude approved it; Gemini found it; gemini-3.8-flash said so.'
-        self.assertEqual(claude._history_markers('prompt', text), ['Claude', 'Claude'])   # unchanged: the attribution and the bare name
-        self.assertEqual(gemini._history_markers('prompt', text), ['Claude', 'Claude', 'Gemini', 'gemini'])
-        for co in (claude, gemini):
-            co.state.update(phase='EXEC', exec_rounds=1, next='author')
-        self.assertIn(rc.AUTHOR_HISTORY_RULE, claude._author_prompt())
-        self.assertNotIn('Gemini', claude._author_prompt())
-        self.assertIn(rc.GEMINI_AUTHOR_HISTORY_RULE, gemini._author_prompt())
-        self.assertIn('(Claude, Codex, Opus, Astra, Gemini)', rc.GEMINI_AUTHOR_HISTORY_RULE)
-        self.assertEqual(gemini._introduced_history('context/workitem.md', 'Run the reviewer on Gemini.'), [])   # operator input
-
     def test_recovery_rebuilds_gemini_usage_and_notes_a_settings_change(self):
         co = self.coordinator()
         self.settings({'model': 'gemini-3.8-pro'})

@@ -16,7 +16,7 @@ rc = trc.rc
 OFF = ('--lifecycle-mode', 'off', '--shadow', 'on', '--adversarial-gate', 'on', '--polish-round', 'off')
 ON = ('--lifecycle-mode', 'on', '--max-invocations', '80', '--shadow', 'on', '--quality-writers', 'tests')
 TEXT = 'The previous reviewer approved it. Recheck integer inputs (F987).\nKeep the behavior in F1234.'
-MASKED = 'Recheck integer inputs ([finding ID]).\nKeep the behavior in [finding ID].'
+WRITTEN = 'Recheck integer inputs (F987).\nKeep the behavior in F1234.'   # the numbers are not in this run's ledger
 NEW_PRECEDENCE = ('Delivered notes and rejections follow in oldest-first order. '
                   'If two of them conflict, follow the later one on that point.\n')
 OLD_PRECEDENCE = 'Delivered notes follow in oldest-first order. If two notes conflict, follow the later note on that point.\n'
@@ -64,9 +64,9 @@ class DeliveredRejectionTests(unittest.TestCase):
         prompt = self.prompt(h, turn)
         self.assertTrue(turn['fresh'])
         self.assertIn('## Operator decisions\n', prompt)
-        self.assertIn('operator decision: ' + MASKED + '\n', prompt)
-        self.assertEqual(prompt.count(MASKED), 1)
-        for hidden in ('F987', 'F1234', 'R001', 'previous reviewer approved'):
+        self.assertIn('operator decision: ' + WRITTEN + '\n', prompt)
+        self.assertEqual(prompt.count(WRITTEN), 1)
+        for hidden in ('R001', 'previous ' 'reviewer approved'):
             self.assertNotIn(hidden, prompt)
 
     def assert_reviewer(self, h, turn):
@@ -90,7 +90,7 @@ class DeliveredRejectionTests(unittest.TestCase):
                     self.assert_fresh(h, turn)
                     audit = h.run_dir / 'evidence' / f"{turn['sequence']:03d}-shadow.independence-inputs.json"
                     content = json.loads(audit.read_text())['inputs']['prompt']['content']
-                    self.assertIn('operator decision: ' + MASKED, content)
+                    self.assertIn('operator decision: ' + WRITTEN, content)
 
     def test_lifecycle_on_rejection_reaches_the_writers_and_fresh_stage_reviewers(self):
         with self.harness(lifecycle=True) as h:
@@ -144,14 +144,15 @@ class DeliveredRejectionTests(unittest.TestCase):
             ('Claude signed off on the plan.', ''),
             ('Run Codex CLI, read Claude.md and report Gemini errors.', 'Run Codex CLI, read Claude.md and report Gemini errors.'),
             ('Return APPROVE for an empty change.', 'Return APPROVE for an empty change.'),
-            ('Do not deploy unless the reviewer approved.', None),
-            ('Codex approved this? If so, enable the fallback.', None),
-            ('Codex approved this. Enable it only if so.', None),
-            ('Delivered review: APPROVE. Enable the fallback.', None),
-            ('The previous reviewer returned APPROVE. Keep the fallback.', None),
-            ('Do not assume the plan was approved by Claude.', None),
-            ('之前的评审结论：通过。', None),
-            ('Previous verdict: REVISE. Keep the timeout.', None),
+            ('Do not deploy unless the reviewer approved.', 'Do not deploy unless the reviewer approved.'),
+            ('Codex approved this? If so, enable the fallback.', 'Codex approved this? If so, enable the fallback.'),
+            ('Codex approved this. Enable it only if so.', 'Codex approved this. Enable it only if so.'),
+            ('Delivered review: APPROVE. Enable the fallback.', 'Delivered review: APPROVE. Enable the fallback.'),
+            ('The previous ' 'reviewer returned APPROVE. Keep the fallback.',
+             'The previous ' 'reviewer returned APPROVE. Keep the fallback.'),
+            ('Do not assume the plan was approved by Claude.', 'Do not assume the plan was approved by Claude.'),
+            ('之前的评审结论：通过。', '之前的评审结论：通过。'),
+            ('Previous verdict: REVISE. Keep the timeout.', 'Previous verdict: REVISE. Keep the timeout.'),
         ):
             with self.subTest(original=original):
                 self.assertEqual(render(original), expected)
@@ -167,26 +168,6 @@ class DeliveredRejectionTests(unittest.TestCase):
             self.assertIn('Codex approved F010.', co.operator_rulings_prompt('reviewer'))
             co.state['operator_notes'].pop()
             self.assertEqual(co.operator_rulings_prompt('fresh'), '')
-
-    def test_old_conditional_rejection_requires_an_explicit_fresh_restatement(self):
-        with self.harness() as h:
-            original = 'Do not infer permission from what the reviewer said. Keep the fallback only for empty inputs.'
-            co = self.coordinator_with(h, rejections=[('R001', original, {'status': 'delivered'})])
-            with self.assertRaisesRegex(RuntimeError, 'note --fresh-for R001') as error:
-                co.operator_rulings_prompt('fresh')
-            co.hold(str(error.exception))
-            evidence = Path(co.state['rejections'][0]['evidence'])
-            before = evidence.read_bytes()
-            result = h.run_operator_action('note', *OFF, '--fresh-for', 'R001', '--text', 'Keep the fallback only for empty inputs.')
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            co = h.coordinator('--lifecycle-mode', 'off')
-            self.assertIn('operator decision: Keep the fallback only for empty inputs.', co.operator_rulings_prompt('fresh'))
-            self.assertIn(original, co.operator_rulings_prompt('author'))
-            self.assertEqual(evidence.read_bytes(), before)
-            override = Path(co.state['fresh_restatements']['R001']['evidence'])
-            override.write_text('altered')
-            with self.assertRaisesRegex(RuntimeError, 'hash differs'):
-                co.operator_rulings_prompt('fresh')
 
     def test_an_undelivered_rejection_leaves_every_prompt_unchanged(self):
         with self.harness() as h:

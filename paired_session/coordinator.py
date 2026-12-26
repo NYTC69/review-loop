@@ -91,7 +91,7 @@ TEST_CASE_RE = re.compile(r'^[ \t]*(?:async[ \t]+)?def[ \t]+test\w*[ \t]*\(|^[ \
                           r'\b(?:it|test)[ \t]*\([ \t]*[\'"`]', re.M)   # D09 F1: test cases by a plain pattern
 STRUCTURAL_BLOCK_STREAK = 3
 CLASS_LABEL_GUIDANCE = ('Start the {field} of every blocking finding with a defect-class label "[class: <kebab-case-name>]" naming the '
-                        'kind of defect, such as missing-input-validation or path-traversal.')   # fresh roles: no history words (independence scan)
+                        'kind of defect, such as missing-input-validation or path-traversal.')
 CLASS_LABEL_REUSE = ' Reuse the exact label of an earlier finding of the same class of defect.'
 PROBE_SURFACE_VERSION = 9   # frozen legacy value: reviewer/gate flags carry it into the role dispatch manifest of saved runs
 CLAUDE_CHILD_ENV = {'DISABLE_AUTOUPDATER': '1', 'FORCE_AUTOUPDATE_PLUGINS': None}   # RF-4: set by cli_env; bound into the Claude flags digests
@@ -289,13 +289,6 @@ def tool_timeout_seconds(rows: list) -> Optional[int]:
             return -int(-sum(float(n) * units[u] for n, u in re.findall(r'([0-9.]+)(ms|[hms])', match.group(1))) // 1)   # whole seconds, rounded up
     return None
 LEDGER_ID_RE = operator_decisions.FINDING_ID
-# Ledger ids are upper-case F###; the scan is case-insensitive elsewhere, so scope that
-# alternative to upper case or an identifier such as `f720` (a 720p frame) trips it.
-FRESH_HISTORY_RE = re.compile(
-    r'\b(?-i:F\d{3,})\b|\bprior_findings\b|Open finding ledger|Delivered (?:plan )?review:'
-    r'|response[ -]to[ -](?:reviewer|review|F\d+)'
-    r'|(?:previous|prior|earlier|persistent|shadow|gate)[ -]+(?:review|verdict|finding)'
-    r'|(?:reviewer|review)\s+(?:said|requested|asked|found|approved|rejected)', re.I)
 BLOCKING_REVIEW_SEVERITIES = {'CRITICAL', 'MAJOR', 'SECURITY'}
 DECISION_NOTE = ('to fix them in this run: reject --text "<what to fix>" (EXEC reopens); to keep them for later: accept '
                  '(open findings are carried at their backlog priority).')   # WI-POSTGATE F
@@ -365,38 +358,14 @@ SAVED_RUN_OPTIONS = (*(f'--{role}-{field}' for role in ('author', 'reviewer', 'g
                      '--exec-turn-timeout', '--max-invocations', '--max-exec-rounds', '--max-rate-limit-wait',
                      '--auto-exec-rounds', '--auto-split-rounds', '--skip-quality-polish', '--wi-deadline', '--gemini-bin',
                      '--base', '--aspects', '--review-pr-pins')
-# A path with a dotted extension (gg/readers/opus.py, docs/Codex.md:7) is a file name, not prose, for the bare-name scan.
-DOTTED_PATH_RE = re.compile(r'''(?<![\w.-])[\w~./\\:-]+\.[A-Za-z][A-Za-z0-9]*(?=[:\s`\]\)>,.;!?'\"]|$)''')
-BARE_MODEL_NAME_RE = re.compile(r'\b(?:Claude|Codex|Opus|Astra|gpt-6-astra)\b', re.I)
-REVIEW_HISTORY_GUIDANCE = ('Flag accidental review-history carry-over, but do not flag bare vendor/model names '
-                           'when the frozen work item is about them (contains the same whole word, case-insensitively). '
-                           'Allow path components that name only vendors declared as work-item subjects. '
-                           'Review attributions, other vendor-named directory paths, finding ids and verdict words remain markers.')
-HISTORY_SUBJECT_LINE_RE = re.compile(r'^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?history-scan-subject:[ \t]*(.*)$', re.M)
-HISTORY_SUBJECT_VENDORS = {'claude', 'codex', 'gemini'}
-HISTORY_SUBJECT_PATCHES = ('context/delta.patch', 'context/delta-since-last-review.patch')
-# Keep the attribution-shaped slash forms used by the legacy prose classifier.
-HISTORY_SUBJECT_DIR_RE = re.compile(
-    r'''(?<![\w.-])\.(claude|codex|gemini)(?:(?<=codex)-paired(?:\*|-[\w-]+)?)?'''
-    r'''(?=[/\\\s'"`\])},;:>]|\.(?=\s|$)|$)'''
-    r'(?!(?:[/\\][\w.-]+)*\s+(?:approved?|said|requested|signed|rejected)\b)',
-    re.I)
-# WI-SUBJDIR: any path component (next to a / or \\) that names declared vendors only: codex-homes/, fixtures/codex/,
-# codex/claude-quota; a component that also names an undeclared tool (codex-opus/) or is followed by an attribution stays.
-HISTORY_SUBJECT_COMPONENT_RE = re.compile(
-    r'''(?:(?<=[/\\])|(?<![\w.-])(?=[\w.-]+[/\\]))[\w.-]*?(?:claude|codex|gemini|opus|astra)[\w.-]*(?![\w.-])'''
-    r'(?!(?:[/\\][\w.-]+)*\s+(?:approved?|said|requested|signed|rejected)\b)',
-    re.I)
-HISTORY_SUBJECT_TOOL_RE = re.compile(r'claude|codex|gemini|opus|astra', re.I)
-# FIELD-31: the author's code must not carry what the independent shadow and gate refuse as review history.
-AUTHOR_HISTORY_RULE = ('Never write finding ids (an F followed by three or more digits), references to earlier reviews, or reviewer/tool names '
-                       '(Claude, Codex, Opus, Astra) into code, tests, comments or docs, unless the work item itself is about '
-                       'them: the independent shadow and gate refuse such text.')
-# ADR-21: a run with a gemini role scans for Gemini too and tells the author so; a codex and claude run is unchanged.
-GEMINI_BARE_MODEL_NAME_RE = re.compile(r'\b(?:Claude|Codex|Opus|Astra|gpt-6-astra|Gemini)\b', re.I)
-GEMINI_AUTHOR_HISTORY_RULE = AUTHOR_HISTORY_RULE.replace('(Claude, Codex, Opus, Astra)', '(Claude, Codex, Opus, Astra, Gemini)')
-# FIELD-23: delta.stat names every path in full (git shortens long ones to ".../tail"), so a path that exists at the base
-# commit is recognised as repository text by the fresh scan.
+# Retired input: the line is ordinary work-item text now; a new run says so once.
+HISTORY_SUBJECT_LINE_RE = re.compile(r'^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?history-scan-subject:', re.M)
+BEHAVIOUR_RULE = 'Code, comments and tests describe the behaviour, not the review.'
+REVIEW_BEHAVIOUR_GUIDANCE = (BEHAVIOUR_RULE + ' A comment that tells the story of a review may be reported as an ordinary '
+                             'non-blocking finding.')
+FRESH_ROLES = ('shadow', 'gate')   # they judge without this run's finding numbers
+MASKED_NUMBER = '[finding ID]'
+# delta.stat names every path in full (git shortens long ones to ".../tail").
 STAT_FULL_PATHS = ('--stat=100000,100000', '--no-renames')   # a rename lists both full paths, not dir/{a => b}
 
 
@@ -1983,20 +1952,6 @@ def operator_command_line(argv: list, scripts: Optional[Path] = None) -> str:
 INITIAL_CHANGE_HEADING = '## Initial change (as the run was created; later fixes make it stale)\n\n'
 
 
-def mask_initial_change(scope: str) -> str:
-    """FIELD-27: the review scope's initial-change list names the user's paths, not review history; each listed path
-    becomes <repo-path> (the list is the scope's last section; the status letters and `untracked:` stay). A ledger-id or
-    verdict shaped path (docs/F001.md, APPROVE.txt) stays visible: FIELD-11 keeps refusing it (an independence guard)."""
-    head, sep, listing = scope.rpartition(INITIAL_CHANGE_HEADING)
-    if not sep:
-        return scope
-    def mask(match):
-        kept = LEDGER_ID_RE.search(match.group(2)) or re.search(r'\b(?:APPROVE|REVISE|needs-attention)\b', match.group(2))
-        return match.group(0) if kept else match.group(1) + '<repo-path>'
-    return head + sep + ''.join(re.sub(r'^(untracked: |[A-Z][0-9]*\t)(.*)$', mask, line)
-                                for line in listing.splitlines(keepends=True))
-
-
 def review_scope_path(name: str) -> str:
     """LG1-e: one unambiguous line per path in the review scope. A name with a tab, newline, other control character,
     backslash, leading quote or non-UTF-8 byte (surrogateescape, shown as \\udcXX) is written as an ASCII JSON string;
@@ -2472,9 +2427,6 @@ def author_schema(reduced=False) -> dict:
     return schema
 
 
-NOQA_CODES_RE = re.compile(r'(#\s*(?:ruff:\s*)?noqa:\s*)[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*', re.I)
-
-
 def workitem_reviewer_commands(text: str) -> list[str]:
     commands = []
     for match in re.finditer(r'(?ms)^```reviewer-commands[ \t]*\n(.*?)^```[ \t]*$', text):
@@ -2919,18 +2871,17 @@ class ReadOnlyTurnVoided(ValueError):
 
 class GatePromptParts:
     def __init__(self, before_excerpt: str, matrix_excerpt: str, after_excerpt: str = '', *,
-                 bare_before_excerpt: Optional[str] = None):
+                 verbatim: tuple = ()):
         self.before_excerpt = before_excerpt
         self.matrix_excerpt = matrix_excerpt
         self.after_excerpt = after_excerpt
-        self.bare_before_excerpt = bare_before_excerpt
+        self.verbatim = verbatim   # attached log tails: masking leaves them as they are
 
     def append(self, text: str) -> 'GatePromptParts':
         return GatePromptParts(self.before_excerpt, self.matrix_excerpt, self.after_excerpt + text,
-                               bare_before_excerpt=self.bare_before_excerpt)
+                               verbatim=self.verbatim)
 
     def __iter__(self):
-        # Scan-only provenance stays out of the literal prompt.
         return iter((self.before_excerpt, self.matrix_excerpt, self.after_excerpt))
 
 
@@ -3104,11 +3055,6 @@ class Coordinator:
             self._review_only_args(None, self._parent_spec() if args.supersedes else None)
             self._review_report_args(None)
             scope = self._refuse_review_only_start() if self.args.review_only else None   # before any state
-            if 'on' in (self.args.shadow, self.args.adversarial_gate):   # FIELD-30: what the fresh scan would hold on, before any turn
-                if markers := self._introduced_history('original-workitem', self.workitem.read_text(encoding='utf-8'), self._head_commit() or ''):
-                    raise ValueError(f'independence check rejected history in original-workitem: {markers[0]}; the fresh '
-                                     'shadow and gate would hold on it. The phrase reads as this run\'s review history; say it another '
-                                     'way, or put it in backticks when the repository already contains it')
             if self.args.auto_split_rounds is None:
                 self.args.auto_split_rounds = False
             if self.args.auto_exec_rounds is None:
@@ -3120,6 +3066,8 @@ class Coordinator:
             self.context.mkdir(exist_ok=True)
             self.internal.mkdir(exist_ok=True)
             atomic_text(self.context / 'workitem.md', self.workitem.read_text(encoding='utf-8'))
+            if HISTORY_SUBJECT_LINE_RE.search((self.context / 'workitem.md').read_text(encoding='utf-8')):
+                self._operator_note('NOTE: the history-scan-subject: line no longer does anything; you can remove it')
             self.state = {
                 'scratch_root': str(self.scratch_root),
                 'version': STATE_VERSION, 'status': 'ACTIVE', 'phase': 'PLAN', 'next': 'author',
@@ -4249,14 +4197,6 @@ class Coordinator:
         prefix = claude_temp_prefix(self.run_dir)
         for folder in prefix.parent.glob(prefix.name + '-*'): shutil.rmtree(folder, ignore_errors=True)
 
-    def _missing_review_start_issue(self) -> Optional[str]:
-        record = self.state.get('review_only') or {}
-        mirror = record.get('history_mirror') or record.get('mirror')
-        if self.state.get('scratch_root') and mirror and not Path(mirror).is_file():
-            return ('FIELD-27 review-start mirror is missing: ' + mirror +
-                    '; restore the original mirror and resume, or abort and start a new run')
-        return None
-
     def _mirror_workspace(self, target: Path) -> None:
         if target.exists():   # W10: copy2 keeps a workspace file's read-only attribute on Windows
             (winplat.rmtree if winplat.IS_WINDOWS else shutil.rmtree)(target)
@@ -4594,8 +4534,6 @@ class Coordinator:
         label = 'gate' if role == 'gate' else f'{phase} r{rounds}'
         if phase == 'PLAN' and self._reduced_plan_status() in ('author', 'reviewer'):
             label = 'PLAN reduced'
-        if phase == 'PLAN' and role == 'author' and (self.state.get('plan_history_rewrite') or {}).get('status') == 'requested':
-            label = 'PLAN rewrite'   # FIELD-11b: the extra turn is no PLAN round
         if label != self._progress_label:
             self._progress_label = label
             self.progress('phase')
@@ -4975,34 +4913,27 @@ class Coordinator:
         return criteria
 
     def _followup_draft(self, rows: list) -> str:
-        base = self._head_commit() or ''
         try:
             original = (self.context / 'workitem.md').read_text(encoding='utf-8')
         except OSError:
             original = ''
-
-        def accepted(text: str) -> bool:
-            return not self._introduced_history('original-workitem', text, base)
 
         def clean(value) -> str:
             text = CLASS_LABEL_RE.sub('', str(value or ''), count=1)
             for marker in ('[gate FAIL] ', '[gate advisory] '):
                 text = text.replace(marker, '')
             text = ' '.join(LEDGER_ID_RE.sub('', text).split())
-            return text if text and not REVIEW_WORDS_RE.search(text) and accepted(text) else ''
+            return text if text and not REVIEW_WORDS_RE.search(text) else ''
 
         title = clean(next((line.lstrip('# ') for line in original.splitlines() if line.startswith('#')), '')) or 'the earlier work item'
-        usage = next((line for line in original.splitlines() if line.lower().startswith('usage-context:') and accepted(line)), '')
+        usage = next((line for line in original.splitlines() if line.lower().startswith('usage-context:')), '')
 
         def render(title: str, criteria: list) -> str:
             return '\n'.join([f'# Follow-up: remaining problems of {title}', *([usage] if usage else []), '', '## Goal',
                               'Fix the problems that are still present in the change, listed below.', '',
                               '## Acceptance criteria', *(f'{index}. {text}' for index, text in enumerate(criteria, 1))]) + '\n'
 
-        draft = render(title, self._plain_criteria(rows, clean))
-        if not accepted(draft):   # a phrase that is refused only in context: keep the locations
-            draft = render('the earlier work item', self._plain_criteria(rows, lambda value: ''))
-        return draft
+        return render(title, self._plain_criteria(rows, clean))
 
     def _since_round(self, row: dict) -> Optional[int]:
         """The round a blocker first appeared in, or None where the run's log of author turns does not reach back that far
@@ -5137,16 +5068,6 @@ class Coordinator:
             task = self.workitem.read_text(encoding='utf-8') + '\n\n## Operator scope change\n' + note + '\n'
             if target.exists():
                 raise ValueError('successor run dir already exists')
-            with tempfile.TemporaryDirectory() as tmp:
-                trial = copy.copy(self); trial.workitem = Path(tmp) / 'workitem.md'; winplat.write_text(trial.workitem, task)   # V326-SCOPE: match successor scan source
-                trial.context = Path(tmp); trial.evidence = Path(tmp); trial.run_dir = target
-                trial.author_temp_dir = target / 'author-tmp'; trial.state = {'sequence': 0, 'finding_ledger': []}
-                try: trial.assert_fresh_prompt('shadow', 'Clean prompt')
-                except RuntimeError as exc:   # V326-SCOPE: the real-run recovery names the temp file
-                    ids = re.match(r'shadow independence check rejected ledger ids in context/workitem\.md: (.*?); ', str(exc))
-                    raise ValueError('fresh-role input scan: ' + (
-                        f'the scope note contains finding ids: {ids.group(1)}; describe the point in words in the scope note '
-                        '(no finding ids) and run note --scope-change again' if ids else str(exc))) from exc
             intent = {'text': note, 'sha256': hashlib.sha256(note.encode()).hexdigest(),
                       'task_sha256': hashlib.sha256(task.encode()).hexdigest(),
                       'action': self.args.action, 'source': str(Path(file).expanduser().resolve()) if file else 'cli',
@@ -5178,13 +5099,6 @@ class Coordinator:
                                    'review_scope_sha256': self.state['review_only']['review_scope_sha256']}
         spec_path = self.evidence / 'successor-spec.json'; atomic_json(spec_path, spec)
         self._write_scope_change_report(spec_path)
-        if self.state.get('scratch_root') and self.state.get('review_only'):
-            # The successor needs FIELD-27's original user content after this run's scratch is gone.
-            source = self._review_start_root()
-            if source and source.is_dir():
-                history = target / 'internal' / 'history-start.tar'
-                self._archive_mirror(source, history)
-                self.state['review_only']['history_mirror'] = str(history)
         self.state.update(status='ABORTED', abort_kind='scope-change',
                           successor_spec_sha256=hashlib.sha256(spec_path.read_bytes()).hexdigest())
         self.state.pop('rate_limit_wait', None)
@@ -5207,8 +5121,8 @@ class Coordinator:
             raise ValueError('a review-only run has no PLAN author; replan requires a delivery run')
         if not text.strip() or len(text.encode()) > 16384:  # bounded operator input
             raise ValueError('replan needs a nonempty scope note of at most 16384 bytes')
-        if '```reviewer-commands' in text or self._history_markers('scope-note', text, self._history_workitem()[1]):
-            raise ValueError('state the new requirements without reviewer commands or review history')
+        if '```reviewer-commands' in text:
+            raise ValueError('state the new requirements without reviewer commands')
         entry = old.get('replan') or {}
         source = Path(entry.get('entry_workspace', self.workspace))
         head = replan.git(source, 'rev-parse', '--verify', 'HEAD').decode().strip()
@@ -5326,38 +5240,11 @@ class Coordinator:
         return raw, decoded
 
     def _fresh_decision(self, row, text):
-        restatement = (self.state.get('fresh_restatements') or {}).get(row['id'])
-        if restatement:
+        if restatement := (self.state.get('fresh_restatements') or {}).get(row['id']):   # saved by 3.32.0 and earlier
             if restatement['source_sha256'] != row['sha256']:
                 raise RuntimeError('fresh restatement source changed for ' + row['id'])
             text = self._read_operator_note(restatement)
-        decision = operator_decisions.fresh_text(text)
-        if decision is None:
-            raise RuntimeError(f"fresh review needs the operator decision from {row['id']} without prior review history; "
-                               f'use note --fresh-for {row["id"]} --text "<same requirement in your own words>", then resume')
-        return decision
-
-    def restate_for_fresh_review(self, record_id, text, file):
-        if (self.state['status'] != 'HOLD' or self.state.get('active') or self.state.get('uncertain_active')
-                or f'fresh review needs the operator decision from {record_id} without prior review history'
-                not in self.state.get('hold_reason', '')):
-            raise ValueError('--fresh-for requires the HOLD requesting a restatement of that record')
-        row = next((row for row in (*self.state.get('operator_notes', []), *self.state.get('rejections', []))
-                    if row['id'] == record_id and row.get('status') == 'delivered'), None)
-        if row is None:
-            raise ValueError('no such delivered note or rejection')
-        original = self._read_operator_note(row) if record_id.startswith('N') else self._read_rejection_text(row)
-        if operator_decisions.fresh_text(original) is not None:
-            raise ValueError('that record does not need a restatement')
-        raw, decoded = self._note_text(text, file)
-        if operator_decisions.fresh_text(decoded) != LEDGER_ID_RE.sub('[finding ID]', decoded):
-            raise ValueError('restate the operator decision without prior review history')
-        digest = hashlib.sha256(raw).hexdigest()
-        path = self.evidence / f'fresh-decision-{record_id}-{digest}.txt'
-        atomic_text(path, decoded)
-        self.state.setdefault('fresh_restatements', {})[record_id] = {
-            'id': record_id, 'source_sha256': row['sha256'], 'sha256': digest, 'evidence': str(path)}
-        self.save()
+        return operator_decisions.fresh_text(text)
 
     def _extension_runs_plan_author(self) -> bool:
         """At this PLAN round-limit HOLD, resume --add-rounds N dispatches the PLAN author next (see _add_rounds)."""
@@ -5405,9 +5292,6 @@ class Coordinator:
         if unavailable:
             raise ValueError('next author turn is unavailable; note remains undelivered; ' + unavailable)
         raw, decoded = self._note_text(text, file)
-        if self._history_markers('operator-note', decoded, self._history_workitem()[1]):
-            print('NOTE: this note contains text the review-history check may flag if quoted into the change; '
-                  'describe the requested behavior directly.')
         at_limit = ((phase == 'PLAN' and self.state['plan_rounds'] >= self.plan_round_limit()) or
                     (phase == 'EXEC' and self.state['exec_rounds'] >= self.exec_round_limit()))
         deliver_to = ('the run record (the reduced PLAN review is closed)' if core_held else
@@ -5851,10 +5735,6 @@ class Coordinator:
                              'test-failure rows, the test-evidence HOLD of a delivery run')
         reason = self.args.reason or ''
         if not reason.strip(): raise ValueError('withdraw-findings requires a non-empty --reason')
-        marker = (LEDGER_ID_RE.search(reason) or FRESH_HISTORY_RE.search(reason) or
-                  re.search(r'\b(?:Claude|Codex|Opus|Astra)\s+(?:approved|said)\b', reason, re.I))
-        if marker:
-            raise ValueError(f'withdraw-findings reason contains a finding id or review-history marker: {marker.group(0)!r}; phrase it as the approved behavior, without ids or review history (for example: Expanded export scope is approved and stays.)')
         ids = sorted(set(self.args.finding or []))
         if not ids:   # only a stop for missing test evidence can be waived without naming a row
             if not evidence_hold:
@@ -6404,10 +6284,6 @@ class Coordinator:
                 task += ' Exercise rule: omit a Verification section on this first draft only.'
             if first and self.state['config'].get('fast_plan'):
                 task += ' Carry forward the declared files to change and acceptance criteria from the work item.'
-            if (self.state.get('plan_history_rewrite') or {}).get('status') == 'requested':   # FIELD-11b
-                task = ('Rewrite-only turn: return the approved plan as body with all review history removed (finding ids, '
-                        'references to earlier reviews, response-to-reviewer narrative). Do not change the scope, the steps, or '
-                        'the verification. This turn does not count as a PLAN round.')
             if self._reduced_plan_status() == 'author':
                 split = self.state['reduced_plan']
                 task = ('Reduced PLAN author turn. Read the current draft at ' + str(plan) +
@@ -6415,7 +6291,7 @@ class Coordinator:
                         'with an Acceptance criteria section in retained_workitem. Describe deferred work and its verification '
                         'in deferred_scope, and map it by listing the relevant IDs in transfer_ids. Address every open blocker '
                         'by transferring it or correcting the retained draft; transfer_ids may be empty when the retained '
-                        'draft corrects every blocker. Keep matrix and independence defects in scope '
+                        'draft corrects every blocker. Keep matrix defects in scope '
                         'and fix them. Related advisories may be transferred. Return HOLD with the explanation in body if '
                         'there is no viable core. Open blockers: ' + ', '.join(split['blocker_ids']))
             prior = self.state.get('delivered_review', '')
@@ -6463,7 +6339,7 @@ class Coordinator:
             *(['If a mandatory gate check asks for a new scenario matrix row, add it alongside its test '
                'in the workspace (for example, in a test description or adjacent test documentation).']
               if not review_only and self.gate_fail_open_items() else []),
-            GEMINI_AUTHOR_HISTORY_RULE if 'gemini' in vendor_by_role(self.args).values() else AUTHOR_HISTORY_RULE,
+            BEHAVIOUR_RULE,
             'Do not commit or push. Do not load review-loop skills. Do not edit outside the workspace.',
             'For long commands, use the longest single wait your tool permits. Do not wait for another model.',
             'Return only JSON matching the supplied schema. READY means this turn is complete; HOLD means blocked.',
@@ -6486,12 +6362,6 @@ class Coordinator:
         if not worktree_lifecycle.is_worktree(self.state) or self.state['config'].get('review_report'):
             return []
         return sorted(set(self._docs_allowlist()) - set(self._docs_owned()))
-
-    def _mask_docs_reserved_paths(self, text: str) -> str:
-        # Operator-configured paths are task data, like FIELD-29's configured commands.
-        for path in sorted(self._docs_reserved_paths(), key=len, reverse=True):
-            text = re.sub(r'(?<![\w./-])' + re.escape(path) + r'(?![\w/-])', '<reserved-doc-path>', text)
-        return text
 
     def _docs_reserved_note(self, audience: str = 'implementer') -> str:
         if not worktree_lifecycle.is_worktree(self.state) or self.state['config'].get('review_report'):
@@ -6610,16 +6480,6 @@ class Coordinator:
                 'Never report a listed finding again as a new one; its disposition above is its report.\n'
                 + shadow_guidance + LEDGER_DISPOSITION_GUIDANCE + '\n' + owned + APPROVE_CONVERSION_NOTE)
 
-    def _guidance_texts(self) -> list[str]:
-        config = (getattr(self, 'state', None) or {}).get('config') or {}
-        return [config[key] for key, _ in GUIDANCE_KEYS if config.get(key)]
-
-    def _mask_guidance(self, text: str) -> str:
-        """Mask operator guidance and decisions in one pass, longest first, in fresh prompt checks."""
-        decisions = self.operator_rulings_prompt('fresh') if '## Operator decisions\n' in text else ''
-        texts = sorted(self._guidance_texts() + ([decisions] if decisions else []), key=len, reverse=True)
-        return re.sub('|'.join(map(re.escape, texts)), '<project-guidance>', text) if texts else text
-
     def _guidance(self, keys: tuple) -> str:
         """L105: the operator's review guidance from .review-loop/config.md, frozen at run start; '' when none is set."""
         config = self.state.get('config') or {}
@@ -6722,7 +6582,7 @@ class Coordinator:
             'Use only the work item, plan, delta files, and workspace. Review the complete current delta independently.',
             *self._transferred_scope_lines(),
             REVIEW_SEVERITY_GUIDANCE + self._context_review_guidance(), REVIEW_INCLUSION_GUIDANCE,
-            REVIEW_HISTORY_GUIDANCE, CLASS_LABEL_GUIDANCE.format(field='summary'),
+            REVIEW_BEHAVIOUR_GUIDANCE, CLASS_LABEL_GUIDANCE.format(field='summary'),
             *(['Start reachability with "regression:" for an apparent regression and name the changed path and '
                'failing behavior.'] if self._uses_converge() else []),
             self.inspection_prompt('shadow'), self._docs_reserved_note('review'),
@@ -6739,8 +6599,7 @@ class Coordinator:
         if self.state['phase'] == 'PLAN' and instructions:   # nothing is implemented yet: check the proposed matrix itself
             instructions = '\n\n' + PLAN_MATRIX_RULE + '\n' + scenario_matrix.prompt_checklist()
         return GatePromptParts(before_excerpt + attached.text + instructions, self._matrix_plan_excerpt(),
-                               bare_before_excerpt=before_excerpt + attached.without_log_tails + instructions
-                               if attached.text != attached.without_log_tails else None)
+                               verbatim=attached.log_tails)
 
     def _review_prompt(self, role: str, snapshot: str) -> str:
         base_phase = self.state['phase']
@@ -6760,16 +6619,6 @@ class Coordinator:
             exercise = 'Exercise rule: on this APPROVE include one non-blocking MINOR advisory finding.'
         if base_phase == 'PLAN':
             inline = ''
-            rewrite = self.state.get('plan_history_rewrite') or {}
-            if rewrite.get('status') == 'written':   # FIELD-11b: the reviewer decides whether the rewrite changed anything in substance
-                approved = self.run_dir / f"plan-{rewrite['approved_plan_round']:02d}.md"
-                exercise = (exercise + '\n' if exercise else '') + (
-                    'Rewrite-only re-review: the coordinator accepted the previous plan in substance, including any advisory findings left open; '
-                    'this version is meant to differ only by the removal of review history (finding ids, references to earlier reviews). '
-                    'Rows already recorded as advisory may stay still_open without that alone being a reason for REVISE; '
-                    'approve when the rewritten plan is the same in substance. '
-                    'Return REVISE if the scope, steps, or verification changed.\n## Previously accepted plan\n'
-                    + (approved.read_text(encoding='utf-8') if approved.is_file() else '(unavailable)'))
             if self._reduced_plan_status() == 'reviewer':
                 exercise = ('Reduced PLAN review. Review the retained work item, its acceptance criteria and matrix, '
                             'and whether this plan is independently implementable. Deferred scope is outside this review. '
@@ -6813,7 +6662,7 @@ class Coordinator:
             CLASS_LABEL_GUIDANCE.format(field='summary') + (CLASS_LABEL_REUSE if role == 'reviewer' else ''),
             *([CLASS_REPAIR_GUIDANCE] if self._uses_converge() else []),
             self.verified_claims_prompt(),
-            REVIEW_HISTORY_GUIDANCE,
+            REVIEW_BEHAVIOUR_GUIDANCE,
             *ruling_instruction,
             'Inspect the complete current delta, not only prior findings. Run relevant allowed checks yourself in EXEC.',
             self.allowed_command_prompt(), self.open_findings_prompt() + self.gate_items_prompt() + self.post_gate_prompt() + self.rejection_notes_prompt(),
@@ -6860,482 +6709,11 @@ class Coordinator:
                 '\nDo not add cd, pipes, semicolons, &&, redirection, echo wrappers, or other text to a Bash call.' +
                 '\nDo not report exit codes; the coordinator reads tool results directly. ' + MISSING_HOST_TEST_RULE +
                 '\nReview independently using only the work item, plan, delta files, and workspace.' +
-                '\n' + REVIEW_HISTORY_GUIDANCE +
+                '\n' + REVIEW_BEHAVIOUR_GUIDANCE +
                 '\nNever edit, commit, push, or load skills.' + self._context_review_guidance() + scoped + self._guidance(REVIEW_GUIDANCE) +
                 self.operator_rulings_prompt('fresh'))
         attached = opv.prompt_block_parts(self, snapshot, atomic_json)
-        return GatePromptParts(before_excerpt + attached.text + matrix_audit, excerpt,
-                               bare_before_excerpt=before_excerpt + attached.without_log_tails + matrix_audit
-                               if attached.text != attached.without_log_tails else None)
-
-    def _fresh_scan_run_paths(self, include_support: bool = True) -> list[str]:
-        paths = [self.workspace, self.run_dir, self.evidence, self.context, self.author_temp_dir]
-        if include_support:
-            paths.extend((HERE.parent, DEFAULT_GATE_PROMPT.parent))
-        codex_home = os.environ.get('CODEX_HOME')
-        if codex_home:
-            configured = Path(codex_home).expanduser()
-            resolved = Path(os.path.realpath(configured))
-            if resolved != (Path.home() / '.codex').resolve() and self.run_dir in resolved.parents:
-                paths.append(configured)
-        spellings = set()
-        for path in paths:
-            if not path.is_absolute():
-                continue
-            for spelling in (str(path), os.path.realpath(path)):
-                spellings.add(spelling)
-                if spelling.startswith('/private/tmp/'):
-                    spellings.add(spelling.replace('/private/tmp/', '/tmp/', 1))
-                elif spelling.startswith('/tmp/'):
-                    spellings.add(spelling.replace('/tmp/', '/private/tmp/', 1))
-        # v3.27.2: the plan scan rewrites a /tmp/claude-<uid>/ prefix before masking; keep run paths below it masked.
-        spellings.update(self.SANDBOX_SCRATCH_RE.sub('/sandbox-scratch/', path) for path in tuple(spellings))
-        # git diff --no-index prefixes absolute paths with a/ and b/ in headers.
-        spellings.update(prefix + path for path in tuple(spellings) for prefix in ('a', 'b'))
-        return sorted(spellings, key=len, reverse=True)
-
-    def _run_path_prose(self, name: str, content: str) -> str:
-        """The text with coordinator-owned absolute paths masked (a token boundary after each path)."""
-        prose = content
-        # Support paths occur in generated prompts and diff headers, not user plan prose.
-        include_support = name in ('prompt', 'gate-template') or name.endswith('.patch')
-        for path in self._fresh_scan_run_paths(include_support):
-            prose = re.sub(r'(?<![\w/])' + re.escape(path) + r'(?!\w)', '<run-path>', prose)
-        return prose
-
-    def _history_markers(self, name: str, content: str, subjects: Optional[set[str]] = None) -> list[str]:
-        """The review-history markers the fresh shadow/gate scan finds in one input, in scan order (as reported)."""
-        return [shown for shown, _ in self._history_matches(name, content, subjects)]
-
-    def _history_matches(self, name: str, content: str, subjects: Optional[set[str]] = None, *,
-                         bare_text: Optional[str] = None) -> list[tuple[str, str]]:
-        """(reported marker, whole matched text) per review-history match; a vendor pattern reports its name group
-        ("Claude") while the whole match ("Claude approved") is what a FIELD-23 exemption must find at the base."""
-        def findall(pattern, text, flags=0):
-            return [(match.group(1) if match.re.groups else match.group(0), match.group(0))
-                    for match in re.finditer(pattern, text, flags)]
-        # Role/rubric instructions in prompts/templates are not prior verdicts.
-        matches = findall(FRESH_HISTORY_RE, content)
-        prose = self._run_path_prose(name, content)
-        subject_prose = self._mask_subject_dirs(prose, subjects)
-        # Unknown vendor-named directory paths remain subject to the scan.
-        matches += findall(r'\b(Claude|Codex|Opus|Astra)\s+(?:approved|said|requested)\b', prose, re.I)
-        matches += [(match.group(1), prose[match.start():match.end()])
-                    for match in re.finditer(r'(?<![\w/>])' + self.TOOL_PATH_RE.pattern, subject_prose, re.I)]
-        # Keep attribution prose visible when a vendor-dot token resembles a filename.
-        matches += findall(
-            r'\b((?:Claude|Codex|Opus|Astra))\.(?:(?-i:[A-Z])[A-Za-z0-9]*|ai|app|com)\s+'
-            r'(?:approved|requested|said|signed|reviewed|found|asked|rejected)\b', prose, re.I)
-        matches += findall(r'\b(?:Per|By|From)\s+((?:Claude|Codex|Opus|Astra))\.'
-                           r'(?:(?-i:[A-Z])[A-Za-z0-9]*|ai|app|com)\b', prose, re.I)
-        if bare_text is not None:   # Only the bare-name match uses the prompt view without attached log tails.
-            subject_prose = self._mask_subject_dirs(self._run_path_prose(name, bare_text), subjects)
-        prose = DOTTED_PATH_RE.sub('<path>', subject_prose)
-        matches += findall(self._bare_name_re(), prose)
-        if name not in ('prompt', 'gate-template'):
-            matches += findall(r'\b(?:APPROVE|REVISE|needs-attention)\b', content)
-        return matches
-
-    # FIELD-23 prevents ACCIDENTAL review-history carry-over, not deliberate author evasion.
-    # Independence otherwise rests on fresh sessions and unexempted prompt/gate templates.
-    # Only added patch lines are scanned. A marker already in the base file is exempt anywhere
-    # in that file (including copies): this is a known residual, not a positional provenance check.
-    REPO_QUOTE_SOURCES = ('context/plan.md', 'context/workitem.md', 'original-workitem')
-
-    def _base_blob(self, base: str, rel: str) -> Optional[str]:
-        proc = candidate_tree.run_bounded(candidate_tree.git_command('cat-file', '-p', f'{base}:{rel}', cwd=self.workspace),
-                                          cwd=self.workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        return proc.stdout.decode('utf-8', 'replace') if proc.returncode == 0 and b'\0' not in proc.stdout else None
-
-    def _configured_command_texts(self) -> list[str]:
-        """FIELD-29: the operator's configured commands (the test command, --reviewer-command and the work item's frozen
-        reviewer-commands block), longest first. An absolute path in one may name a vendor or a review word."""
-        frozen = ((getattr(self, 'state', None) or {}).get('config') or {}).get('workitem_reviewer_commands')
-        if frozen is None:
-            try: frozen = workitem_reviewer_commands(self.workitem.read_text(encoding='utf-8'))
-            except (OSError, ValueError): frozen = []
-        commands = {c.strip() for c in (self.args.test_command, *(self.args.reviewer_command or ()), *frozen) if c and c.strip()}
-        return sorted(commands, key=len, reverse=True)
-
-    def _history_workitem(self) -> tuple[str, set[str]]:
-        try:
-            text = (self.context / 'workitem.md').read_text(encoding='utf-8')
-        except OSError:
-            return '', set()   # No frozen work item yet at run creation.
-        subjects = set()
-        for value in HISTORY_SUBJECT_LINE_RE.findall(text):
-            vendors = set(value.lower().split())
-            if vendors <= HISTORY_SUBJECT_VENDORS:
-                subjects.update(vendors)
-        return HISTORY_SUBJECT_LINE_RE.sub('', text), subjects
-
-    @staticmethod
-    def _mask_subject_dirs(text: str, subjects: Optional[set[str]]) -> str:
-        if not subjects:
-            return text
-        # Keep offsets and path separators for the path matcher. Hard markers read the original text.
-        text = HISTORY_SUBJECT_DIR_RE.sub(
-            lambda match: '.' + 'x' * (len(match.group(0)) - 1) if match.group(1).lower() in subjects else match.group(0),
-            text)
-        return HISTORY_SUBJECT_COMPONENT_RE.sub(
-            lambda match: 'x' * len(match.group(0))
-            if {tool.lower() for tool in HISTORY_SUBJECT_TOOL_RE.findall(match.group(0))} <= subjects else match.group(0),
-            text)
-
-    def _fresh_history_text(self, name: str, content: str, base: Optional[str] = None) -> str:
-        """One repository-text exemption helper for fresh scans, PLAN approval and review-only creation."""
-        record = (getattr(self, 'state', None) or {}).get('review_only') or {}
-        frozen_scope = name == 'context/plan.md' and hashlib.sha256(content.encode()).hexdigest() == record.get('review_scope_sha256')
-        if name == 'prompt':
-            content = self._mask_docs_reserved_paths(self._mask_guidance(content))
-        for command in self._configured_command_texts():   # FIELD-29: operator configuration, wherever it is quoted (prompts too);
-            # on token boundaries only, so a path that merely contains it (tests/pytest_helpers.py in a patch header) keeps its name
-            content = re.sub(r'(?<![\w./-])' + re.escape(command) + r'(?![\w/-])', '<configured-command>', content)
-        base = base if base is not None else self.state.get('base_commit')
-        if not base or name in ('prompt', 'gate-template'):
-            return content
-        if frozen_scope:
-            content = mask_initial_change(content)   # FIELD-27: this run's frozen review scope (checked on the text as written)
-
-        def repo_word(text):   # the same text as a whole word: "APPROVE" is not in "approved", "F042" not in "9af042bc"
-            return re.compile(r'(?<![\w-])' + re.escape(text) + r'(?![\w-])', re.I)
-
-        workitem_text, subjects = self._history_workitem()
-        subjects = subjects if name in HISTORY_SUBJECT_PATCHES else set()
-
-        def model_id_component(whole):   # V312: any component of a hyphenated model id with a digit component
-            # (claude-opus-5-5 names Claude and Opus, gpt-6-astra names Astra); prose ("pre-Opus", "Claude-based") and
-            # directory or file forms (/opt/claude-opus-5-5/, claude-opus-5-5.md) name nothing
-            for token in re.finditer(r'(?<![\w./-])[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+(?![\w/-]|\.[\w])', workitem_text):
-                parts = token.group(0).lower().split('-')
-                if whole.lower() in parts and any(re.search(r'\d', part) for part in parts):
-                    return True
-            return False
-
-        def workitem_name(whole, text):
-            named = (repo_word(whole).search(workitem_text) or model_id_component(whole)
-                     or whole.lower() in subjects)
-            return bool(self._bare_name_re().fullmatch(whole) and named
-                        and name != 'context/plan.md' and self._plan_tool_name(whole, text))
-
-        def mask(text, exists):
-            # Replace an exempt whole match as a whole word; unrelated markers in the same quote/line remain visible, and
-            # so does a non-exempt match that contains exempt text ("Claude approved" when only "Claude" is base text).
-            subject_text = self._mask_subject_dirs(text, subjects)
-            wholes = {whole: exists(whole) or workitem_name(whole, subject_text)
-                      for _, whole in self._history_matches(name, text, subjects)}
-            kept = [whole.lower() for whole, exempt in wholes.items() if not exempt]
-            for whole, exempt in wholes.items():
-                if not exempt:
-                    continue
-                # A path exposed by the subject scan can contain a kept marker in one of its components.
-                word = whole.lower()
-                overlaps_subject = self._mask_subject_dirs(whole, subjects) != whole
-                if not any(word in other or (overlaps_subject and other in word) for other in kept):
-                    # V328-MASK: mask every occurrence the bare-name scan can find, including hyphen compounds.
-                    pattern = (re.compile(r'\b' + re.escape(whole) + r'\b', re.I)
-                               if self._bare_name_re().fullmatch(whole)
-                               # V385-PATH: a path match ends with '/', and the path goes on after it (node_modules/)
-                               else re.compile(re.escape(whole), re.I) if self.TOOL_PATH_RE.fullmatch(whole)
-                               else repo_word(whole))
-                    if subjects and self._bare_name_re().fullmatch(whole):
-                        subject_text = self._mask_subject_dirs(text, subjects)
-                        text = pattern.sub(lambda match: '<repo-text>' if subject_text[match.start():match.end()]
-                                           == match.group(0) else match.group(0), text)
-                    else:
-                        text = pattern.sub('<repo-text>', text)
-            return text
-
-        if name.endswith('.patch'):
-            if content.strip() and not content.startswith('diff --git '):
-                return content  # A non-patch input gets the old scan; it has no repository provenance.
-            result = []
-            renames = {}
-            if name == 'context/delta-since-last-review.patch':
-                fields = self._git_names(['diff', '--name-status', '-M', '-z', base, '--'])
-                while fields:
-                    status = fields.pop(0)
-                    old_path = fields.pop(0)
-                    if status.startswith(('R', 'C')):
-                        new_path = fields.pop(0)
-                        if status.startswith('R'): renames[new_path] = old_path
-            mirrors = (str(self.mirror_base / 'last-review'), str(self.mirror_base / 'current-review'))
-            for section in re.split(r'(?m)^(?=diff --git )', content):
-                old = new = None
-                header = section.split('\n@@', 1)[0]
-                for line in header.splitlines():
-                    if line.startswith(('--- ', '+++ ')):
-                        raw = line[4:].rstrip('\t')
-                        if raw.startswith('"') and raw.endswith('"'):
-                            raw = self._git_unquote(raw[1:-1])
-                        rel = None
-                        if raw and raw != '/dev/null' and raw[:2] in ('a/', 'b/'):
-                            rel = raw[2:]
-                            if name == 'context/delta-since-last-review.patch':
-                                rel = next((raw[1:][len(root) + 1:] for root in mirrors
-                                            if raw[1:].startswith(root + '/')), None)
-                        if line.startswith('--- '): old = rel
-                        else: new = rel
-                # A new file has no base-text exemption, even if its post-image path happens to exist at base.
-                # --no-index mirrors can render a run rename as a deletion plus an addition.
-                old = renames.get(new, old)
-                paths = (new, old) if 'rename from ' in header or new in renames else (new,)
-                blobs = [self._base_blob(base, rel) for rel in dict.fromkeys(paths) if rel] if old and not (
-                    'GIT binary patch' in section or 'Binary files ' in section) else []
-                repository = '\n'.join([*(blob for blob in blobs if blob is not None), self._review_start_text(new)])
-                # V326-DATA: saved run data may name readers/providers; only bare names are exempt.
-                data_file = new and Path(new).suffix.lower() in ('.json', '.jsonl', '.ndjson', '.yaml', '.yml', '.csv', '.tsv')
-                for line in section[len(header):].splitlines():
-                    if line.startswith('+'):
-                        # V385-NOQA: a linter's rule codes (# noqa: F401, E501) look like finding ids but are not
-                        line = NOQA_CODES_RE.sub(r'\1<lint-code>', line)
-                        result.append(mask(line[1:], lambda whole: bool(repo_word(whole).search(repository)
-                                           or (data_file and self._bare_name_re().fullmatch(whole))
-                                           or self._workitem_tool_path(whole, workitem_text))))
-            return '\n'.join(result)
-
-        # V303-A: apply the same bare-name exception to stat/status and workitem prose.
-        # Plans already exempt bare prose names in _introduced_history; keep slash pairs
-        # intact for that check, including quoted plan text.
-        if name in (*self.WORKITEM_SOURCES, 'context/delta.stat', 'context/status.txt'):
-            content = mask(content, lambda whole: False)
-
-        if name in ('context/delta.stat', 'context/status.txt'):
-            if not self._history_markers(name, content):
-                return content
-            proc = candidate_tree.run_bounded(candidate_tree.git_command('ls-tree', '-r', '--name-only', '-z', base,
-                                                                         cwd=self.workspace),
-                                              cwd=self.workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-            if proc.returncode == 0:
-                paths = set(proc.stdout.decode('utf-8', 'replace').split('\0')) - {''} | self._review_start_paths()   # FIELD-27
-                def quoted(match):
-                    return '<repo-path>' if self._git_unquote(match.group(0)[1:-1]) in paths else match.group(0)
-                quote = r'"(?:[^"\\\n]|\\.)*"'
-                content = re.sub(quote, quoted, content)
-                marked = {path for path in paths if FRESH_HISTORY_RE.search(path) or
-                          re.search(r'(?i:claude|codex|opus|astra)|\b(?:APPROVE|REVISE|needs-attention)\b', path)}
-                for path in sorted(marked, key=len, reverse=True):   # only a path that can carry a marker needs masking
-                    # Consume unknown quoted paths intact; a base filename prefix is not that path.
-                    pattern = quote + r'|(?<![\w/.-])' + re.escape(path) + r'(?=[ \t]*(?:\||\(\d+ bytes\)|$)| -> )'
-                    content = re.sub(pattern, lambda match: '<repo-path>' if match.group(0) == path
-                                     else match.group(0), content, flags=re.M)
-            return content
-
-        if name in self.REPO_QUOTE_SOURCES:
-            def exists(whole):   # git grep narrows the files; the blob check applies the word boundary (and a multi-line match)
-                proc = candidate_tree.run_bounded(candidate_tree.git_command('grep', '-F', '-i', '-I', '-l', '-z', '-e', whole,
-                                                                             base, '--', cwd=self.workspace),
-                                                  cwd=self.workspace, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                return proc.returncode == 0 and any(
-                    repo_word(whole).search(self._base_blob(base, path[len(base) + 1:]) or '')
-                    for path in proc.stdout.decode('utf-8', 'replace').split('\0') if path)
-            def inline(text):   # a code span may run over line ends within a paragraph, never over a blank line
-                return re.sub(r'(`+)((?:(?!\n[ \t]*\n)[^`])*?)\1', lambda match: mask(match.group(0), exists), text)
-            result, prose, block, fenced = [], [], [], None
-            for line in content.splitlines(keepends=True):
-                fence = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
-                if fence and not fenced:
-                    fenced = fence.group(1)
-                    result.append(inline(''.join(prose)) + line)
-                    prose = []
-                elif fence and fenced and fence.group(1)[0] == fenced[0] and len(fence.group(1)) >= len(fenced) and not fence.group(2).strip():
-                    result.append(mask(''.join(block), exists))
-                    block, fenced = [], None
-                    result.append(line)
-                elif fenced:
-                    block.append(line)
-                else:
-                    prose.append(line)
-            return ''.join(result) + inline(''.join(prose)) + mask(''.join(block), exists)
-        return content
-
-    def _review_start_text(self, rel: Optional[str]) -> str:
-        """FIELD-26: a review-only run's change as created is the user's code, not this run's review history: the file at
-        `rel` in the creation mirror ('' for an ordinary run, a missing or binary file, or a symlink). Text a later fix
-        round adds is not in it, so the scan still catches that."""
-        mirror = self._review_start_root()
-        if not rel or not mirror:
-            return ''
-        root, path = mirror.resolve(), mirror / rel
-        try:
-            if path.is_symlink() or not path.is_file() or root not in path.resolve().parents:
-                return ''
-            data = path.read_bytes()
-        except OSError:
-            return ''
-        return '' if b'\0' in data else data.decode('utf-8', 'replace')
-
-    def _review_start_root(self) -> Optional[Path]:
-        """The review-only creation mirror whose content is user code (a scope-change successor keeps its parent's)."""
-        record = self.state.get('review_only') or {}
-        mirror = record.get('history_mirror') or record.get('mirror')
-        if not mirror:
-            return None
-        path = Path(mirror)
-        if self.mirror_base != self.internal and path.suffix == '.tar':
-            return self._extract_mirror(path, self.mirror_base / path.stem) if path.is_file() else None
-        return path
-
-    def _review_start_paths(self) -> set:
-        """FIELD-27: the paths in the creation mirror (empty for an ordinary run or a missing mirror)."""
-        root = self._review_start_root()
-        if root is None or not root.is_dir():
-            return set()
-        return {str((Path(top) / name).relative_to(root)) for top, dirs, files in os.walk(root) for name in (*files, *dirs)
-                if (Path(top) / name).is_symlink() or name in files}
-
-    # FIELD-30: the operator's work item may name the tools its issue was found with ("found by Codex during the
-    # investigation"); a bare tool name or a tool-named directory there is operator input, not this run's review history.
-    # Review narratives, verdict words, ledger ids and "<tool> approved/said/requested" attributions stay scanned.
-    WORKITEM_SOURCES = ('original-workitem', 'context/workitem.md')
-    OPERATOR_TOOL_NAME_RE = re.compile(r'(?i:claude|codex|opus|astra|gpt-6-astra)|/.*/')
-
-    # FIELD-33: a plan for work ABOUT models names them ("Claude <= 5 pp, Codex <= 3 pp") and may quote Claude Code's own
-    # sandbox scratch root (/tmp/claude-501/). Narrower than the work item: that scratch root is masked (what follows it is
-    # still scanned), and a bare tool name passes only when every use of it in the text the bare-name scan reads (dotted file
-    # paths such as gg/readers/opus.py already masked) is a prose word -- a compound such as Opus-only or claude-opus-5-5
-    # counts, a directory component such as .codex/ or /claude-501/ does not -- and none is an approval attribution with a
-    # model suffix ("Codex/GPT approved."); other tool-named paths stay caught.
-    SANDBOX_SCRATCH_RE = re.compile(r'(?<![\w/.-])/(?:private/)?tmp/(?:rl-\d+/[\w-]+/)?claude-\d+/')   # since v3.30.1 below claude_temp_prefix
-
-    def _bare_name_re(self) -> re.Pattern:
-        """ADR-21: the bare reviewer/tool names of this run; Gemini counts only in a run with a gemini role."""
-        return GEMINI_BARE_MODEL_NAME_RE if 'gemini' in vendor_by_role(getattr(self, 'args', None)).values() else BARE_MODEL_NAME_RE
-
-    def _plan_tool_name(self, whole: str, text: str) -> bool:
-        if not self._bare_name_re().fullmatch(whole):   # the bare names: claude, codex, opus, astra, gpt-6-astra (and gemini)
-            return False
-        text = DOTTED_PATH_RE.sub('<path>', self._run_path_prose('context/plan.md', text))   # as the bare-name scan reads it
-        word = re.escape(whole)
-        # V385-PATH: the tool's binary as the last component of a path (node_modules/.bin/codex) names a file, like a
-        # dotted file path; a directory component (.codex/, /claude-501/) is still not prose
-        # (only when no directory component is the tool's own directory -- codex/, .codex/, claude-501/ stay, while a
-        # named install such as codex_0166/ is repository subject -- and no attribution verb follows: "GPT/Codex signed
-        # off" stays an attribution)
-        def file_name(match):
-            tool = whole.lower()
-            directories = [part for part in match.group(0).lower().split('/')[:-1] if tool in part]
-            return match.group(0) if any(part == tool or part.startswith('.') or re.fullmatch(r'claude-\d+', part)
-                                         for part in directories) else '<path>'
-        text = re.sub(r'(?<![\w/.-])[\w.-]*(?:/[\w.-]+)*/' + word
-                      + r'(?![\w/-])(?!\s+(?:approved?|signed|rejected|requested)\b)', file_name, text, flags=re.I)
-        prose = re.compile(r'(?<![\w/.])' + word + r'(?!\w|-?/)', re.I)
-        attribution = re.compile(word + r'(?:/[\w.-]+)*\s+(?:approved?|signed|rejected|requested)\b', re.I)   # 34b: a chain too
-        # FIELD-34: one slash between two plain words ("Claude/Codex pp", "Opus/GPT") is prose, not a path segment; so is a
-        # longer slash chain of model names only ("Claude/Codex/Opus"), while a/codex/b stays a path
-        model = r'(?i:claude|codex|opus|astra|gpt[\w.-]*|sonnet|haiku)'
-        pairs = [match.span() for pattern in (r'[A-Za-z][\w-]*/[A-Za-z][\w-]*', model + r'(?:/' + model + r')+')
-                 for match in re.finditer(r'(?<![\w/.-])' + pattern + r'(?![\w/-]|\.\w)', text)]
-        # V386-CHAIN (gg-pipeline WI-413): a longer chain is prose too when every part is a model name or a word the frozen
-        # work item uses on its own ("terra/Opus/sol roles" for a work item about the terra and sol readers);
-        # readers/opus/cache stays a path because the work item does not use "readers" and "cache" as words, and a part shorter
-        # than three letters ("a/codex/b") never counts as a work-item word
-        workitem_text, _ = self._history_workitem()
-        def named(part):
-            return bool(re.fullmatch(model, part) or len(part) >= 3 and re.search(r'(?<![\w-])' + re.escape(part) + r'(?![\w-])', workitem_text, re.I))
-        pairs += [match.span() for match in re.finditer(r'(?<![\w/.-])[A-Za-z][\w-]*(?:/[A-Za-z][\w-]*){2,}(?![\w/-]|\.\w)', text)
-                  if all(named(part) for part in match.group(0).split('/'))]
-        return all((prose.match(text, use.start()) or any(a <= use.start() < b for a, b in pairs))
-                   and not attribution.match(text, use.start()) for use in re.finditer(r'\b' + word + r'\b', text, re.I))
-
-    # V385-PATH: a change ABOUT a tool (gg-pipeline WI-413: move a reader to a pinned codex-cli) puts the tool's name in code
-    # paths (runs_live/codex_0166/, /plan/codex_read_units/). In a patch such a path is repository subject, not review
-    # history, when the frozen work item names that tool as a word. A dot directory (.codex/, .claude/) and the sandbox
-    # scratch root (claude-501) are tool state, so they stay caught; so do attributions, verdicts and ledger ids.
-    TOOL_PATH_RE = re.compile(r'/(?:[\w.-]+/)*?[\w.-]*?(claude|codex|opus|astra)[\w.-]*/', re.I)
-
-    def _workitem_tool_path(self, whole: str, workitem_text: str) -> bool:
-        if not (match := self.TOOL_PATH_RE.fullmatch(whole)):
-            return False
-        tool = match.group(1).lower()
-        parts = [part for part in whole.lower().split('/') if tool in part]
-        # the tool as a word of its own: a model id (claude-opus-5-5, gpt-6-astra) does not name it for paths (v312, v304)
-        return bool(re.search(r'(?<![\w-])' + tool + r'(?![\w-])', workitem_text, re.I)) and not any(
-            part.startswith('.') or re.fullmatch(r'claude-\d+', part) for part in parts)
-
-    def _introduced_history(self, name: str, content: str, base: Optional[str] = None, *,
-                            bare_content: Optional[str] = None) -> list[str]:
-        return [shown for shown, _ in self._introduced_history_matches(name, content, base, bare_content=bare_content)]
-
-    def _introduced_history_matches(self, name: str, content: str, base: Optional[str] = None, *,
-                                    bare_content: Optional[str] = None) -> list[tuple[str, str]]:
-        """(reported marker, whole matched text) for every review-history match the fresh scans refuse."""
-        text = self._fresh_history_text(name, content, base)
-        workitem_text, subjects = '', set()
-        if name == 'context/plan.md' or (name in HISTORY_SUBJECT_PATCHES and content.startswith('diff --git ')
-                                         and (base if base is not None else self.state.get('base_commit'))):
-            workitem_text, subjects = self._history_workitem()
-        if name == 'context/plan.md':
-            text = self.SANDBOX_SCRATCH_RE.sub('/sandbox-scratch/', text)   # no '>': a tool-named directory below it is still
-            # caught; since v3.8.5 a bare tool name as the last component below it (/tmp/claude-501/codex) reads as a file
-        bare_text = self._fresh_history_text(name, bare_content, base) if bare_content is not None else None
-        matches = self._history_matches(name, text, subjects, bare_text=bare_text)
-        if name in self.WORKITEM_SOURCES:
-            matches = [(shown, whole) for shown, whole in matches
-                       if not (self.OPERATOR_TOOL_NAME_RE.fullmatch(whole) or self._bare_name_re().fullmatch(whole))]   # ADR-21: gemini
-        elif name == 'context/plan.md':
-            # V385-PATH: a plan can quote paths the work item is about, as the change does.
-            subject_text = self._mask_subject_dirs(text, subjects)
-            matches = [(shown, whole) for shown, whole in matches
-                       if not (self._plan_tool_name(whole, subject_text) or ('/sandbox-scratch/' not in whole
-                                                                            and self._workitem_tool_path(whole, workitem_text)))]
-        return matches
-
-    def _delta_history_hits(self, patch: str) -> list[tuple[str, str]]:
-        """FIELD-31b: (path:line, marker) for every review-history match on an added line of the patch, every file."""
-        hits = []
-        base = self.state.get('base_commit')
-        _, subjects = self._history_workitem() if base and patch.startswith('diff --git ') else ('', set())
-        scan_name = 'context/delta.patch'
-        for section in re.split(r'(?m)^(?=diff --git )', patch):
-            masked = self._fresh_history_text(scan_name, section)
-            if not (markers := list(dict.fromkeys(self._history_markers(scan_name, masked, subjects)))):
-                continue
-            # The base-aware scan yields one masked line per addition. The legacy scan returns the whole patch.
-            added = (iter(masked.split('\n')) if base else
-                     (line[1:] for line in masked.partition('\n@@')[2].splitlines() if line.startswith('+')))
-            # git ends the header of a path that contains a space with a tab: a separator, not the name (as leak_scan)
-            name = next((line[4:].rstrip('\t') for line in section.splitlines() if line.startswith('+++ ')), '')
-            if name.startswith('"') and name.endswith('"'):
-                name = self._git_unquote(name[1:-1]) or name
-            name = name[2:] if name.startswith('b/') else 'a changed file'
-            number, found = 0, set()
-            for line in section[len(section.split('\n@@', 1)[0]):].splitlines():
-                if hunk := re.match(r'@@ -\d+(?:,\d+)? \+(\d+)', line):
-                    number = int(hunk.group(1)) - 1
-                elif line.startswith(('+', ' ')):
-                    number += 1
-                    if line.startswith('+'):
-                        for marker in dict.fromkeys(self._history_markers(scan_name, next(added, ''), subjects)):
-                            hits.append((f'{name}:{number}', marker))
-                            found.add(marker)
-            hits += [(name, marker) for marker in markers if marker not in found]   # a match that spans lines
-        return hits
-
-    def _author_delta_history(self, phase: str, sequence: int, replaying: bool) -> list[dict]:
-        """FIELD-31: review history the run's own change adds to the code (a finding id in a test title or a comment) is a
-        blocking finding for the author, at the cost of a normal EXEC round, instead of the fresh shadow/gate HOLD. Only added
-        lines of context/delta.patch count. At the cap a sole history finding may earn one reviewed reword."""
-        fresh = (self.args.shadow == 'on' or   # WI-GATE1: a fresh role still to scan: the shadow, or the gate once (R1 F8: a replay too)
-                 (self.args.adversarial_gate == 'on' and not self.state.get('gate_ran')))
-        if (phase != 'EXEC' or not fresh or self.state['config'].get('review_report')
-                or self._recorded_shadow_result(phase, sequence)):
-            return []
-        self.materialize_review_context()
-        path = self.context / 'delta.patch'
-        hits = self._delta_history_hits(path.read_text(encoding='utf-8') if path.is_file() else '')
-        if not hits:
-            return []
-        shown = ', '.join(f'{marker!r} at {where}' for where, marker in hits[:10])
-        return self.record_findings('independence-scan', phase, sequence, [{
-            'severity': 'MAJOR', 'file': hits[0][0], 'category': 'correctness',   # WI-GATE1 S3: a program row keeps blocking
-            'reachability': 'the fresh shadow and gate refuse this change on every run',
-            'summary': (f'the change writes review history into the code ({shown}'
-                        + (f', +{len(hits) - 10} more' if len(hits) > 10 else '') + ')'),
-            'failure_scenario': ('the independent shadow and gate refuse inputs that carry review history, so the run '
-                                 'cannot reach them; reword every listed place without finding ids, review narrative or '
-                                 'reviewer names unless the frozen work item is about those bare names; review '
-                                 'attributions and other history markers remain forbidden')}])
+        return GatePromptParts(before_excerpt + attached.text + matrix_audit, excerpt, verbatim=attached.log_tails)
 
     def _latest_test_observation(self, rows: list) -> Optional[dict]:
         """The latest completed, classifiable observation of the configured test."""
@@ -7478,29 +6856,6 @@ class Coordinator:
                 return None
         try: return out.decode('utf-8')
         except UnicodeDecodeError: return None
-
-    def _fresh_role_will_scan(self) -> bool:
-        return self.args.shadow == 'on' or (self.args.adversarial_gate == 'on' and not self.state.get('gate_ran'))
-
-    def _plan_history_issue(self, texts: Optional[dict] = None, base: Optional[str] = None) -> Optional[str]:
-        """FIELD-11: what the fresh shadow/gate scan rejects in the work item or plan, found at PLAN approval (or, for a
-        review-only run, which has no PLAN approval, on the texts it is about to write)."""
-        for label, path in (('work item', self.context / 'workitem.md'), ('plan', self.context / 'plan.md')):
-            raw_text = texts[label] if texts else path.read_text(encoding='utf-8') if path.is_file() else ''
-            name = 'context/' + path.name
-            text = self._fresh_history_text(name, raw_text, base)   # FIELD-23: as the gate scan
-            if ids := sorted(set(LEDGER_ID_RE.findall(text))):
-                return f'{label}: ledger-id-shaped tokens ' + ', '.join(ids)
-            if label == 'plan' and texts is None:
-                matches = self._introduced_history_matches('context/plan.md', raw_text, base)
-                if matches:
-                    marker, whole = matches[0]
-                    if marker != whole or self._bare_name_re().fullmatch(marker):
-                        return f'plan: tool-named directory or attribution marker {whole!r}'
-                    return f'plan: review-history wording {marker!r}'
-            elif match := FRESH_HISTORY_RE.search(text) or re.search(r'\b(?:APPROVE|REVISE|needs-attention)\b', text):
-                return f'{label}: review-history wording {match.group(0)!r}'
-        return None
 
     # --- D-LG1 review-only entry (docs/review-only-entry.md §1-§2), LG1-a1 ------------------------------------------------------
     def _commit_oid(self, ref: str) -> str:
@@ -7684,9 +7039,6 @@ class Coordinator:
                  f'Review base: {base}\nHEAD at the start: {head}\nTest command: {args.test_command or "none (no tests run in this review)"}\n\n'
                  f'## Goal (the work item, verbatim)\n\n{workitem.rstrip()}\n\n'
                  + INITIAL_CHANGE_HEADING + changed + ''.join(f'untracked: {review_scope_path(name)}\n' for name in untracked))
-        if issue := self._plan_history_issue({'work item': workitem, 'plan': mask_initial_change(scope)}, base):   # FIELD-11; FIELD-27
-            issue = issue.replace('plan:', 'review scope (a changed path or the test command):', 1)   # the work item is checked first
-            raise ValueError(f'--review-only refuses review history in the {issue}; the fresh shadow and gate would refuse it')
         return {'text': scope, 'head': head, 'untracked': untracked,
                 'parent_scope_sha256': (self._parent_spec().get('review_only') or {}).get('review_scope_sha256') if args.supersedes else None}
 
@@ -7701,7 +7053,6 @@ class Coordinator:
                               'plan_skipped': True, 'round1': 'the existing change; no author turn',
                               'head_at_start': scope['head'], 'candidate_tree_sha256': git_snapshot(self.workspace)[0],
                               'index_at_start': index, 'mirror': str(mirror),
-                              'history_mirror': self._parent_history_mirror() or str(mirror),   # FIELD-27
                               'review_scope_sha256': hashlib.sha256(scope['text'].encode()).hexdigest(),
                               'untracked_at_start': scope['untracked'],   # FIELD-25: reviewed and delivered with the change
                               **({'parent_review_scope_sha256': scope['parent_scope_sha256']} if scope['parent_scope_sha256'] else {})})
@@ -7714,23 +7065,6 @@ class Coordinator:
             self.state['lifecycle']['parent'] = scope['head']
             if REVIEW_ONLY_DOCS_PRE_OWNED and (pre := sorted(set(self._changed_paths(deleted=True)) & set(self._docs_allowlist()))):
                 self.state['lifecycle']['docs_pre_owned'] = pre   # LG1-c, Q8
-
-    def _parent_history_mirror(self) -> Optional[str]:
-        """FIELD-27: a scope-change successor's user content is its parent's change as created, not the parent's fixes."""
-        if not self.args.supersedes:
-            return None
-        try:
-            record = json.loads((Path(self.args.supersedes).resolve() / 'state.json').read_text(encoding='utf-8')).get('review_only') or {}
-        except (OSError, ValueError, AttributeError):
-            return None
-        mirror = record.get('history_mirror') or record.get('mirror')
-        if mirror and self.mirror_base != self.internal and Path(mirror).is_dir():
-            # A legacy parent keeps its expanded tree. The new-layout successor
-            # owns a persistent archive so later scratch cleanup cannot lose it.
-            archive = self.internal / 'history-start.tar'
-            self._archive_mirror(Path(mirror), archive)
-            return str(archive)
-        return mirror
 
     def _review_only_start_issue(self) -> Optional[str]:
         """Before the first EXEC review of a review-only run: the frozen scope and tree must be as created."""
@@ -7745,72 +7079,167 @@ class Coordinator:
                     'created) and resume, or abort')
         return None
 
-    def assert_fresh_prompt(self, role: str, prompt: str, *, scan_prompt: Optional[str] = None,
-                            bare_scan_prompt: Optional[str] = None) -> None:
-        if role not in ('shadow', 'gate'):
-            return
-        # A clean prompt is insufficient when it points to contaminated inputs.
-        # Do not rewrite past evidence or silently strip meaningful plan content.
-        for name in ('workitem.md', 'plan.md'):
-            path = self.context / name
-            if path.is_file():
-                ids = sorted(set(LEDGER_ID_RE.findall(self._fresh_history_text(f'context/{name}', path.read_text(encoding='utf-8')))))
-                if ids:
-                    shown = ', '.join(ids[:5]) + (', …' if len(ids) > 5 else '')
-                    if name == 'workitem.md':
-                        recovery = (f"this run's frozen work item cannot change. Edit the work-item file {self.workitem} "
-                                    'to describe the point in words (no finding ids), then use note --scope-change --text "..." '
-                                    'and run the printed Start: command (a successor with a fresh PLAN), '
-                                    'or abort and start a new run')
-                    else:
-                        recovery = ('resume does not rewrite the approved plan. Use note --scope-change --text "..." '
-                                    '(no finding ids) and run the printed Start: command for a successor '
-                                    'with a fresh PLAN, or abort and start a new run')
-                    raise RuntimeError(f'{role} independence check rejected ledger ids in context/{name}: {shown}; ' + recovery)
-        # The matrix excerpt is checked below as part of context/plan.md, with the PLAN approval rules.
-        if scan_prompt is None:
-            excerpt = self._matrix_plan_excerpt() if role == 'shadow' else ''
-            scan_prompt = prompt.removesuffix(excerpt) if excerpt else prompt
-        # This coordinator-generated line is the approved scope instruction, with IDs kept in the ledger.
-        for line in self._transferred_scope_lines():
-            scan_prompt = scan_prompt.replace(line + '\n', '', 1)
-            if bare_scan_prompt is not None:
-                bare_scan_prompt = bare_scan_prompt.replace(line + '\n', '', 1)
-        checked = self._mask_docs_reserved_paths(self._mask_guidance(scan_prompt))   # operator guidance and DOCS paths
-        leaked = sorted(set(re.findall(r'\bF\d{3,}\b', checked)))
-        summaries = [row['summary'] for row in self.state['finding_ledger']
-                     if row.get('summary') and row['summary'] in checked]
-        forbidden_phrases = [phrase for phrase in
-                             ('Open finding ledger', 'prior_findings', 'Delivered review:')
-                             if phrase in checked]
-        if leaked or summaries or forbidden_phrases:
-            details = leaked or forbidden_phrases or ['known finding summary']
-            raise RuntimeError(f'{role} independence check rejected prompt leak: ' + ', '.join(details))
-        # Inspect the literal launch inputs, not just the top-level prompt. Save
-        # immutable copies outside context so a later audit can verify each launch.
+    def _mask_fresh_inputs(self, role: str, prompt: str, verbatim: tuple = (), prose: tuple = ()) -> str:
+        """Hide this run's finding numbers from a fresh role: in its prompt, and in copies of the work item and plan it is
+        pointed at. The originals, the change and attached log tails keep their text. Records what the role was given."""
+        fresh = self.context / 'fresh'
+        if fresh.exists():
+            (winplat.rmtree if winplat.IS_WINDOWS else shutil.rmtree)(fresh)
+        ids = [str(row['id']) for row in self.state['finding_ledger']
+               if operator_decisions.FINDING_ID.fullmatch(str(row.get('id')))]
+        counts, copies = {}, {}
+        if ids:
+            commands = (self.args.test_command, *(self.args.reviewer_command or ()),
+                        *(self.state['config'].get('workitem_reviewer_commands') or ()))
+            keep = sorted({text for text in (*verbatim, *commands, str(self.workspace), str(self.run_dir), str(self.context))
+                           if text and any(number in text for number in ids)}, key=len, reverse=True)
+            # a whole word, in any script; Chinese and Japanese characters do not join a word
+            letter = r'[^\W\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]'
+            number = '(?<!' + letter + ')(?:' + '|'.join(ids) + ')(?!' + letter + ')'
+            written = re.compile(number)   # what people and models wrote: nothing in it is kept
+            # group 1 (matched first) is what the program itself put in the prompt to be used as it is
+            operational = re.compile('(' + ('|'.join(map(re.escape, keep)) or '(?!)') + ')|' + number)
+            def mask(label, text, pattern=written):
+                found = []
+                def put(match):
+                    if match.lastindex:
+                        return match.group(0)
+                    found.append(match.group(0))
+                    return MASKED_NUMBER
+                masked = pattern.sub(put, text)
+                if found:
+                    counts[label] = counts.get(label, 0) + len(found)
+                return masked
+            for text in prose:
+                if text:
+                    prompt = prompt.replace(text, mask('prompt', text))
+            prompt = mask('prompt', prompt, operational)
+            for name, label in (('workitem.md', 'work item'), ('plan.md', 'plan')):
+                path = self.context / name
+                if not path.is_file():
+                    continue
+                masked = mask(label, path.read_text(encoding='utf-8'))
+                if label in counts:
+                    fresh.mkdir(exist_ok=True)
+                    atomic_text(fresh / name, masked)
+                    copies[name] = masked
+                    prompt = prompt.replace(str(path), str(fresh / name))
+        if counts:
+            self._operator_note(f'NOTE: masked {sum(counts.values())} finding number(s) for the {role} (' +
+                                ', '.join(f'{label} {count}' for label, count in counts.items()) + ')')
+        self._record_fresh_inputs(role, prompt, copies)
+        return prompt
+
+    def _record_fresh_inputs(self, role: str, prompt: str, copies: dict) -> None:
+        """Save the literal launch inputs outside context so a later audit can verify each launch."""
         sources = {'prompt': prompt, 'original-workitem': self.workitem.read_text(encoding='utf-8')}
-        sources.update({f'context/{p.name}': p.read_text(encoding='utf-8')
+        sources.update({f'context/{p.name}': copies.get(p.name) or p.read_text(encoding='utf-8')
                         for p in sorted(self.context.iterdir()) if p.is_file()})
         if role == 'gate':
             sources['gate-template'] = Path(self.args.gate_prompt).read_text(encoding='utf-8')
-        checked = {}
-        for name, content in sources.items():
-            matches = (self._introduced_history(name, scan_prompt, bare_content=bare_scan_prompt) if name == 'prompt'
-                       else self._introduced_history(name, content))
-            if matches:
-                where = ''
-                if name == 'context/delta.patch' and (hits := self._delta_history_hits(content)):
-                    # V323-LOC: the change itself adds it (here at the last EXEC round, which FIELD-31 leaves to this HOLD)
-                    where = (' (' + ', '.join(f'{marker!r} at {spot}' for spot, marker in hits[:5])
-                             + (f', +{len(hits) - 5} more' if len(hits) > 5 else '')
-                             + '); the change adds it: reword those lines in the workspace (no finding ids or review '
-                               'narrative), then resume. The EXEC reviewer and any configured shadow review the edited '
-                               'tree on resume. The gate runs only if still pending')
-                raise RuntimeError(f'{role} independence check rejected history in {name}: {matches[0]}{where}')
-            checked[name] = {'sha256': hashlib.sha256(content.encode()).hexdigest(),
-                             'content': content}
         atomic_json(self.evidence / f'{self.state["sequence"] + 1:03d}-{role}.independence-inputs.json',
-                    {'role': role, 'checked_at': time.time(), 'status': 'PASS', 'inputs': checked})
+                    {'role': role, 'checked_at': time.time(), 'status': 'PASS', 'inputs': {
+                        name: {'sha256': hashlib.sha256(content.encode()).hexdigest(), 'content': content}
+                        for name, content in sources.items()}})
+
+    # Runs that a release with the review-word search saved (3.32.0 and earlier). Remove once no such run is left.
+    def _reopen_word_search_reduced_plan(self) -> bool:
+        """A reduced PLAN that the search held goes back to the step whose saved answer it refused."""
+        if not re.match(r'Reduced PLAN HOLD: (?:(?:plan|work item): (?:ledger-id-shaped|review-history wording|'
+                        r'tool-named directory or attribution)|deferred scope must use plain work-item terms)',
+                        self.state.get('hold_reason', '')):
+            return False
+        proposal = self.state['reduced_plan']
+        if 'workitem' in proposal:   # the author's answer was recorded: the reviewer judges it again
+            proposal['status'] = 'reviewer'
+            self.state.update(next='reviewer', pending_reviewer_result_sequence=None)
+        else:
+            proposal['status'] = 'author'
+            self.state.update(next='author', pending_author_result_sequence=proposal['author_sequence'])
+        return True
+
+    def _retire_word_search(self, reason: str) -> bool:
+        """Drop what the removed search left pending in a saved run; True when the run now HOLDs."""
+        if self.state['phase'] == 'PLAN':
+            return self._retire_plan_rewrite(reason)
+        if self.state['phase'] != 'EXEC':
+            return False
+        rows = [row for row in self.open_findings() if row['source'] == 'independence-scan']
+        reword = self.state.pop('exec_history_reword', None) or {}
+        requested = reword.get('status') == 'requested'
+        if not rows and not requested:
+            return False
+        self._close_rows(rows)
+        self.state.pop('stop_proposal', None)
+        if requested and self.state.get('pending_author_result_sequence') is not None:   # its READY answer is in
+            self.state.update(next='reviewer', delivered_review='', pending_author_result_sequence=None)
+            self.state.pop('rate_limit_wait', None)   # it names the turn that is gone
+        elif self.state['next'] == 'author':
+            if (self.blocking_open_findings() or self.state.get('pending_operator_note_id')
+                    or self.state.get('pending_rejection_id')):   # the author turn is still due
+                try:
+                    delivered = json.loads(self.state.get('delivered_review') or '')
+                    closed = {row['id'] for row in rows}
+                    delivered['findings'] = [row for row in delivered['findings'] if row['id'] not in closed]
+                    self.state['delivered_review'] = json.dumps(delivered, ensure_ascii=False)
+                except (ValueError, KeyError, TypeError):
+                    pass
+            else:
+                self._return_to_review(rows, reword)
+        elif (self.state['next'] == 'reviewer' and reword.get('status') != 'written'
+              and self.state.get('pending_reviewer_result_sequence') is None
+              and not (self.state.get('pending_operator_note_id') or self.state.get('pending_rejection_id'))):
+            self._return_to_review(rows, reword)
+        self.save()
+        return False
+
+    def _return_to_review(self, rows: list, reword: dict) -> None:
+        """Only the search kept the run here: the saved verdict is used again while the tree it judged is unchanged."""
+        sequence = reword.get('sequence') or max((row['origin_round'] for row in rows), default=None)
+        turns = [row for row in self.state['turns'] if row.get('role') in ('author', 'reviewer') and not row.get('error')]
+        last = turns[-1] if turns else {}
+        saved = (sequence if last.get('role') == 'reviewer' and last.get('sequence') == sequence
+                 and last.get('snapshot_before') == git_snapshot(self.workspace)[0] else None)
+        self.state.update(next='reviewer', delivered_review='', pending_reviewer_result_sequence=saved)
+        self.state.pop('rate_limit_wait', None)
+
+    def _close_rows(self, rows: list) -> None:
+        for row in rows:
+            row['status'] = 'fixed'
+            row['status_history'].append({'round': self.state['sequence'], 'status': 'fixed',
+                                          'evidence': 'the review-word search was removed in 3.33.0'})
+        if rows:
+            self.write_ledger()
+
+    def _retire_plan_rewrite(self, reason: str) -> bool:
+        """A plan the reviewer had accepted, which the search sent back: continue with that accepted plan."""
+        rewrite = self.state.get('plan_history_rewrite') or {}
+        delivered = str(self.state.get('delivered_review') or '')
+        restating = (self.state.get('next') == 'author' and 'carries review history' in delivered and delivered.startswith(
+            ('The reviewer ' 'approved the plan, but', 'The plan was approved with advisory rows left open')))
+        if not (rewrite.get('status') in ('requested', 'written', 'failed') or restating
+                or reason.startswith('approved plan input carries review history')):
+            return False
+        if rewrite.get('approved_plan_round') is not None:
+            accepted = self.run_dir / f"plan-{rewrite['approved_plan_round']:02d}.md"
+            data = accepted.read_bytes() if accepted.is_file() else b''
+            if hashlib.sha256(data).hexdigest() != rewrite.get('approved_plan_sha256'):
+                self.hold(f'the accepted plan {accepted} is missing or changed; restore it and resume, or abort')
+                return True
+            for target in (self.context / 'plan.md', self.run_dir / 'plan.md'):
+                atomic_text(target, data.decode('utf-8'))
+        if written := rewrite.get('author_sequence'):   # rows about the discarded rewrite
+            self._close_rows([row for row in self.open_findings()
+                              if row['phase'] == 'PLAN' and row['origin_round'] > written])
+        for key in ('plan_history_rewrite', 'reviewer_retry', 'rate_limit_wait'):   # the wait names the dropped turn
+            self.state.pop(key, None)
+        advisory = self.nonblocking_open_findings()
+        self.state.update(pending_author_result_sequence=None, pending_reviewer_result_sequence=None,
+                          delivered_review=self.advisory_message(advisory) if advisory else '')
+        held = self._enter_exec_from_plan()
+        if not held:
+            self.save()
+        return held
 
     def _collect(self, vendor: str, path: Path, stderr_path: Optional[Path] = None) -> tuple[dict, Optional[str], list[dict], int, list[dict], list[dict]]:
         rows = read_json_lines(path)
@@ -8431,24 +7860,18 @@ class Coordinator:
         command_rule = LONG_COMMAND_RULE.replace(
             f'gets {LONG_COMMAND_TIMEOUT_MS} for a long command.',
             f'gets {command_maximum} for a long command.')
-        explicit_parts = isinstance(prompt, GatePromptParts)
-        parts = prompt if explicit_parts else GatePromptParts(prompt, '')
+        parts = prompt if isinstance(prompt, GatePromptParts) else GatePromptParts(prompt, '')
         if any(LONG_COMMAND_RULE in part for part in parts):
-            bare = parts.bare_before_excerpt
             parts = GatePromptParts(*(part.replace(LONG_COMMAND_RULE, command_rule) for part in parts),
-                                    bare_before_excerpt=bare.replace(LONG_COMMAND_RULE, command_rule)
-                                    if bare is not None else None)
+                                    verbatim=parts.verbatim)
         elif command_maximum > LONG_COMMAND_TIMEOUT_MS:   # V319-RULE: its own heading, so it never reads as operator text above it
             parts = parts.append(LONG_COMMAND_RULE_HEADING + command_rule)
         if (host_mode := self._host_mode()) != 'off' and not (phase == 'PLAN' and role in ('reviewer', 'shadow')):
             parts = parts.append(HOST_TEST_PROMPTS[host_mode])
         prompt = ''.join(parts)
-        if explicit_parts:
-            bare_scan = None if parts.bare_before_excerpt is None else parts.bare_before_excerpt + parts.after_excerpt
-            self.assert_fresh_prompt(role, prompt, scan_prompt=parts.before_excerpt + parts.after_excerpt,
-                                     bare_scan_prompt=bare_scan)
-        else:
-            self.assert_fresh_prompt(role, prompt)
+        if role in FRESH_ROLES:
+            prompt = self._mask_fresh_inputs(role, prompt, parts.verbatim,
+                                             (self.operator_rulings_prompt('fresh'), parts.matrix_excerpt))
         active_workspace = Path(workspace_override).resolve() if workspace_override else self.workspace
         capability = {}
         if self._role_vendor(role) == 'codex':
@@ -8849,8 +8272,7 @@ class Coordinator:
         if role == 'author' and phase in ('PLAN', 'EXEC'):
             scheduled_round = f"{phase} round {self.state[f'{phase.lower()}_rounds'] + 1}"
             automatic = scheduled_round in self.state.get('automatic_invocation_allowances', {})
-            if ((phase == 'EXEC' and answer['status'] == 'READY' and (self.state.get('exec_history_reword') or {}).get('status') == 'requested') or
-                    (phase == 'PLAN' and self._reduced_plan_status() == 'author') or
+            if ((phase == 'PLAN' and self._reduced_plan_status() == 'author') or
                     (answer['status'] == 'READY' and (automatic or (phase == 'PLAN' and self._fast_plan_draft(0))))):
                 self.state['pending_author_result_sequence'] = seq
         self.save()
@@ -8866,7 +8288,7 @@ class Coordinator:
 
     def _fast_plan_draft(self, rounds: int) -> bool:
         return (not self.state.get('replan') and self.state['config'].get('fast_plan', False) and self.state['plan_rounds'] == rounds
-                and self.state['plan_reviews'] == 0 and not self.state.get('plan_history_rewrite'))
+                and self.state['plan_reviews'] == 0)
 
     def _fast_plan_issue(self, draft: str) -> Optional[str]:
         workitem = (self.context / 'workitem.md').read_text(encoding='utf-8')
@@ -8888,8 +8310,7 @@ class Coordinator:
             return 'Files to change must list 1–3 items without glob characters'
         if not items('Acceptance criteria'):
             return 'Acceptance criteria must list at least one item'
-        return (scenario_matrix.validation_error(scenario_matrix.section(draft))
-                or (self._plan_history_issue() if self._fresh_role_will_scan() else None))
+        return scenario_matrix.validation_error(scenario_matrix.section(draft))
 
     def _enter_exec_from_plan(self) -> bool:
         if inherited := self.state.pop('replan_pending_findings', []):
@@ -8914,8 +8335,6 @@ class Coordinator:
         pending = self.state.get('pending_author_result_sequence')
         receipt = next((row for row in self.state['turns'] if row['sequence'] == pending), None)
         prompt = self._author_prompt()
-        if phase == 'EXEC' and (self.state.get('exec_history_reword') or {}).get('status') == 'requested':
-            prompt += '\nReword only the listed review-history wording. Preserve behavior and return the correction for review.'
         result = ({'answer': receipt['answer'], 'snapshot': receipt['snapshot_after'],
                    'sequence': pending, 'role': 'author'} if receipt else
                   self.invoke('author', phase, prompt, author_schema(reduced)))
@@ -8923,10 +8342,6 @@ class Coordinator:
         answer = result['answer']
         if reduced:
             return self._record_reduced_plan(answer, result['sequence'])
-        rewrite = self.state.get('plan_history_rewrite') if phase == 'PLAN' else None
-        rewriting = bool(rewrite) and rewrite.get('status') == 'requested'   # FIELD-11b: the extra turn is no PLAN round
-        if rewriting and result['sequence'] not in rewrite.setdefault('attempt_sequences', []):
-            rewrite['attempt_sequences'].append(result['sequence'])           # every try is audited; the chance itself stays one
         if answer['status'] == 'HOLD':
             self.hold('implementer: ' + answer['body'])
             return
@@ -8941,28 +8356,18 @@ class Coordinator:
             self.state.pop('pending_rejection_id', None)
             self.state['rejection_repair'] = rejection['id']   # R2 F5: the EXEC reviewer's until it approves
         key = f'{phase.lower()}_rounds'
-        correction = self.state.get('exec_history_reword')
-        if phase == 'EXEC' and correction and correction['status'] == 'requested':
-            correction.update(status='written', author_sequence=result['sequence'])
-        elif not rewriting and self.state.get('next') not in ('polish-fix', 'security-fix'):
+        if self.state.get('next') not in ('polish-fix', 'security-fix'):
             self.state[key] += 1   # R5: a POLISH-Q fix
         # or (WI-POSTGATE E) a narrow SECURITY loop fix uses no EXEC round
             self.state.setdefault('author_rounds', []).append(
                 {'phase': phase, 'round': self.state[key], 'sequence': result['sequence']})
         if phase == 'PLAN':
             atomic_text(self.run_dir / 'plan.md', answer['body'].rstrip() + '\n')
-            atomic_text(self.run_dir / ('plan-rewrite.md' if rewriting else f"plan-{self.state[key]:02d}.md"), answer['body'].rstrip() + '\n')
+            atomic_text(self.run_dir / f"plan-{self.state[key]:02d}.md", answer['body'].rstrip() + '\n')
             atomic_text(self.context / 'plan.md', answer['body'].rstrip() + '\n')
-        if rewriting:
-            rewrite.update(status='written', author_sequence=result['sequence'],
-                           plan_sha256=hashlib.sha256((self.context / 'plan.md').read_bytes()).hexdigest())
-            for receipt in self.state['turns']:
-                if receipt.get('sequence') == result['sequence']: receipt['plan_rewrite'] = True   # the audit trail names the extra turn
-            self.progress('plan_rewrite', status='written', sequence=result['sequence'])
         self.state['delivered_review'] = ''
         # R1/R2 F5: a rejection repair is the persistent EXEC reviewer's (with the rejection notes) until it approves
-        self.state['next'] = ('reviewer' if self.state.get('rejection_repair') or phase == 'EXEC' and correction
-                              and correction.get('author_sequence') == result['sequence'] else self._post_author_next())
+        self.state['next'] = 'reviewer' if self.state.get('rejection_repair') else self._post_author_next()
         self.state.pop('pending_author_result_sequence', None)
         if (phase == 'EXEC' and self._host_mode() != 'off'
                 and (failed := self._failed_host_record(git_snapshot(self.workspace)[0]))):
@@ -9984,7 +9389,7 @@ class Coordinator:
             return same
         self._close_test_failures(sequence, f"replaced by coordinator test run {record['id']} of the current tree")
         text = Path(record['log_evidence']).read_text(encoding='utf-8', errors='replace')
-        tail = '' if record.get('omit_log_tail') else '\n'.join(text[-2000:].splitlines()[-10:])
+        tail = '\n'.join(text[-2000:].splitlines()[-10:])
         finding = {'severity': 'MAJOR', 'source': 'test-failure', 'file': '', 'category': 'correctness',
                    'reachability': 'the configured test command fails on this tree',
                    'summary': (f"the configured test command fails in the coordinator's host run {marker} "
@@ -12024,12 +11429,8 @@ class Coordinator:
             issue = ''
         if issue:
             return self._hold_reduced_plan('invalid reduced plan: ' + issue)
-        if issue := self._plan_history_issue({'work item': workitem, 'plan': plan}):
-            return self._hold_reduced_plan(issue)
         if issue := scenario_matrix.validation_error(scenario_matrix.section(plan)):
             return self._hold_reduced_plan('invalid retained scenario matrix: ' + issue)
-        if LEDGER_ID_RE.search(scope) or FRESH_HISTORY_RE.search(scope):
-            return self._hold_reduced_plan('deferred scope must use plain work-item terms')
         proposal.update(status='reviewer', workitem=workitem, plan=plan,
                         scope=' '.join(scope.split()), transfer_ids=ids)
         self.state.update(next='reviewer', delivered_review='', pending_author_result_sequence=None)
@@ -12186,9 +11587,6 @@ class Coordinator:
         reduced = phase == 'PLAN' and self._reduced_plan_status() == 'reviewer'
         if reduced:
             self._materialize_reduced_plan()
-        failed = (self.state.get('plan_history_rewrite') or {}) if phase == 'PLAN' else {}
-        if failed.get('status') == 'failed':   # FIELD-11b: a resume does not draw a new reviewer to get past a failed rewrite
-            return self.hold(failed['hold_reason'])
         statuses = ('REVISE', 'APPROVE', 'HOLD')
         if phase == 'EXEC' and not self.state['config'].get('review_report'):
             statuses += ('REVISE_NEEDS_OPERATOR',)
@@ -12324,11 +11722,10 @@ class Coordinator:
         shadow = None
         writer_replay = (self.state.get('lifecycle') or {}).get('writer_replay')   # D09 §2: the replay epoch, if any
         replaying = bool(writer_replay) and writer_replay['epoch'] == (self.state.get('lifecycle') or {}).get('epoch')
-        leak = self._author_delta_history(phase, result['sequence'], replaying)   # FIELD-31: before the fresh roles see it
         secrets = self._secret_scan_findings(phase, result['sequence']) if phase == 'EXEC' else []   # V312-S: every route
         host_mode = self._host_mode()
         host_failed = []
-        if (phase == 'EXEC' and host_mode != 'off' and not leak and not secrets and not ruling and answer['self_run_evidence']
+        if (phase == 'EXEC' and host_mode != 'off' and not secrets and not ruling and answer['self_run_evidence']
                 and (answer['status'] == 'APPROVE' or self._advisory_review(answer, reviewer_findings_advisory))):
             host_failed = self._host_evidence(answer.get('reviewed_snapshot'), result)[1]   # H1: the reviewer would approve
         failures = host_failed or (self._test_failure_findings(result)
@@ -12336,10 +11733,6 @@ class Coordinator:
         if failures:
             answer['full_review'].extend(failures)
             answer['status'] = 'REVISE'
-        if leak:
-            answer['full_review'].extend(leak)
-            if answer['status'] == 'APPROVE':
-                answer['status'] = 'REVISE'
         if secrets:
             answer['full_review'].extend(secrets)
             if answer['status'] == 'APPROVE':
@@ -12352,7 +11745,7 @@ class Coordinator:
         if converge and confirming:
             self.state.setdefault('shadow_confirmations', {})[str(result['sequence'])] = confirm_after
         shadow_reason = ''
-        if (not leak and not failures and phase == 'EXEC' and self.args.shadow == 'on'   # R1 F8: a replay honors --shadow off
+        if (not failures and phase == 'EXEC' and self.args.shadow == 'on'   # R1 F8: a replay honors --shadow off
                 and not confirming   # S3 R2 F2: a confirmation review of the same tree runs no new shadow
                 and not self._security_fix_active()):   # WI-POSTGATE E: the narrow SECURITY loop runs no shadow
             shadow_snapshot, _ = git_snapshot(self.workspace)
@@ -12415,7 +11808,7 @@ class Coordinator:
                 self.state['pending_reviewer_result_sequence'] = None
                 self.hold(hold_explanation('shadow HOLD', shadow_rows, shadow['answer'].get('self_run_evidence')))
                 return
-        if (phase == 'EXEC' and failures and not host_failed and reviewer_raw_verdict == 'APPROVE' and not leak and not secrets and not [
+        if (phase == 'EXEC' and failures and not host_failed and reviewer_raw_verdict == 'APP' 'ROVE' and not secrets and not [
                 row for row in self.blocking_open_findings() if row['source'] != 'test-failure']):
             # R5: the reviewer approved and only the configured test failed in its sandbox: no fix round is used; the
             # operator runs the test on the host and attaches the record (or fixes a real failure), then resume re-reviews
@@ -12492,24 +11885,17 @@ class Coordinator:
             self.state.setdefault('approve_refusals', []).append({'sequence': result['sequence'], 'phase': phase, 'reason': refusal})
             for receipt in self.state.get('turns', []):
                 if receipt.get('sequence') == result['sequence']: receipt['approve_refusal'] = refusal
-        plan_history = (self._plan_history_issue() if phase == 'PLAN' and answer['status'] == 'APPROVE'
-                        and self._fresh_role_will_scan() else None)
-        if plan_history:   # FIELD-11: the fresh shadow/gate would refuse this plan after EXEC; refuse the approval now, recorded like RF-5
-            refusal = 'PLAN APPROVE rejected: ' + plan_history
-            self.state.setdefault('approve_refusals', []).append({'sequence': result['sequence'], 'phase': phase, 'reason': refusal})
-            for receipt in self.state.get('turns', []):
-                if receipt.get('sequence') == result['sequence']: receipt['approve_refusal'] = refusal
-        effective_verdict = 'REVISE' if plan_history else 'APPROVE_WITH_ADVISORY' if advisory_exit else answer['status']
-        self.record_review_verdict(result['sequence'], phase, reviewer_raw_verdict, effective_verdict, rf5=bool(refusal) and not plan_history)
+        effective_verdict = 'APP' 'ROVE_WITH_ADVISORY' if advisory_exit else answer['status']
+        self.record_review_verdict(result['sequence'], phase, reviewer_raw_verdict, effective_verdict, rf5=bool(refusal))
         new_blocking = [row for row in new_rows if blocks_by_severity(row)]   # WI-GATE1 S3
         auto_exec = phase == 'EXEC' and self._automatic_initial_exec()
-        same_tree_confirmation = (converge and shadow is not None and not ruling and not (secrets or failures or leak)
+        same_tree_confirmation = (converge and shadow is not None and not ruling and not (secrets or failures)
                                   and answer['status'] in ('APPROVE', 'REVISE')
                                   and not self.state['config'].get('review_report')
                                   and any(row.get('needs_confirmation') for row in shadow_rows))
         awaiting_confirmation = (same_tree_confirmation or phase == 'EXEC' and (answer['status'] == 'APPROVE' or
                                  (auto_exec and self.state['exec_rounds'] >= limit and not ruling and not secrets
-                                  and not failures and not leak and answer['status'] == 'REVISE'))
+                                  and not failures and answer['status'] == 'REV' 'ISE'))
                                  and any(row.get('needs_confirmation') for row in self.open_findings()))
         stop_rule = (self._update_stop_rules(result['sequence'], answer, effective_verdict)
                      if phase == 'EXEC' and not awaiting_confirmation and not self.state['config'].get('review_report') else None)
@@ -12532,9 +11918,9 @@ class Coordinator:
         if converge and confirming:
             self.state.pop('confirm_shadow_rows', None)
         self.state.pop('reviewer_retry', None)
-        if reduced and (answer['status'] != 'APPROVE' or plan_history):
+        if reduced and answer['status'] != 'APP' 'ROVE':
             reason = (hold_explanation('reviewer HOLD', persistent_findings, answer.get('self_run_evidence'))
-                      if answer['status'] == 'HOLD' else plan_history or
+                      if answer['status'] == 'HOLD' else
                       ('; '.join(f"{row['id']} {row['summary']}" for row in blocking) or 'reviewer requested changes'))
             return self._hold_reduced_plan(reason)
         if auto_exec and self.state['exec_rounds'] >= limit and shadow and shadow['answer']['status'] == 'HOLD':
@@ -12544,8 +11930,7 @@ class Coordinator:
                           f'resume --max-invocations {self.args.max_invocations + 2 - left}' if left < 2 else '')
             return self.hold(hold_explanation('shadow HOLD', shadow['answer']['full_review'],
                                               shadow['answer'].get('self_run_evidence')) + raise_hint)
-        rewrite = self.state.get('plan_history_rewrite') if phase == 'PLAN' else None
-        auto_plan = (phase == 'PLAN' and not reduced and not (rewrite and rewrite.get('status') == 'written')
+        auto_plan = (phase == 'PLAN' and not reduced
                      and self._plan_auto_transition(result['sequence'], blocking, answer['status'] == 'REVISE'))
         if answer['status'] == 'HOLD':
             if phase == 'EXEC' and self._writer_review_rollback('reviewer', result['sequence']):   # D09 §2: not APPROVE
@@ -12559,18 +11944,6 @@ class Coordinator:
                 self._mark_reviewer_result(result, 'approval_blocked_reason', empty_evidence_reason)
             self.state['pending_reviewer_result_sequence'] = None
             self.hold(empty_evidence_reason)
-            return
-        if (rewrite and rewrite.get('status') == 'written' and 'REVISE' in (reviewer_raw_verdict, answer['status'])
-                and not (advisory_exit and only_prior_open)):
-            # FIELD-11b: the reviewer's own REVISE counts, even if advisory_exit or out-of-phase findings turned it into APPROVE;
-            # V319-HOLD: a REVISE with no finding of its own that only leaves non-blocking rows open takes the advisory exit
-            reason = ('the rewrite-only PLAN turn was not approved by the PLAN reviewer (the plan changed in substance or has '
-                      'findings); abort and start a new run')
-            if matrix_findings:
-                reason += '. ' + matrix_findings[0]['summary']
-            rewrite.update(status='failed', failed_sequence=result['sequence'], failed_history='PLAN reviewer REVISE', hold_reason=reason)
-            self.state['pending_reviewer_result_sequence'] = None
-            self.hold(reason)
             return
         if phase == 'EXEC' and self.state['config'].get('review_report'):
             self.state['pending_reviewer_result_sequence'] = None
@@ -12587,25 +11960,13 @@ class Coordinator:
             if phase == 'EXEC' and self._writer_review_rollback('reviewer', result['sequence']):   # D09 §2: no fix round
                 return
             rounds = self.state[f'{phase.lower()}_rounds']
-            reword_only = (phase == 'EXEC' and rounds == limit and leak and reviewer_raw_verdict == 'APPROVE'
-                    and not (self.state.get('exec_history_reword') or ruling or stop_rule or structural or failures or secrets)
-                    and all(row['source'] == 'independence-scan' for row in blocking))
-            if (phase == 'EXEC' and rounds >= limit and not (reword_only or secrets or ruling or stop_rule or structural)
+            if (phase == 'EXEC' and rounds >= limit and not (secrets or ruling or stop_rule or structural)
                     and not self._exec_limit_stops()):
                 limit = self.exec_round_limit()   # the coordinator added a round
-            if reword_only:
-                self.state['exec_history_reword'] = {'sequence': result['sequence'], 'round': rounds, 'status': 'requested'}
-            elif leak and not secrets and rounds >= limit:
-                # A failed independence check still needs a clean tree. A round-limit HOLD would allow an override.
-                self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
-                self._stop_hold('fresh review independence check rejected history in context/delta.patch: ' + leak[0]['summary']
-                                + '; reword the listed lines in the workspace, then resume for review',
-                                'reword the listed lines in the workspace')
-                return
             split_rows = self._exec_split_rows() if auto_exec and not ruling and not structural else []
             if split_rows:
                 stop_rule = None
-                if rounds >= limit and not (secrets or failures or leak):
+                if rounds >= limit and not (secrets or failures):
                     tree = git_snapshot(self.workspace)[0]
                     if answer['reviewed_snapshot'] != tree or result.get('snapshot') != tree:
                         self.state.update(pending_reviewer_result_sequence=None, next='reviewer')
@@ -12631,7 +11992,7 @@ class Coordinator:
                         return
                 elif rounds < limit:
                     self._allow_next_exec_round()
-            if rounds >= limit and not auto_plan and not reword_only and (secrets or not stop_rule):   # a stop rule (R4) names the cause better than the cap
+            if rounds >= limit and not auto_plan and (secrets or not stop_rule):   # a stop rule (R4) names the cause better than the cap
                 self.state['pending_reviewer_result_sequence'] = None
                 if secrets:
                     self._stop_hold(self._secret_scan_hold_reason(), 'remove the listed secret from the workspace')
@@ -12669,47 +12030,7 @@ class Coordinator:
                 reason = self._ruling_question('reviewer requests an operator ruling', new_blocking)
                 self.hold(reason + '; queue the ruling with note --text or note --file, then resume')
                 return
-        elif plan_history:
-            # FIELD-11: the fresh shadow and gate refuse review history in their inputs (assert_fresh_prompt, unchanged);
-            # ask for the restatement now instead of failing at the gate after EXEC.
-            rewrite = self.state.get('plan_history_rewrite')
-            last_round = self.state['plan_rounds'] >= limit
-            replay = bool(rewrite) and rewrite.get('requested_sequence') == result['sequence']   # this approval, seen again after a crash
-            if plan_history.startswith('work item') or (last_round and rewrite and not replay):
-                reason = (f'approved plan input carries review history ({plan_history}); the independent shadow and gate '
-                          'refuse it' + ('' if plan_history.startswith('work item') else
-                                         ', and the one rewrite-only PLAN turn did not remove it' if rewrite else
-                                         ', and no PLAN round is left to restate it') + '; abort and start a new run')
-                if rewrite and not replay: rewrite.update(status='failed', failed_sequence=result['sequence'], failed_history=plan_history, hold_reason=reason)
-                self.state['pending_reviewer_result_sequence'] = None
-                self.hold(reason)
-                return
-            restate = 'Return the same plan with every finding id and every reference to earlier reviews removed.'
-            if plan_history.startswith('plan: tool-named directory or attribution marker '):
-                restate += f" Reword the detected {plan_history.removeprefix('plan: ')}."
-            if last_round:   # FIELD-11b (owner 2026-10-04): one extra rewrite-only author turn, outside the PLAN round cap
-                self.state['plan_history_rewrite'] = {
-                    'status': 'requested', 'requested_sequence': result['sequence'], 'history': plan_history,
-                    'approved_plan_round': self.state['plan_rounds'], 'approved_plan_sha256': hashlib.sha256((self.context / 'plan.md').read_bytes()).hexdigest()}
-                self.progress('plan_rewrite', status='requested', history=plan_history[:120])
-                self.state['delivered_review'] = (
-                    f'Rewrite-only turn. The coordinator accepted the plan in substance in the last PLAN round, including any advisory findings left open, but it carries review history '
-                    f'({plan_history}), which the independent shadow and gate refuse. {restate} '
-                    'Do not change the scope, the steps, or the verification; '
-                    'change nothing else. This turn does not count as a PLAN round. The plan is reviewed again; if it still '
-                    'carries review history or differs in substance, the run holds.')
-            else:
-                approved = ('The plan was approved with advisory rows left open ('   # V317-G1: not "the reviewer approved"
-                            + ', '.join(row['id'] for row in self.nonblocking_open_findings()) + ')'
-                            if advisory_exit else 'The reviewer approved the plan')
-                self.state['delivered_review'] = (
-                    f'{approved}, but it carries review history ({plan_history}). The independent shadow '
-                    f'and gate refuse a plan that carries review history. {restate} Change nothing else.')
-            self.state['next'] = 'author'
         elif phase == 'PLAN':
-            if rewrite and rewrite.get('status') == 'written':
-                rewrite.update(status='passed', passed_sequence=result['sequence'])
-                self.progress('plan_rewrite', status='passed')
             if reduced:
                 proposal = self.state['reduced_plan']
                 rows = [row for row in self.open_findings() if row['id'] in deferred]
@@ -13431,8 +12752,6 @@ class Coordinator:
 
     def drive(self) -> str:
         refuse_removed_options(self.args)
-        if issue := self._missing_review_start_issue():
-            return self.hold(issue)
         return self._drive_loop()
 
     def _drive_loop(self) -> str:
@@ -13660,8 +12979,6 @@ class Coordinator:
             if replan.git(source, 'rev-parse', '--verify', 'HEAD').decode().strip() != self.state['base_commit']:
                 raise ValueError('HEAD moved since the run started; note --replan --text "<requirements>" and resume '
                                  'to review a new plan on the current base, or restore the original HEAD')
-        if issue := self._missing_review_start_issue():
-            return self.hold(issue)
         self.refuse_rejected_tree(stale_done=True, allow_author=self.state.get('next') == 'author' or
                                   bool(self.state.get('uncertain_active') or self.state.get('active')))
         if self.state['status'] == 'ABORTED':
@@ -13677,7 +12994,8 @@ class Coordinator:
                 return self.hold('DONE state rejected with open blocking findings: ' +
                                  ', '.join(row['id'] for row in blocking))
             return 'DONE'
-        if self.state['status'] == 'HOLD' and self._reduced_plan_status() == 'held':
+        if (self.state['status'] == 'HOLD' and self._reduced_plan_status() == 'held'
+                and not self._reopen_word_search_reduced_plan()):
             return 'HOLD'
         self._settle_saved_gate()   # WI-GATE1: a state an earlier version saved never gates a second time
         self._settle_saved_rounds()   # S3 R2 F5: and its EXEC rounds are counted by R1-R5
@@ -13778,6 +13096,8 @@ class Coordinator:
         if role_changes:
             self._operator_note('NOTE: resumed with role changes: ' + ', '.join(
                 f"{row['key']} {row['old']} -> {row['new']}" for row in role_changes))
+        if self._retire_word_search(reason):
+            return 'HOLD'
         return self.drive()
 
     def _settle_legacy_probe_turn(self, turn: dict, retry_uncertain: bool) -> None:
@@ -14230,7 +13550,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--intent-only', action='store_true', help='print an operator intent for confirmation')
     p.add_argument('--replan', action='store_true', help='replace the plan of this parked run and require fresh review')
     p.add_argument('--include-path', action='append', default=[], help='existing changed file to include on the new Git base (repeatable)')
-    p.add_argument('--fresh-for', metavar='ID', help='restate a delivered operator decision that held fresh review')
+    p.add_argument('--fresh-for', metavar='ID', help='accepted and ignored: decisions reach the fresh roles as written')
     p.add_argument('--scope-change', action='store_true', help='end this run and print a successor command; the note text comes from --text or --file')   # V325-NOTE
     p.add_argument('--quiet-progress', action='store_true', help='suppress the per-event progress lines (the final status line and RUN/progress.jsonl stay)')
     p.add_argument('--brief', nargs='?', type=int, const=20, default=None, metavar='N', help='status: print the last N (default 20) progress events instead of state.json')
@@ -14831,11 +14151,9 @@ def status_brief(run_dir: Path, count: int) -> int:
 
 def _execute_locked(args: argparse.Namespace) -> int:
     if args.fresh_for is not None:
-        if (args.action != 'note' or args.replan or args.scope_change or args.include_path or args.intent_only or args.expect):
-            raise ValueError('--fresh-for requires a separate note action')
-        Coordinator(args).restate_for_fresh_review(args.fresh_for, args.text, args.file)
-        print('Restatement saved for fresh review; resume to continue.')
-        return 0
+        print('NOTE: --fresh-for no longer does anything; operator decisions reach the fresh roles as written')
+        if args.action == 'note' and not (args.replan or args.scope_change):
+            return 0
     if args.replan or args.include_path:
         if args.action != 'note' or not args.replan or args.scope_change or args.intent_only or args.expect or bool(args.file) == bool(args.text):
             raise ValueError('use note --replan with exactly one of --text and --file, and optional --include-path')

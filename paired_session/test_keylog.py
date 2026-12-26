@@ -204,12 +204,12 @@ class KeyLogTests(unittest.TestCase):
     def test_scope_change_successor_starts(self):
         with self.subTest('delivery run'):
             self.scope_change_then_start()
-        with self.subTest('review-only run, whose snapshot the successor reads'):
+        with self.subTest('review-only run'):
             rc.subprocess.run(['git', 'clean', '-qfd'], cwd=self.workspace, check=True)
             (self.workspace / 'tracked.txt').write_text('base\nreview this change\n')
             self.run_dir = self.root / 'reviewed'
             state, started = self.scope_change_then_start('--review-only')
-            self.assertTrue(Path(state['review_only']['history_mirror']).is_file(), started.stdout + started.stderr)
+            self.assertTrue(state['review_only']['mirror'], started.stdout + started.stderr)
 
     def test_scope_change_from_done_ends_at_the_change(self):
         """DONE, then reject --scope-change | the end time is the scope change, not the DONE time."""

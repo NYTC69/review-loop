@@ -412,14 +412,8 @@ class HostTests(HostHarness, unittest.TestCase):
         self.assertIn(output, [row.get('output') for row in gate['observed_commands']])   # the gate did see it fail
         self.assertEqual((self.calls(), gate['coordinator_test_evidence']), (1, 'V001'))
 
-    def test_large_or_marked_log_is_safe(self):
+    def test_large_log_is_safe(self):
         co = self.exec_coordinator()
-        with patch.object(opv, '_scan', side_effect=ValueError('refused by the input scan')):
-            record = self.record(co, 0, 'a line the scan refuses\n')
-        self.assertTrue(record['omit_log_tail'])
-        block = opv.prompt_block(co, self.tree(), rc.atomic_json)
-        self.assertIn('left out of this prompt', block)
-        self.assertNotIn('a line the scan refuses', block)
         with patch.object(opv, 'MAX_LOG_BYTES', 8):
             record = self.record(co, 0, 'x' * 100 + 'the tail\n')
         self.assertEqual(Path(record['log_evidence']).read_text(), 'he tail\n')

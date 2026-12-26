@@ -83,10 +83,6 @@ class ClaudeTempTests(unittest.TestCase):
         for suffix in ('-reviewer', '-author', '-9999'):
             self.assertLessEqual(len(prefix + suffix) - len(str(os.getuid())) + 3, 33, prefix + suffix)   # counted for a 3-digit uid
 
-    def test_the_plan_scan_masks_the_new_folder_like_the_old_one(self):
-        for path in ('/tmp/claude-501/mods/a.log', '/tmp/rl-501/0f3a99bc-author/claude-501/mods/a.log', '/private/tmp/rl-501/0f3a99bc-12/claude-501/mods/a.log'):
-            self.assertEqual(rc.Coordinator.SANDBOX_SCRATCH_RE.sub('/sandbox-scratch/', path), '/sandbox-scratch/mods/a.log')
-
 
 @unittest.skipIf(rc.winplat.IS_WINDOWS, 'not set on native Windows')
 class RoleShellTests(unittest.TestCase):

@@ -98,7 +98,7 @@ round; its eligible advisory re-review exits immediately.
 Blocking means a CRITICAL, MAJOR or SECURITY finding whose category is correctness,
 data-loss, security or money. Without a usage context, the v3.21 severity and reachability rules apply,
 including an empty statement leaving an otherwise blocking finding blocking. Gate FAIL items are mandatory checks. Category `other` (wording, style,
-docs polish, extra robustness) never blocks. Program rows (test failure, secret scan, independence scan, sensitive paths)
+docs polish, extra robustness) never blocks. Program rows (test failure, secret scan, sensitive paths)
 set their own blocking category. A MINOR or LOW security-flagged finding is listed but advisory. Eligible blockers at the cap follow the
 [automatic delivery round rules](#acceptance-rejection-and-round-limits). Legacy round-limit HOLDs name the
 rule that stopped the run in a NOTE line.
@@ -133,78 +133,24 @@ in state and the evidence receipt on replay, and the original answer stays in th
 An applicable disposition for any other unrequested id triggers a correction naming the id and asking for
 exactly the requested dispositions. A second invalid or incomplete disposition answer HOLDs.
 Fresh shadow and
-gate turns receive only `operator decision: <reason>`, without finding ids or
-review history. The fresh-prompt scan accepts this operator decision channel
-like frozen project guidance; ordinary review history remains subject to the scan.
+gate turns receive `operator decision: <reason>`.
 This is a scope decision for subsequent review, including writer replay, not
 semantic matching or automatic suppression of similar findings.
 
-The fresh shadow and gate must not see review history: before launch they refuse
-any input that carries reviewer ledger ids (`F` plus three or more digits) or
-review narratives (for example "previous review" or "response to reviewer"),
-including `context/plan.md` and `context/workitem.md`. FIELD-23 prevents ACCIDENTAL carry-over of review history into a fresh context;
-it does not defend against an author who deliberately evades the check.
-Deliberate evasion is a known residual. Review independence otherwise rests on
-the fresh session and the gate templates, which stay unexempted. The prompt scan
-exempts frozen project guidance and the operator decision channel described above.
-The inline scenario matrix in the shadow prompt uses the plan-path rules on the
-first dispatch and on retries. The coordinator scans the surrounding prompt,
-including retry notes, for history and saves the complete dispatched prompt in the audit.
+The shadow and the gate judge without knowing what the other reviewer concluded. Three things keep that:
+they always run in a fresh session; the program puts no finding, verdict or reviewer text into their prompts;
+and this run's finding numbers are masked in what they are given. Only numbers in this run's ledger are masked,
+as whole words, in the prompt (operator decisions included) and in the work item and plan they read: the masked
+copies are `context/fresh/`. Attached log tails, code, patches and test logs keep their text, and so do the files
+the other roles read; so do the configured commands and run paths where the program itself puts them in the prompt
+(a plan or decision that quotes one is masked like any other text). A NOTE says how many places were masked, and in which text.
+No text and no code is searched for words in order to stop a run, add a finding or ask for a rewrite.
+The audit keeps what each fresh role was given (`evidence/NNN-<role>.independence-inputs.json`).
+A reviewer may report a comment that tells the story of a review as an ordinary non-blocking finding.
 
-With a run's `base_commit`, both delta patches scan only added (`+`) lines,
-excluding `+++` headers; context and removed lines are never scanned. A match is
-exempt if the same matched text, case-insensitively, occurs anywhere in that
-file at the base commit (post-image path; for renames, also pre-image path).
-New files and binaries get no base-text exemption. Bare model names in added text can still qualify for the work-item exception. A base marker reused anywhere in the
-same file therefore passes, including copies: this is a documented residual.
-The exempt text is the whole match ("Claude approved", not "Claude") and must
-occur at the base as a whole word ("APPROVE" is not in "approved"). Another
-known residual, on the strict side: a file moved without `git mv` (`mv`, or `rm`
-plus a new file) appears as a new untracked file and gets no base-text exemption, so a
-base marker in it holds; use `git mv`. In a review-only run (FIELD-26) the change
-as created is the user's code, not review history: a match is also exempt when
-the same file in the run's creation mirror (`internal/review-start`) contains
-it, new files included, so a PR that names a vendor passes. Text a later fix
-round adds is not in that mirror and is scanned as before. Its paths count the
-same way (FIELD-27): `delta.stat`/`status.txt` exempt the mirror's paths and the
-frozen review scope's initial-change list is masked, so `bin/codex-run` passes
-while a path a fix round adds is caught; a ledger-id or verdict shaped path
-(`docs/F001.md`, `APPROVE.txt`) is still refused at creation (FIELD-11). A
-scope-change successor keeps its parent's creation mirror for this.
-In `delta.stat` and `status.txt`, matches inside paths that exist at the base
-commit are exempt. Repository quotations in `plan.md` and `workitem.md` get the base-text exemption only inside
-backticks or fenced code blocks, with the matched text present in a file at the base commit.
-Bare Claude, Codex, Opus and Astra names have separate prose exceptions. For added product text, name the model in the frozen work item
-as a whole word or a numeric model ID such as `claude-opus-5-5` or `gpt-6-astra`.
-Names such as `pre-Opus` and paths such as `/opt/claude-opus-5-5/` do not establish this exception. In `plan.md`, a slash chain of three or more plain words is prose when every part is a model name or a word of at least three letters that the frozen work item uses on its own (`terra/Opus/sol roles`), since v3.8.6; `readers/opus/cache` stays a path. Attribution, vendor paths, finding IDs and verdict words remain subject to the scan, with three exceptions since v3.8.5: a tool-named directory path (`runs_live/codex_0166/`) passes in the delta patches and in `plan.md` when the frozen work item names that tool as a word of its own (a model ID such as `claude-opus-5-5` does not count), unless a tool-named component is a dot directory or the sandbox scratch root (`claude-501`). Tool-state dot directories use the explicit declaration below. A tool name as the last path component (`node_modules/.bin/codex`) counts as a file name for the work-item exception unless a directory before it is the tool's own (`codex/`, `.codex/`, `claude-501/`) or an attribution verb follows it (`GPT/Codex signed off`). In the delta patches, linter rule codes after `# noqa:` are not finding IDs. A refusal lists only the added lines that hold the matched text. Without a
-`base_commit`, the old scan applies. The same helper applies to fresh shadow,
-gate, PLAN approval and review-only creation inputs.
-
-When the work is about tool-state directories, add `history-scan-subject: claude codex gemini` to the work item
-with the applicable vendor IDs. Each plain or Markdown-list declaration takes whitespace-separated,
-case-insensitive IDs. Valid declarations combine. An empty or malformed declaration grants no exception.
-The frozen declaration allows the corresponding complete components in `plan.md` and in added lines of
-`delta.patch` and `delta-since-last-review.patch`. It covers `.claude`, `.codex`, `.codex-paired` (including
-suffixed roots and literal `.codex-paired*`), and `.gemini`, including quoted path components such as
-`joinpath(".claude", "projects")`. Since v3.17.3 it also covers any path component next to a `/` or `\` that names
-only declared vendors (`codex-homes/`, `tests/fixtures/codex/`, `codex/claude-quota` when both are declared); a
-component that also names an undeclared tool (`codex-opus/`) or is followed by an attribution verb stays a marker.
-A valid declaration also names its vendors for the existing bare-name
-exception in the delta patches. Finding IDs, verdict words, review attributions, and review-history phrases remain subject to the scan.
-
-To recover a held run, `abort` it (the workspace stays untouched), then start a new run with the declaration in
-its work item. On a dirty lane, the new run uses HEAD as its base. Its change includes the earlier uncommitted
-edits, and the new PLAN author sees the already-implemented tree.
-When a shadow or gate is
-on, a plan that the reviewer approves while it still carries ledger ids or such
-wording is sent back to the author for a restatement without them, so the gate
-does not refuse it after EXEC. With no PLAN round left, the author gets one extra
-rewrite-only turn that does not count as a PLAN round; the PLAN reviewer then
-reviews the rewrite against the plan it approved, and the run holds at PLAN if
-the history is still there or the plan changed in substance. A REVISE on the rewrite with no finding of its own that only
-leaves non-blocking rows open takes the advisory exit of any PLAN review at the limit instead. Vendor names and other gate-scan triggers in the plan are still found
-only at the shadow or gate. The work item is never rewritten: a work item with
-`F001`-style identifiers or review narratives holds at PLAN, so keep them out.
+A run that 3.32.0 or earlier saved while the removed search had it waiting (a pending rewrite of the plan, a
+pending rewording of the change, or a HOLD from the search) continues with a plain `resume`. A saved EXEC
+verdict is used again while the tree it judged is unchanged.
 
 Secret scan (V312-S, every route, `--lifecycle-mode off` included): before each
 EXEC review verdict is accepted and before the gate, `leak_scan.py` reads the
@@ -539,7 +485,7 @@ a later `resume` enters EXEC. `--review-only` refuses `--stop-after-plan`.
 
 `run --fast-plan` opts a small delivery into first-draft validation. With one to three
 literal top-level file items and at least one acceptance criterion in the work item, a valid
-draft with a clean applicable history scan enters EXEC directly. Only nonempty file
+draft enters EXEC directly. Only nonempty file
 list items at the smallest indentation count toward the file limit and glob check.
 Other drafts go to ordinary PLAN review. The CLI freezes the flag at creation and
 refuses it on review-only routes. `status` shows the decision and reason on stderr.
@@ -1085,7 +1031,7 @@ added. A configured test that still fails after the author turn is the same bloc
 open blocking finding never counts as passed. PLAN never gets a round this way.
 
 At every PLAN or EXEC round-limit HOLD, stop rules included (the repeated class of blocker also below the limit, and a
-secret or independence stop at the limit), the coordinator writes
+secret stop at the limit), the coordinator writes
 `evidence/round-limit-proposal-NNN.md`, prints its path and the choices, and `status` names the file while the run is
 held there. No model call is made for it. It lists each open blocking finding (what is wrong, where, its effect, since
 which round), a draft follow-up work item (also saved as `round-limit-followup-NNN.md`, ready to start a new run) and
@@ -1227,9 +1173,7 @@ When another specialist's covered report is attached to the same ledger row, the
 Withdrawing the row closes the blocker and preserves the attached report in its history.
 The other specialist can open a new finding by reporting it again when a later delta touches that file.
 Example: a specialist reports that the configured test fails in its sandbox (a
-database that cannot start there) while an attached host run passed on that tree. Phrase the reason as approved behavior,
-without finding ids, review-history phrases or model/vendor approval attributions;
-bare model/vendor names are allowed. A refusal names the matched text. For example:
+database that cannot start there) while an attached host run passed on that tree. Phrase the reason as approved behavior. For example:
 
 ```sh
 bin/paired-session withdraw-findings --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --finding F003 --reason 'Expanded export scope is approved and stays.' --intent-only
@@ -1367,14 +1311,9 @@ A newer note replaces a pending one. Once delivered, the hash-verified
 note appears as an operator decision in subsequent reviewer prompts, with its
 ID shown only to the persistent reviewer.
 Subsequent EXEC, FINISH, DOCS and POLISH-Q writers also receive the decision and implement and document it as decided.
-Shadow, gate, POLISH-Q specialists, DOCS review and SECURITY review receive the note with finding IDs such as
-`F123` replaced by `[finding ID]`. The fresh view also removes a standalone opening verdict such as
-`Codex approved F010.`. A verdict alone contributes no decision. An ordinary tool name such as `Codex CLI`
-remains in the instruction. These rules apply when rendering both newly delivered and saved notes or rejections.
-If attribution is mixed with a requirement and its meaning is unclear, the run holds before fresh review.
-Use the ID printed in the HOLD, for example `note --fresh-for N001 --text "Keep empty-list behavior"`,
-then resume. Restate the same in-scope behavior. The coordinator stores and checks the restatement separately;
-the original evidence and the persistent roles’ account remain available.
+Shadow, gate, POLISH-Q specialists, DOCS review and SECURITY review receive the note as it was written; for the
+shadow and the gate this run's finding numbers are masked. A standalone opening verdict such as
+`Codex approved F010.` is left out, unless the rest refers back to it. A verdict alone contributes no decision.
 When a new clarification is delivered after an earlier note, the author follows the new clarification on any
 conflicting point. Later prompts list delivered notes oldest first. Within approved scope, the later note takes
 precedence on each conflicting point, and unrelated points in earlier notes still apply.
@@ -1385,7 +1324,7 @@ resume reuses is not dispatched again and takes no note. `note` prints which tur
 refused while a turn is active or uncertain, when the invocation budget is
 exhausted, at any other PLAN-reviewer wait, at a SECURITY wait, at a gate wait with lifecycle off, and at DONE
 (use `reject`). A note file must be outside the workspace and run directory.
-Use an ordinary note for an in-scope clarification. The coordinator warns when wording could trigger the review-history check if quoted in code. When the only remaining EXEC blocker at the limit is such wording, the author gets one correction and the reviewer checks the resulting tree. This correction consumes invocation budget and leaves the EXEC round count unchanged. If the wording still appears in the change, the run holds with the affected locations. Edit those lines and resume for review.
+Use an ordinary note for an in-scope clarification.
 
 For changed requirements at an idle delivery HOLD or DONE, run `note --replan --text "updated requirement"`, then `resume` with the original run directory. The prior plan, receipts and state are archived under `replans/`. A new PLAN author and reviewer run before EXEC. The item identity, elapsed deadline, invocation use and unresolved findings carry forward.
 
@@ -1439,8 +1378,7 @@ baseline and post-write checks still run as before.
 
 The read-only roles, FINISH, the EXEC author, the DOCS writer, the POLISH-Q simplifier and the POLISH-Q test
 consolidator see current operator evidence in their prompts. The block shows the command, cwd, exit code, log hash
-and last 2,000 log characters. Only bare vendor/model names in the rendered attached log tail are exempt from
-the fresh-role history scan. Metadata, review attributions, history markers and finding references still get checked.
+and last 2,000 log characters. The log tail is never changed.
 The operator note stays in the record. The writers see evidence for their live input
 tree. FINISH and the EXEC author can use a passing host record to proceed when the configured test fails solely
 because of their sandbox. The next review reconciles an open test-failure finding with a newer eligible pass

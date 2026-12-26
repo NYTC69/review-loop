@@ -82,9 +82,6 @@ class PromptTests(unittest.TestCase):
                               'defect (correctness, data-loss, security, money) even if no written criterion covers it.', normalized)
                 self.assertIn('Do not report non-blocking observations, style or optional improvements.', normalized)
                 self.assertIn('a contrived worst case that needs deliberate misuse is not a blocking-class defect.', normalized)
-                co.materialize_review_context()
-                co.assert_fresh_prompt('shadow', shadow)
-                co.assert_fresh_prompt('gate', gate)
                 # Exercise the actual fake CLI's ledger block and ID parser, not a copy of it.
                 result = co.invoke('reviewer', 'EXEC', prompt, rc.review_schema())
                 self.assertEqual([r['id'] for r in result['answer']['prior_findings']], [r['id'] for r in rows])

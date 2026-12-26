@@ -13,7 +13,6 @@ from unittest.mock import patch
 from paired_session import test_v317_once as once
 from paired_session import test_worktree_lifecycle as twl
 from paired_session.legacy_policy_fixture import saved_legacy_policy
-from paired_session.test_field11_plan_ledger_ids import PLAN_WITH_IDS
 
 rc = twl.rc
 ON = ('--lifecycle-mode', 'on', '--max-invocations', '80')
@@ -307,34 +306,10 @@ class TextTests(unittest.TestCase):
                 self.assertEqual(co._author_prompt(), '\n'.join([   # the whole prompt of an off-route EXEC repair turn
                     'Role: persistent codex implementer. Phase: EXEC.',
                     f'Workspace: {co.workspace}', f'Work item: {co.context / "workitem.md"}', BLOCKING_TASK,
-                    co.author_control_contract(), 'Delivered review:\n' + delivered, rc.AUTHOR_HISTORY_RULE,
+                    co.author_control_contract(), 'Delivered review:\n' + delivered, rc.BEHAVIOUR_RULE,
                     'Do not commit or push. Do not load review-loop skills. Do not edit outside the workspace.',
                     'For long commands, use the longest single wait your tool permits. Do not wait for another model.',
                     'Return only JSON matching the supplied schema. READY means this turn is complete; HOLD means blocked.']))
-
-    def test_plan_history_text_after_an_advisory_approval_names_the_open_rows(self):
-        for verdict, attempts, text in (('REVISE', {'PLAN': 5}, 'The plan was approved with advisory rows left open (F001), but it'),
-                                        ('APPROVE', {}, 'The reviewer approved the plan, but it')):
-            with self.subTest(verdict=verdict):
-                self.run_dir = self.root / ('plan-' + verdict.lower())
-                co = self.coordinator('--lifecycle-mode', 'off')
-                co.state.update(phase='PLAN', next='reviewer', plan_rounds=2, advisory_repair_attempts=attempts)
-                (co.context / 'plan.md').write_text(PLAN_WITH_IDS)
-                [row] = co.record_findings('persistent-reviewer', 'PLAN', 1, [
-                    {'severity': 'MINOR', 'file': 'plan.md', 'summary': 'plan advisory', 'failure_scenario': 'detail missing'}])
-                snapshot = rc.git_snapshot(co.workspace)[0]
-                answer = {'status': verdict, 'reviewed_snapshot': snapshot, 'full_review': [], 'self_run_evidence': [],
-                          'prior_findings': [{'id': row['id'], 'disposition': 'still_open', 'evidence': 'not addressed'}]}
-                result = {'answer': answer, 'snapshot': snapshot, 'sequence': 10, 'role': 'reviewer'}
-                with patch.object(co, 'invoke', return_value=result), patch.object(co, 'render'):
-                    co.reviewer_turn()
-                self.assertEqual((co.state['status'], co.state['phase'], co.state['next']), ('ACTIVE', 'PLAN', 'author'))
-                self.assertEqual(co.state['review_verdicts'][-1]['effective_verdict'],
-                                 'REVISE')   # FIELD-11 refuses the approval; the advisory conversion came first
-                self.assertEqual(bool(co.state['finding_ledger'][0].get('advisory')), verdict == 'REVISE')
-                self.assertTrue(co.state['delivered_review'].startswith(text + ' carries review history ('),
-                                co.state['delivered_review'])
-                self.assertNotIn('plan_history_rewrite', co.state)
 
     def test_submodule_auto_commit_refusal_names_a_working_exit(self):
         co = self.coordinator(*ON)

@@ -145,7 +145,6 @@ def _fix_rounds(state: dict) -> int:
     reopened = min((row['delivered_sequence'] for row in state.get('rejections', [])
                     if (row.get('delivered_sequence') or 0) > first), default=None)
     uncharged = {state.get('pending_author_result_sequence'),
-                 (state.get('exec_history_reword') or {}).get('author_sequence'),
                  ((state.get('rejected_tree_hold') or {}).get('rationale_evidence') or {}).get('turn_sequence')}
     later = [turn for turn in turns if (turn.get('sequence') or 0) > first]
     total = 0
@@ -254,17 +253,11 @@ def write_keylog(run_dir: Path, state: dict) -> Path:
     return target
 
 
-def snapshot_tars(run_dir: Path, state: dict) -> list:
-    """The workspace snapshot archives of an ended run, without the one a scope-change successor can still read."""
-    run_dir = Path(run_dir)
-    readable = None
-    if state.get('status') == 'ABORTED' and state.get('abort_kind') == 'scope-change':
-        record = state.get('review_only') or {}
-        if mirror := record.get('history_mirror') or record.get('mirror'):
-            readable = Path(mirror).resolve()
+def snapshot_tars(run_dir: Path) -> list:
+    """The workspace snapshot archives of an ended run."""
     folders = [run_dir / 'internal', *(run_dir / 'replans').glob('*/prior/internal')]
     return [tar for folder in folders if not folder.is_symlink()
-            for tar in sorted(folder.glob('*.tar')) if _regular(tar) and tar.resolve() != readable]
+            for tar in sorted(folder.glob('*.tar')) if _regular(tar)]
 
 
 def finish_run(run_dir: Path, state: dict) -> None:
@@ -276,7 +269,7 @@ def finish_run(run_dir: Path, state: dict) -> None:
             write_keylog(run_dir, state)
             step = 'key log written, a workspace snapshot was not deleted'
             failure = None
-            for tar in snapshot_tars(run_dir, state):
+            for tar in snapshot_tars(run_dir):
                 try: tar.unlink()
                 except OSError as exc: failure = exc
             if failure:

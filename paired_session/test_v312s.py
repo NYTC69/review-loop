@@ -29,13 +29,13 @@ from scripts import content_rules
 from scripts import delivery_scope as ds
 from scripts import security_preflight as sp
 from paired_session import leak_scan
-from paired_session import test_field23_repo_text_scan as f23
 from paired_session import test_off_user_surface as tou
 from paired_session import test_real_coordinator as trc
 from paired_session import test_worktree_lifecycle as twl
 from paired_session.lifecycle_test_helpers import use_lifecycle_on
 
-rc = f23.rc
+rc = trc.rc
+SEED = {'seed.txt': 'seed\n'}
 RAND = 'aZ3kQ9mP2xL7vN4bR8tY6wC1'
 JWT = ('eyJ' + 'hbGciOiJIUzI1NiJ9' + '.' + 'eyJ' + 'yb2xlIjoic2VydmljZV9yb2xlIn0' + '.' + 'Qm9kZ3hKc2lPa1pXN2VyYm5yX3c'
        + 'aZ3kQ9mP2xL7vN4b')   # V313: a signature-length third segment (43 characters)
@@ -315,9 +315,37 @@ class V313Tests(unittest.TestCase):
         self.assertEqual(self.both_scans('\n'.join(f'V = "{VALUES[rule]}"' for rule in five)), (expected, expected))
 
 
+class RepoFixture(unittest.TestCase):
+    """A committed workspace and a coordinator that waits for its EXEC reviewer. No tests of its own."""
+    def setUp(self):
+        self.h = trc.coordinator_fixture(self)
+        self.ws = self.h.workspace
+
+    def write(self, name, text):
+        (self.ws / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.ws / name).write_text(text)
+
+    def commit(self, files: dict):
+        for name, text in files.items():
+            self.write(name, text)
+        subprocess.run(['git', 'add', *files], cwd=self.ws, check=True)
+        subprocess.run(['git', 'commit', '-qm', 'repo content'], cwd=self.ws, check=True)
+
+    def coordinator(self, files=None):
+        self.commit(files or SEED)
+        args = rc.parser().parse_args(['run', '--workspace', str(self.ws), '--workitem', str(self.h.workitem),
+                                       '--run-dir', str(self.h.run_dir)])
+        co = rc.Coordinator(args)
+        co.state.update(phase='EXEC', next='reviewer')
+        (co.context / 'plan.md').write_text('# Plan\n1. Add the change.\n')
+        co.capture_review_baseline()
+        co.save()
+        return co
+
+
 class SecretScanRunTests(unittest.TestCase):
     def setUp(self):
-        self.t = f23.RepoTextScanTests('test_history_in_a_new_file_holds')
+        self.t = RepoFixture()
         self.addCleanup(self.t.doCleanups)
         self.t.setUp()
         self.calls = []
@@ -421,7 +449,7 @@ class SecretScanRunTests(unittest.TestCase):
 
     def spaced_change(self, workitem_extra=''):
         tracked, new = self.SPACED
-        co = self.start(workitem_extra=workitem_extra, files={f23.SWIFT: f23.BASE_SWIFT, tracked: 'x = 1\n'})
+        co = self.start(workitem_extra=workitem_extra, files={**SEED, tracked: 'x = 1\n'})
         self.t.write(tracked, f'x = 1\nKEY = "{JWT}"\n')                     # a tracked file the change modifies
         self.t.write(new, f'KEY = "{JWT}"\n')                                # a new untracked file (the --no-index form)
         return co
@@ -451,7 +479,7 @@ class SecretScanRunTests(unittest.TestCase):
     def test_the_operators_diff_prefix_settings_do_not_change_the_reported_path(self):   # gate round: an ordinary git setting
         fixture = 'tests/fixtures/token.py'
         co = self.start(workitem_extra='secret-scan-allow: tests/fixtures/*\n',
-                        files={f23.SWIFT: f23.BASE_SWIFT, 'app.py': 'x = 1\n'})
+                        files={**SEED, 'app.py': 'x = 1\n'})
         self.t.write('app.py', f'x = 1\nKEY = "{JWT}"\n')                    # tracked: "+++ w/app.py" under mnemonicPrefix
         self.t.write(fixture, f'TOKEN = "{JWT}"\n')                          # untracked, --no-index: "+++ 2/tests/..."
         default = co._delta_patch()[0]
@@ -478,7 +506,7 @@ class SecretScanRunTests(unittest.TestCase):
         paged = ('def first():\n    return 1\n\x0c\n'                       # a page break on its own line, one before indented
                  '\x0c    # the second page\n' 'a = 1\r    b = 2\n')        # text, and a bare \r inside a line: five lines
         hit, end = f'KEY = "{JWT}"\n', '-----END ' + 'RSA PRIVATE KEY-----'
-        co = self.start(files={f23.SWIFT: f23.BASE_SWIFT, 'paged.py': paged})
+        co = self.start(files={**SEED, 'paged.py': paged})
         self.t.write('paged.py', paged + hit)                                # tracked: the three lines above are hunk context
         self.t.write('new_paged.py', paged + hit)                            # untracked: every line is an added line
         self.t.write('inline.py', f'note = 1\rTOKEN = "{VALUES["github-token"]}"\n')   # after a bare \r on its own line
@@ -511,7 +539,7 @@ class SecretScanRunTests(unittest.TestCase):
     def test_a_partial_removal_at_the_gate_hold_leaves_an_open_row_for_the_remaining_hit(self):   # V314 (v3.1.2 gate note)
         other = VALUES['sk-key']
         fake_clis = lambda action: rc.parser().parse_args([action, *self.t.h.command()[3:]])   # resume() drives: no real CLI
-        self.t.commit({f23.SWIFT: f23.BASE_SWIFT})
+        self.t.commit(SEED)
         self.co = co = rc.Coordinator(fake_clis('run'))
         co.state.update(phase='EXEC', next='gate', exec_rounds=co.exec_round_limit())
         co.save()

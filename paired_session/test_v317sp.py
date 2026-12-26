@@ -301,7 +301,6 @@ class SecurityRunScopeTests(unittest.TestCase):
                                       {'status': 'APPROVE', 'full_review': [], 'prior_findings': []})
         def invoke(role, phase, prompt, schema, fresh=False):
             self.assertEqual((role, phase, fresh), ('reviewer', 'SECURITY', True))
-            co.assert_fresh_prompt(role, prompt)  # invoke applies this scan to reviewer (it is intentionally a no-op).
             self.assertEqual(sp.scan_file(self.write_prompt(prompt)), [])
             prompts.append(prompt)
             return stub(role, phase, prompt, schema, fresh=fresh)

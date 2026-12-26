@@ -1766,9 +1766,6 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         co = self.coordinator()
         co.args.action = 'note'
         co.args.scope_change = True
-        with self.assertRaisesRegex(ValueError, 'fresh-role input scan'):
-            co.scope_change('Claude reviewer said REVISE', None)
-        self.assertNotIn('scope_change_intent', co.state)
         command = co.scope_change('Also handle negative values.', None)
         self.assertNotIn('Probe: ', command)   # v3.7.0: the successor starts with run only
         self.assertIn('Start: ', command)
@@ -1846,12 +1843,8 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         co = self.coordinator()
         co.hold('operator pause')
         with patch.object(co, 'invoke') as invoke:
-            with patch('builtins.print') as output:
-                first = co.note('Codex approved [F010].', None)
-                self.assertTrue(any('review-history check' in str(call) for call in output.call_args_list))
-                output.reset_mock()
-                second = co.note('New clarification.', None)
-                self.assertFalse(any('review-history check' in str(call) for call in output.call_args_list))
+            first = co.note('Codex approved [F010].', None)
+            second = co.note('New clarification.', None)
             invoke.assert_not_called()
         self.assertEqual((first, second), ('N001', 'N002'))
         notes = co.state['operator_notes']
@@ -2925,7 +2918,7 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
             '--workitem', str(self.workitem), '--run-dir', str(self.root / 'other-run')])
         self.assertNotEqual(digest, rc.Coordinator(args_without).reviewer_flags_digest())
 
-    def test_fresh_roles_have_no_ledger_channel_and_leaks_are_rejected_before_launch(self):
+    def test_fresh_roles_have_no_ledger_channel(self):
         use_lifecycle_on(self, self)
         args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
             '--workitem', str(self.workitem), '--run-dir', str(self.run_dir)])
@@ -2940,13 +2933,6 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
             self.assertNotIn('secret persistent summary', prompt)
             self.assertNotIn('prior_findings', prompt)
         self.assertNotIn('prior_findings', rc.fresh_review_schema()['properties'])
-        sequence = co.state['sequence']
-        with patch('subprocess.Popen') as popen:
-            with self.assertRaisesRegex(RuntimeError, 'independence check rejected prompt leak'):
-                co.invoke('shadow', 'EXEC', shadow_prompt + '\nF001: secret persistent summary',
-                          rc.fresh_review_schema(), fresh=True)
-            popen.assert_not_called()
-        self.assertEqual(co.state['sequence'], sequence)
 
     def test_plan_prompts_omit_exec_instructions(self):
         use_lifecycle_on(self, self)
@@ -3783,123 +3769,19 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         self.assertEqual(list(co.evidence.glob('*.prompt.txt')), [])
         self.assertIn('current plan only', co._author_prompt())
 
-    def test_fresh_roles_scan_all_context_and_history_before_process_launch(self):
+    def test_fresh_inputs_are_recorded_before_launch(self):
         use_lifecycle_on(self, self)
         args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
             '--workitem', str(self.workitem), '--run-dir', str(self.run_dir)])
         co = rc.Coordinator(args)
-        for filename in ('plan.md', 'workitem.md', 'delta.patch', 'extra.md'):
-            path = co.context / filename
-            original = path.read_text() if path.exists() else None
-            for leak in ('Response to reviewer', 'Prior verdict: APPROVE',
-                         'Codex requested this', 'Reviewer found a defect', 'F002'):
-                path.write_text(leak)
-                for role in ('shadow', 'gate'):
-                    with patch('subprocess.Popen') as popen:
-                        with self.assertRaisesRegex(RuntimeError, 'independence check rejected'):
-                            co.invoke(role, 'EXEC', 'Clean prompt', rc.fresh_review_schema(), fresh=True)
-                        popen.assert_not_called()
-            if original is None:
-                path.unlink()
-            else:
-                path.write_text(original)
-        self.assertEqual(co.state['sequence'], 0)
-        co.assert_fresh_prompt('shadow', co._review_prompt('shadow', 'snapshot'))
+        prompt = co._review_prompt('shadow', 'snapshot')
+        self.assertEqual(co._mask_fresh_inputs('shadow', prompt), prompt)   # an empty ledger: nothing to mask
         audit = json.loads((co.evidence / '001-shadow.independence-inputs.json').read_text())
         self.assertEqual(audit['status'], 'PASS')
         self.assertIn('context/workitem.md', audit['inputs'])
-        self.assertEqual(audit['inputs']['prompt']['content'], co._review_prompt('shadow', 'snapshot'))
+        self.assertEqual(audit['inputs']['prompt']['content'], prompt)
 
-    def test_fresh_scan_masks_run_paths_below_a_sandbox_scratch_root(self):
-        # v3.27.2: a Claude Code sandbox's TMPDIR is /tmp/claude-<uid>/, so the test tree (and its run paths) can sit below
-        # the prefix SANDBOX_SCRATCH_RE rewrites; the exact run paths must still be masked. Simulated on any host by
-        # treating this test's own root as that prefix.
-        import re
-        workspace = self.root / 'claude-501' / '.codex' / 'workspace'
-        workspace.parent.mkdir(parents=True)
-        subprocess.run(['git', 'clone', '-q', str(self.workspace), str(workspace)], check=True)
-        args = rc.parser().parse_args(['run', '--workspace', str(workspace), '--workitem', str(self.workitem),
-                                       '--run-dir', str(self.root / 'claude-501' / '.codex' / 'run')])
-        co = rc.Coordinator(args)
-        prefixes = sorted({str(self.root), os.path.realpath(self.root)}, key=len, reverse=True)
-        sandbox_root = re.compile(r'(?<![\w/.-])(?:' + '|'.join(map(re.escape, prefixes)) + ')/')
-        with patch.object(rc.Coordinator, 'SANDBOX_SCRATCH_RE', sandbox_root):
-            for path in (co.workspace, co.run_dir, co.evidence, co.context):
-                (co.context / 'plan.md').write_text(f'Path: {path}/child')
-                co.assert_fresh_prompt('shadow', 'Clean prompt')
-            (co.context / 'plan.md').write_text('Claude said this is fine.')
-            with self.assertRaisesRegex(RuntimeError, r'(?i)history in context/plan\.md: claude'):
-                co.assert_fresh_prompt('shadow', 'Clean prompt')
-    def test_fresh_scan_masks_exact_coordinator_paths_only(self):
-        workspace = self.root / 'claude-501' / '.codex' / 'workspace'
-        workspace.parent.mkdir(parents=True)
-        subprocess.run(['git', 'clone', '-q', str(self.workspace), str(workspace)], check=True)
-        run_dir = self.root / 'claude-501' / '.codex' / 'run'
-        args = rc.parser().parse_args(['run', '--workspace', str(workspace),
-            '--workitem', str(self.workitem), '--run-dir', str(run_dir)])
-        co = rc.Coordinator(args)
-        for path in (co.workspace, co.run_dir, co.evidence, co.context, co.author_temp_dir):
-            self.assertIn(str(path), co._fresh_scan_run_paths())
-            (co.context / 'plan.md').write_text(f'Path: {path}/child')
-            co.assert_fresh_prompt('shadow', 'Clean prompt')
-        disposable_home = co.run_dir / 'disposable-codex-home'
-        with patch.dict(os.environ, {'TMPDIR': '/tmp/claude-501-tmp',
-                                    'CODEX_HOME': str(disposable_home)}):
-            spellings = co._fresh_scan_run_paths()
-        self.assertIn(str(disposable_home), spellings)
-        self.assertIn(str(disposable_home.resolve()), spellings)
-        self.assertNotIn('/tmp/claude-501-tmp', spellings)
-        with patch.dict(os.environ, {'CODEX_HOME': str(Path.home() / '.codex')}):
-            self.assertNotIn(str(Path.home() / '.codex'), co._fresh_scan_run_paths())
-        with patch.object(co, 'author_temp_dir', Path('/tmp/claude-501/author-tmp')):
-            spellings = co._fresh_scan_run_paths()
-        self.assertIn('/tmp/claude-501/author-tmp', spellings)
-        self.assertIn('/private/tmp/claude-501/author-tmp', spellings)
-        outside_home = self.root / 'external-codex-home'
-        with patch.dict(os.environ, {'TMPDIR': '/tmp/claude-501-tmp',
-                                    'CODEX_HOME': str(outside_home)}):
-            spellings = co._fresh_scan_run_paths()
-        self.assertNotIn(str(outside_home), spellings)
-        self.assertNotIn('/tmp/claude-501-tmp', spellings)
-        with patch.dict(os.environ, {'TMPDIR': '/tmp/claude-501-tmp',
-                                    'CODEX_HOME': str(outside_home)}):
-            (co.context / 'plan.md').write_text(str(outside_home / 'claude-session.json'))
-            with self.assertRaisesRegex(RuntimeError, r'(?i)history in context/plan\.md: (?:codex|claude)'):
-                co.assert_fresh_prompt('shadow', 'Clean prompt')
-        for text in ('Claude/Sonnet signed off.', 'Codex/GPT approved.',
-                     str(co.workspace) + '/x Claude said this is fine.',
-                     str(co.workspace) + 'Claude said this is fine.',
-                     'Claude said this is fine ' + str(co.workspace),
-                     'prefix' + str(co.workspace),
-                     '/unknown/claude-501/run/report.md'):
-            (co.context / 'plan.md').write_text(text)
-            expected = 'Codex' if text.startswith('Codex/GPT') else 'Claude'
-            if text.startswith('/unknown/'):
-                expected = 'claude'
-            with self.assertRaisesRegex(RuntimeError,
-                    rf'(?i)independence check rejected history in context/plan\.md: {expected}'):
-                co.assert_fresh_prompt('shadow', 'Clean prompt')
-        (co.context / 'plan.md').write_text('Clean approved plan.')
-        for token, expected in (('F002', r'history in context/delta\.patch: F002'),
-                                ('prior finding', r'history in context/delta\.patch: prior'),
-                                (str(co.run_dir / 'F007'), r'history in context/delta\.patch: F007'),
-                                (str(co.run_dir / 'APPROVE'), r'history in context/delta\.patch: APPROVE')):
-            (co.context / 'delta.patch').write_text(token)
-            with self.assertRaisesRegex(RuntimeError, expected):
-                co.assert_fresh_prompt('shadow', 'Clean prompt')
-
-    def test_fresh_scan_does_not_mask_vendor_text_glued_to_known_path_tail(self):
-        use_lifecycle_on(self, self)
-        run_dir = self.root / 'run-C'
-        args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
-            '--workitem', str(self.workitem), '--run-dir', str(run_dir)])
-        co = rc.Coordinator(args)
-        (co.context / 'plan.md').write_text(str(co.run_dir) + 'laude approved this.')
-        with self.assertRaisesRegex(RuntimeError,
-                r'independence check rejected history in context/plan\.md: Claude'):
-            co.assert_fresh_prompt('shadow', 'Clean prompt')
-
-    def test_fresh_path_names_pass_fake_cli_but_prose_history_is_rejected(self):
+    def test_fresh_path_names_reach_the_shadow_through_the_fake_cli(self):
         result = self.run_coordinator('--exercise-revisions', env={'FAKE_DOC_DELTA': '1'})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         state = json.loads((self.run_dir / 'state.json').read_text())
@@ -3907,53 +3789,6 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         fresh = list((self.run_dir / 'evidence').glob('*-shadow.independence-inputs.json'))
         self.assertTrue(fresh)
         self.assertTrue(any('CLAUDE.md' in p.read_text() for p in fresh))
-        args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
-            '--workitem', str(self.workitem), '--run-dir', str(self.root / 'prose-check')])
-        co = rc.Coordinator(args)
-        for text in ('Restore the entry in CLAUDE.md.', 'Read `docs/Codex.md`.',
-                     'See "tools/Astra.js"; inspect /tmp/Claude.txt:7.'):
-            (co.context / 'plan.md').write_text(text)
-            co.assert_fresh_prompt('shadow', 'Clean prompt')
-        for text in ('Codex approved this.', 'Claude requested the change.',
-                     'Read CLAUDE.md. Prior verdict: APPROVE',
-                     'See tools/Codex.js:7. Response to reviewer: fixed.'):
-            (co.context / 'plan.md').write_text(text)
-            with patch('subprocess.Popen') as popen:
-                with self.assertRaisesRegex(RuntimeError, 'independence check rejected'):
-                    co.invoke('shadow', 'EXEC', 'Clean prompt', rc.fresh_review_schema(), fresh=True)
-                popen.assert_not_called()
-
-    def test_fresh_scan_with_vendor_named_support_root_and_diff_headers(self):
-        root = self.root / 'claude-501' / '.codex'
-        workspace = root / 'workspace'
-        workspace.parent.mkdir(parents=True)
-        subprocess.run(['git', 'clone', '-q', str(self.workspace), str(workspace)], check=True)
-        args = rc.parser().parse_args(['run', '--workspace', str(workspace),
-            '--workitem', str(self.workitem), '--run-dir', str(root / 'run')])
-        with patch.object(rc, 'HERE', root / 'support' / 'paired_session'), \
-             patch.object(rc, 'DEFAULT_GATE_PROMPT', root / 'support' / 'scripts' / 'gate.txt'):
-            co = rc.Coordinator(args)
-            self.assertIn(str(root / 'support'), co._fresh_scan_run_paths())
-            (co.context / 'delta-since-last-review.patch').write_text(
-                f'diff --git a{co.mirror_base}/current-review/CLAUDE.md '
-                f'b{co.mirror_base}/current-review/CLAUDE.md\n'
-                f'+++ b{root}/support/docs/CLAUDE.md\n'
-                f'diff --git a{co.mirror_base}/current-review/Makefile '
-                f'b{co.mirror_base}/current-review/Makefile\n'
-                f'+++ b{root}/support/paired_session/Makefile\n'
-                ' context from CLAUDE.md if available\n')
-            co.assert_fresh_prompt('shadow', 'Clean prompt')
-            co.assert_fresh_prompt('shadow', f'Read {root}/support/scripts before review.')
-            (co.context / 'plan.md').write_text('Per CLAUDE.md, keep tests.')
-            co.assert_fresh_prompt('shadow', 'Clean prompt')
-            (co.context / 'plan.md').write_text(f'Read {root}/support/paired_session/Makefile')
-            with self.assertRaisesRegex(RuntimeError, 'history in context/plan.md: claude'):
-                co.assert_fresh_prompt('shadow', 'Clean prompt')
-            for text in ('Claude said this is fine.', 'Claude.ai approved the plan.',
-                         'Codex.app signed off.', 'Per Claude.Then fix it.'):
-                (co.context / 'plan.md').write_text(text)
-                with self.assertRaisesRegex(RuntimeError, 'history in context/plan.md: (?:Claude|Codex)'):
-                    co.assert_fresh_prompt('shadow', 'Clean prompt')
 
     def test_approve_with_minor_is_advisory_in_next_author_prompt(self):
         result = self.run_coordinator('--shadow', 'off', '--adversarial-gate', 'off',
@@ -5322,19 +5157,6 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         path.write_text(json.dumps(result(0)) + '\n')
         self.assertEqual(co._collect('claude', path)[0], {'status': 'DONE'})
         self.assertEqual(rc.cli_env()['CLAUDE_CODE_DISABLE_BACKGROUND_TASKS'], '1')
-
-
-    def test_fresh_scan_rejects_ledger_ids_but_not_lowercase_identifiers(self):
-        use_lifecycle_on(self, self)
-        args = rc.parser().parse_args(['run', '--workspace', str(self.workspace), '--workitem', str(self.workitem),
-                                       '--run-dir', str(self.root / 'scan-run')])
-        co = rc.Coordinator(args)
-        (co.context / 'delta.patch').write_text('+    f720 = cap720.decode(t)\n+    frame1080 = None\n')
-        co.assert_fresh_prompt('shadow', 'Review the delta.')  # must not raise
-        (co.context / 'delta.patch').write_text('+    # see F015 for context\n')
-        with self.assertRaisesRegex(RuntimeError, 'F015'):
-            co.assert_fresh_prompt('shadow', 'Review the delta.')
-
 
 
     def test_codex_author_permissions_survive_fake_plan_and_exec_resume(self):

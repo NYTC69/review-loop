@@ -1,4 +1,4 @@
-"""V312: gate follow-ups - the off route's auto_commit note, refuse_removed_options and first-component model ids.
+"""V312: gate follow-ups - the off route's auto_commit note and refuse_removed_options.
 
 Bounded normal-use regressions (owner rule: users and models are assumed benign), not a malicious-evasion boundary.
 """
@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from paired_session import test_off_user_surface as tou
-from paired_session import test_v303a as v303a
 from paired_session import test_worktree_lifecycle as twl
 
 rc = twl.rc
@@ -91,38 +90,6 @@ class RemovedOptionsTests(unittest.TestCase):
                 self.assertEqual(code, 2, output)
                 self.assertIn('REFUSED: removed user option: ' + ' '.join(flag), output)
                 self.assertEqual((self.run_dir / 'state.json').read_bytes(), before)
-
-
-class FirstComponentModelIdTests(unittest.TestCase):
-    setUp = v303a.FrozenProductNameTests.setUp
-    freeze = v303a.FrozenProductNameTests.freeze
-    markers = v303a.FrozenProductNameTests.markers
-
-    def test_every_vendor_component_of_a_model_id_is_exempt(self):
-        for workitem in ('Implement claude-opus-5-5.', 'Switch the reader to Claude-Opus-5-5 (owner pick).'):
-            with self.subTest(workitem=workitem):
-                self.freeze(workitem)
-                self.assertEqual(self.markers('CLAUDE = "claude"'), [])
-                self.assertEqual(self.markers('OPUS = "opus"'), [])
-        self.freeze('Implement gpt-6-astra.')
-        self.assertEqual(self.markers('ASTRA = "astra"'), [])
-
-    def test_prose_and_path_forms_name_nothing(self):
-        for workitem, line, marker in (('A pre-Opus migration.', 'OPUS = "opus"', 'OPUS'),
-                                       ('A Claude-based tool.', 'CLAUDE = "claude"', 'CLAUDE'),
-                                       ('Install /opt/claude-opus-5-5/bin.', 'CLAUDE = "claude"', 'CLAUDE'),
-                                       ('Read claude-opus-5-5.md first.', 'CLAUDE = "claude"', 'CLAUDE'),
-                                       ('Use claude-opus-5-5/ as the cache.', 'CLAUDE = "claude"', 'CLAUDE')):
-            with self.subTest(workitem=workitem):
-                self.freeze(workitem)
-                self.assertIn(marker, self.markers(line))
-
-    def test_attribution_and_directories_stay_visible(self):
-        self.freeze('Implement claude-opus-5-5.')
-        for line, marker in (('Claude approved this', 'Claude'), ('/opt/claude-tools/', 'claude'),
-                             ('readers/opus/cache', 'opus'), ('Opus APPROVE', 'APPROVE')):
-            with self.subTest(line=line):
-                self.assertIn(marker, self.markers(line))
 
 
 if __name__ == '__main__':

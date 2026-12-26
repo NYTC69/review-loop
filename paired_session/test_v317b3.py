@@ -80,7 +80,7 @@ class AuthorRulingTests(unittest.TestCase):
             for prompt in prompts:
                 self.assert_notice(prompt, major)
 
-    def test_shadow_and_gate_prompts_with_a_ruling_pass_the_fresh_check_without_ids(self):
+    def test_shadow_and_gate_prompts_with_a_ruling_carry_no_ids(self):
         co, row = self.ready('on')
         co.args.reason = REASON
         co.args.expect = co.operator_intent('withdraw-findings', None, None)['digest']
@@ -90,7 +90,6 @@ class AuthorRulingTests(unittest.TestCase):
         snapshot = rc.git_snapshot(self.workspace)[0]
         for role, prompt in (('shadow', co._review_prompt('shadow', snapshot)), ('gate', co._gate_prompt(snapshot))):
             with self.subTest(role=role):
-                co.assert_fresh_prompt(role, prompt)
                 self.assertIn('operator decision: ' + REASON, prompt)
                 for value in (row['id'], 'O001', NOT_AGAIN, row['summary']):
                     self.assertNotIn(value, prompt)
@@ -109,7 +108,7 @@ class AuthorRulingTests(unittest.TestCase):
         self.assertEqual(co._author_prompt(), '\n'.join([   # the whole prompt as the base code builds it
             'Role: persistent codex implementer. Phase: EXEC.',
             f'Workspace: {co.workspace}', f'Work item: {co.context / "workitem.md"}', g1.BLOCKING_TASK,
-            co.author_control_contract(), 'Delivered review:\n' + delivered, rc.AUTHOR_HISTORY_RULE,
+            co.author_control_contract(), 'Delivered review:\n' + delivered, rc.BEHAVIOUR_RULE,
             'Do not commit or push. Do not load review-loop skills. Do not edit outside the workspace.',
             'For long commands, use the longest single wait your tool permits. Do not wait for another model.',
             'Return only JSON matching the supplied schema. READY means this turn is complete; HOLD means blocked.']))

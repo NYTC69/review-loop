@@ -42,7 +42,6 @@ class PolishRoundCompatibilityTests(unittest.TestCase):
                 stack.enter_context(patch.object(rc, 'program_snapshot', return_value=({'codex_bin': {'path': '/usr/bin/true'}}, None)))
                 stack.enter_context(patch.object(rc, 'refuse_default_codex_model_on_old_cli'))
                 stack.enter_context(patch.object(rc.Coordinator, '_head_commit', return_value='a' * 40))
-                stack.enter_context(patch.object(rc.Coordinator, '_introduced_history', return_value=[]))
                 stack.enter_context(patch.object(rc.Coordinator, '_capture_security_baseline', return_value={}))
                 stack.enter_context(patch.object(rc.Coordinator, '_start_ignore_coverage', return_value={}))
                 dispatch = stack.enter_context(patch.object(rc, '_execute_locked', side_effect=start))

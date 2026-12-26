@@ -6,7 +6,6 @@ import unittest
 
 from paired_session import review_report
 from paired_session import test_worktree_lifecycle as twl
-from paired_session import test_field31 as f31
 
 rc = twl.rc
 
@@ -94,7 +93,6 @@ class FilenameAndReportTests(unittest.TestCase):
             text = (co.context / material).read_text()
             self.assertIn('中文F123.md', text)
             self.assertNotIn('\\346', text)
-            self.assertEqual(co._introduced_history('context/' + material, text), [])
         patch_text = (co.context / 'delta.patch').read_text()
         self.assertIn('+++ b/中文F123.md', patch_text)
         self.assertIn('+++ "b/中文F123\\"引号.md"', patch_text)
@@ -119,28 +117,6 @@ class FilenameAndReportTests(unittest.TestCase):
         self.assertIn('`sum_ints.py`: [gate FAIL] correctness: reject bool\n  Basis: blocking class: correctness', text)
         self.assertIn('Proof it is fixed: test_sum_ints rejects True', text)
         self.assertIn('`sum_ints.py`: advisory naming\n  the name hides the intent', text)
-
-
-class HistoryFilenameTests(unittest.TestCase):
-    locals().update({name: getattr(f31.AuthorDeltaHistoryTests, name) for name in ('setUp', 'invoke', 'review', 'scan_rows')})
-
-    def test_history_diagnostic_names_quoted_git_paths(self):
-        name = 'web/日本語 " list.test.js'
-        self.t.write(name, f31.WITH_IDS)
-        self.review(shadow_scans=True)
-        [row] = self.scan_rows()
-        self.assertEqual(row['file'], name + ':1')
-        self.assertIn(name + ':2', row['summary'])
-
-    def test_history_diagnostic_names_unquoted_unicode_and_quoted_backslash(self):
-        names = ('web/中文.test.js', 'web/中文\\目录.test.js')
-        for name in names:
-            self.t.write(name, f31.WITH_IDS)
-        self.review(shadow_scans=True)
-        [row] = self.scan_rows()
-        for name in names:
-            self.assertIn(name + ':1', row['summary'])
-            self.assertIn(name + ':2', row['summary'])
 
 
 class RenderingTests(unittest.TestCase):

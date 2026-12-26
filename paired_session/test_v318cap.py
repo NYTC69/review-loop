@@ -93,7 +93,6 @@ class DispatchBudgetTests(unittest.TestCase):
             self.assertEqual(env['BASH_MAX_TIMEOUT_MS'], '13800000')   # V319-RULE: 14400 s less a 600 s answer margin
             self.assertEqual(actual, original.replace('gets 3600000 for a long command.',
                                                       'gets 13800000 for a long command.'))
-            co.assert_fresh_prompt(role, actual)
         actual, env, _ = self.dispatch(co, 'gate', maximum='20000000')
         self.assertEqual(env['BASH_MAX_TIMEOUT_MS'], '20000000')
         self.assertIn('gets 13800000 for a long command.', actual)
@@ -109,7 +108,7 @@ class DispatchBudgetTests(unittest.TestCase):
             baseline = old._gate_prompt('snapshot') if role == 'gate' else old._review_prompt(role, 'snapshot')
             for name in ('REVIEW_SEVERITY_GUIDANCE', 'LEDGER_DISPOSITION_GUIDANCE', 'APPROVE_CONVERSION_NOTE'):   # v3.8.1: the
                 baseline = baseline.replace(getattr(released, name), getattr(rc, name))                          # security rule text only
-            baseline = baseline.replace(released.REVIEW_HISTORY_GUIDANCE, rc.REVIEW_HISTORY_GUIDANCE)
+            baseline = baseline.replace(released.REVIEW_HISTORY_GUIDANCE, rc.REVIEW_BEHAVIOUR_GUIDANCE)
             if role == 'gate':   # WI-GATE1: the gate reports FAIL items, not class-labelled findings
                 baseline = baseline.replace('\n' + released.CLASS_LABEL_GUIDANCE.format(field='body'), '')
             baseline = baseline.replace('to that Bash call.', 'to a Bash call.').replace(
@@ -126,8 +125,8 @@ class DispatchBudgetTests(unittest.TestCase):
                 label = rc.CLASS_LABEL_GUIDANCE.format(field='summary') + rc.CLASS_LABEL_REUSE
                 baseline = baseline.replace(label + '\n', label + '\n' + rc.CLASS_REPAIR_GUIDANCE + '\n')
                 baseline = baseline.replace(
-                    rc.REVIEW_HISTORY_GUIDANCE + '\n',
-                    rc.REVIEW_HISTORY_GUIDANCE + '\n'
+                    rc.REVIEW_BEHAVIOUR_GUIDANCE + '\n',
+                    rc.REVIEW_BEHAVIOUR_GUIDANCE + '\n'
                     'If a blocking repair needs an in-scope operator ruling, return REVISE_NEEDS_OPERATOR '
                     'and put a short, explicit question in the summary of the first new blocking finding.\n')
                 baseline = baseline.replace('APPROVE in EXEC requires non-empty self_run_evidence.',

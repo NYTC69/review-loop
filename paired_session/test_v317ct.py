@@ -61,7 +61,6 @@ class PromptTests(unittest.TestCase):
         for role in ('shadow', 'gate'):
             prompt = co._gate_prompt('snapshot') if role == 'gate' else co._review_prompt(role, 'snapshot')
             prompts.append(prompt)
-            co.assert_fresh_prompt(role, prompt)
         for prompt in prompts:
             self.assertIn(rc.LONG_COMMAND_RULE, prompt)
 

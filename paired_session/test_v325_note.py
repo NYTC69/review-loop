@@ -172,10 +172,11 @@ class QueuedNoteTests(unittest.TestCase):
             pass
         co.state.update(status='ACTIVE', hold_reason='')
         for role, phase, fresh in (('shadow', 'POLISH-Q', True), ('author', 'POLISH-Q', True)):
-            with patch.object(co, 'assert_fresh_prompt', side_effect=Captured) as checked, \
+            with patch.object(co, 'command', side_effect=Captured), \
                     patch.object(co, '_program_state', return_value=(None, None)), self.assertRaises(Captured):
                 co._invoke_once(role, phase, 'Simplify.', {}, fresh=fresh)
-            self.assertEqual('Operator in-scope clarification [N001]' in checked.call_args.args[1], role == 'author')
+            sent = max(co.evidence.glob(f'*-{role}.prompt.txt')).read_text(encoding='utf-8')   # saved before the launch
+            self.assertEqual('Operator in-scope clarification [N001]' in sent, role == 'author')
 
 
 if __name__ == '__main__':

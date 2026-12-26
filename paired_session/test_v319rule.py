@@ -36,15 +36,11 @@ class RulePlacementTests(unittest.TestCase):
         """The final prompt _invoke_once builds (the one it scans and records), captured before any CLI starts."""
         class Stop(Exception):
             pass
-        seen = []
-
-        def capture(_role, final):
-            seen.append(final)
-            raise Stop()
         co.state['phase'] = phase
-        with patch.object(co, 'assert_fresh_prompt', side_effect=capture), self.assertRaises(Stop):
-            co._invoke_once(role, phase, prompt, rc.author_schema() if role == 'author' else rc.review_schema())
-        return seen[0]
+        with patch.object(co, 'command', side_effect=Stop), self.assertRaises(Stop):   # the prompt is saved before the launch
+            co._invoke_once(role, phase, prompt, rc.author_schema() if role == 'author' else rc.review_schema(),
+                            fresh=role in ('shadow', 'gate'))
+        return max(co.evidence.glob(f'*-{role}.prompt.txt')).read_text(encoding='utf-8')
 
     def pend_rejection(self, co, text):
         co.state['rejections'] = [{'id': 'R001', 'sha256': hashlib.sha256(text.encode()).hexdigest(), 'text': text,

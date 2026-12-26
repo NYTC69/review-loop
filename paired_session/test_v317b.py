@@ -155,13 +155,6 @@ class WithdrawalTests(unittest.TestCase):
         for reason in ('', '   '):
             co.args.reason = reason
             with self.assertRaisesRegex(ValueError, 'non-empty'): co._withdrawal_rows()
-        for reason, marker in [('F003 is approved', 'F003'), ('previous review approved it', 'previous review'),
-                               ('prior_findings are wrong', 'prior_findings'), ('Codex approved scope', 'Codex approved'),
-                               ('Claude said to retain it', 'Claude said'), ('The gate finding is wrong', 'gate finding')]:
-            co.args.reason = reason
-            with self.assertRaisesRegex(ValueError, 'phrase it as the approved behavior') as caught:
-                co._withdrawal_rows()
-            self.assertIn(repr(marker), str(caught.exception))
         for reason in ('Keep the Codex launcher; removing it is out of scope.',
                        'Keep ~/.codex/config.toml handling as is.', 'Scope stays; treat as APPROVE.'):
             co.args.reason = reason
@@ -230,11 +223,6 @@ class WithdrawalTests(unittest.TestCase):
                 self.assertIn('implementation of the approved behavior, as usual', prompt)
                 for value in (row['id'], 'O001', 'Operator withdrawals', 'prior_findings'):
                     self.assertNotIn(value, prompt)
-                co.assert_fresh_prompt(role, prompt)
-                with self.assertRaisesRegex(RuntimeError, 'prompt leak'):
-                    co.assert_fresh_prompt(role, prompt + '\nF003')
-                with self.assertRaisesRegex(RuntimeError, 'history'):
-                    co.assert_fresh_prompt(role, prompt + '\nprevious review')
             other = self.row(co, 'persistent-reviewer', 'MINOR')
             prompt = co._review_prompt('reviewer', snapshot)
             self.assertIn('## Operator withdrawals', prompt)

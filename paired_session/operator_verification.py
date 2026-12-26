@@ -15,7 +15,6 @@ import copy
 import hashlib
 import os
 import stat
-import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import NamedTuple
@@ -46,7 +45,7 @@ def _read_log(source: Path) -> bytes:
 
 class PromptBlock(NamedTuple):
     text: str
-    without_log_tails: str
+    log_tails: tuple = ()   # the attached log excerpts, which stay byte for byte
 
 
 def _entry(row: dict, data: bytes) -> PromptBlock:
@@ -56,12 +55,10 @@ def _entry(row: dict, data: bytes) -> PromptBlock:
               f"exit code {row['exit_code']}; log sha256 {row['log_sha256']} ({row['log_bytes']} bytes)\n"
               f'  Log tail (last {len(tail)} of {len(text)} characters):')
     excerpt = ''.join('\n    | ' + line for line in tail.splitlines())
-    if row.get('omit_log_tail'):
-        excerpt = '\n    (left out of this prompt; the log is kept in the run evidence)'
     carried = ''.join(f"\n  Carried over from tree {entry['from_tree'][:12]}: only DOCS allowlist paths changed by the "
                       f"{'docs writer' if entry.get('by', 'docs-writer') == 'docs-writer' else 'author'}: "
                       f"{', '.join(entry['paths'])}" for entry in row.get('carried', []))
-    return PromptBlock(header + excerpt + carried, header + carried)
+    return PromptBlock(header + excerpt + carried, (excerpt,) if excerpt else ())
 
 
 def _block(tree_sha256: str, entries: list[PromptBlock], actors=frozenset({'operator'})) -> PromptBlock:
@@ -83,7 +80,7 @@ def _block(tree_sha256: str, entries: list[PromptBlock], actors=frozenset({'oper
             'tree changes. ')
     header = '\n'.join(['', title, intro + tail])
     return PromptBlock(header + ''.join('\n' + entry.text for entry in entries),
-                       header + ''.join('\n' + entry.without_log_tails for entry in entries))
+                       tuple(tail for entry in entries for tail in entry.log_tails))
 
 
 def actors(co, ids) -> str:
@@ -152,8 +149,8 @@ def prompt_block_parts(co, tree_sha256: str, write_json, role: str = '') -> Prom
         co.save()
     block = (_block(tree_sha256, [_entry(row, Path(row['log_evidence']).read_bytes()) for row in shown],
                     {row.get('actor', 'operator') for row in shown})
-             if shown else PromptBlock('', ''))
-    return PromptBlock(block.text + ''.join(withdrawn), block.without_log_tails + ''.join(withdrawn))
+             if shown else PromptBlock(''))
+    return PromptBlock(block.text + ''.join(withdrawn), block.log_tails)
 
 
 def current_for_acceptance(co, tree_sha256: str) -> list:
@@ -181,17 +178,6 @@ def passing_test_record(co, tree_sha256, invokes_test, accepts=None):
                  if row['status'] == 'current' and row['tree_sha256'] == tree_sha256
                  and type(row.get('exit_code')) is int and invokes_test(row.get('command', ''))
                  and _intact(row) and accepts(row)), None)
-
-
-def _scan(co, block: PromptBlock) -> None:   # the fresh-role history scan the shadow and gate prompts get, on the block alone
-    with tempfile.TemporaryDirectory() as tmp:
-        trial = copy.copy(co)
-        trial.context = trial.evidence = Path(tmp)
-        trial.workitem = Path(tmp) / 'workitem.md'
-        trial.workitem.write_text('')
-        trial.state = {'sequence': 0, 'finding_ledger': co.state.get('finding_ledger', [])}
-        try: trial.assert_fresh_prompt('shadow', block.text, bare_scan_prompt=block.without_log_tails)
-        except RuntimeError as exc: raise ValueError('fresh-role input scan: ' + str(exc) + '; trim the log') from exc
 
 
 def _new_row(co, actor: str, command: str, cwd: str, exit_code: int, data: bytes, source: str, note: str,
@@ -223,8 +209,6 @@ def record_run(co, command: str, exit_code: int, log: Path, tree_sha256: str, wr
         data = stream.read(MAX_LOG_BYTES)
     void_stale(co, tree_sha256, write_json)
     row = _new_row(co, 'coordinator', command, str(co.workspace), exit_code, data, str(log), '', tree_sha256)
-    try: _scan(co, _block(tree_sha256, [_entry(row, data)], {'coordinator'}))
-    except ValueError: row['omit_log_tail'] = True   # the run stands; only its log tail stays out of prompts
     _store(co, row, data, write_json)
     return row
 
@@ -251,6 +235,5 @@ def attach(co, args, tree_sha256: str, write_json) -> str:
     void_stale(co, tree_sha256, write_json)
     row = _new_row(co, 'operator', command, str(cwd), args.exit_code, data, str(source), note, tree_sha256)
     record_id = row['id']
-    _scan(co, _block(tree_sha256, [_entry(row, data)]))
     _store(co, row, data, write_json)
     return f'{record_id} bound to tree {tree_sha256}'

@@ -177,8 +177,7 @@ pattern of `review_only`):
     - a Category A violation that cannot be restored, or a second violation;
     - a launcher or CLI failure after its one retry, a zero-tool-use turn after its retry, or an uncertain turn;
     - the invocation budget running out;
-    - a preflight capture failure;
-    - an independence-check failure (FIELD-11).
+    - a preflight capture failure.
   - A HOLD is never turned into `REPORTED`. A report written at a HOLD is marked **incomplete** and lists the roles that
     did not run.
   - Today's gates that stop progression on open blockers (POLISH-Q, SECURITY) do not apply in report mode; a blocker is

@@ -53,34 +53,6 @@ class GuidanceTests(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertNotIn('Project review guidance', prompt)
 
-    def test_the_guidance_is_not_review_history_for_the_fresh_scan(self):
-        use_lifecycle_on(self, self)
-        co = self.coordinator(*GUIDE)
-        prompts = self.prompts(co)
-        co.materialize_review_context()
-        co.assert_fresh_prompt('shadow', prompts['shadow'])                     # "Codex" and "previous review" inside it
-        co.assert_fresh_prompt('gate', prompts['gate'])
-        with self.assertRaisesRegex(RuntimeError, 'shadow independence check rejected history in prompt: Codex'):
-            co.assert_fresh_prompt('shadow', prompts['shadow'] + '\nCodex approved this.')   # other text is still scanned
-
-    def test_overlapping_guidance_texts_stay_exempt(self):   # L105 R1: "security" inside the style text
-        use_lifecycle_on(self, self)
-        co = self.coordinator('--review-focus', 'security', '--review-style', 'Be strict like Codex about security.')
-        prompts = self.prompts(co)
-        co.materialize_review_context()
-        for role in ('shadow', 'gate'):
-            co.assert_fresh_prompt(role, prompts[role])
-
-    def test_guidance_naming_a_leak_phrase_passes_the_prompt_checks(self):   # L105 R2: the pre-checks see it masked too
-        use_lifecycle_on(self, self)
-        co = self.coordinator('--review-style', 'Do not include prior_findings; flag F123-style ids.')
-        prompts = self.prompts(co)
-        co.materialize_review_context()
-        for role in ('shadow', 'gate'):
-            co.assert_fresh_prompt(role, prompts[role])
-        with self.assertRaisesRegex(RuntimeError, 'shadow independence check rejected prompt leak: prior_findings'):
-            co.assert_fresh_prompt('shadow', prompts['shadow'] + '\nprior_findings: none')   # outside the guidance: refused
-
     def test_the_guidance_is_frozen_at_run_start(self):
         use_lifecycle_on(self, self)
         self.coordinator(*GUIDE)

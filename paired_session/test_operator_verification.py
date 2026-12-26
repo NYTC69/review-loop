@@ -96,8 +96,6 @@ class OperatorVerificationTests(unittest.TestCase):
                 self.assertIn('    | ** TEST SUCCEEDED **', prompt)
                 self.assertIn('It is not a decision', prompt)
                 self.assertNotIn('host simulator', prompt)                   # the operator note stays in state and evidence
-                if role != 'reviewer':
-                    co.assert_fresh_prompt(role, prompt)                     # the fresh-role history scan passes
         co.state['phase'] = 'PLAN'
         self.assertNotIn(HEADER, co._review_prompt('reviewer', tree))     # the plan review has no tree to verify
 
@@ -155,7 +153,7 @@ class OperatorVerificationTests(unittest.TestCase):
         self.assertIn('WARNING:', attach.stdout)
         self.assertIn(f'does not match the configured test command:\n{configured}', attach.stdout)
 
-    def test_host_log_vendor_names_reach_fresh_roles_but_review_attribution_is_refused(self):
+    def test_host_log_vendor_names_reach_fresh_roles(self):
         self.host_tests = 'off'   # these pin the stop of a run without a host test run
         command = 'python3 -m unittest'
         flags = ('--lifecycle-mode', 'off', '--shadow', 'on', '--adversarial-gate', 'on')
@@ -172,10 +170,6 @@ class OperatorVerificationTests(unittest.TestCase):
                                               '--log', str(path), '--log-sha256', digest, '--note', 'ran on the host')
             return result, digest
 
-        refused, _ = attach('Codex approved the previous review.\n')
-        self.assertEqual(refused.returncode, 2, refused.stdout + refused.stderr)
-        self.assertIn('fresh-role input scan', refused.stdout)
-        self.assertFalse((evidence / 'operator-verification-V001.log').exists())
         tail = 'Provider fixtures exercised Claude and Codex'
         log = tail + '\nRan 1 test\nOK\n'
         attached, digest = attach(log)
@@ -291,9 +285,7 @@ class OperatorVerificationTests(unittest.TestCase):
         for label, over, message in (('empty note', {'note': '  \n'}, 'non-empty --note'), ('no note', {'note': None}, 'non-empty --note'),
                                      ('sha256 mismatch', {'log_sha256': '0' * 64}, 'log sha256 mismatch'),
                                      ('log in workspace', {'log': str(self.workspace / 'tracked.txt')}, 'outside the workspace and run dir'),
-                                     ('cwd outside', {'cwd': str(self.root)}, '--cwd must be the workspace'),
-                                     ('ledger id in log', {'log_text': 'fixes F001\n'}, 'fresh-role input scan'),
-                                     ('vendor claim in log', {'log_text': 'Codex approved this\n'}, 'fresh-role input scan')):
+                                     ('cwd outside', {'cwd': str(self.root)}, '--cwd must be the workspace')):
             with self.subTest(label):
                 with self.assertRaisesRegex(ValueError, message):
                     self.attach(co, **over)
