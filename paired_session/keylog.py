@@ -23,13 +23,14 @@ EVIDENCE_DECISIONS = ('acceptance.json', 'scope-note.txt', 'operator-note-*.txt'
                       'rejection-*.json', 'operator-ruling-*.json', 'operator-verification-*.json')
 RUN_COPIES = ('context/workitem.md', 'plan.md', 'findings-ledger.json', 'findings-ledger.md', 'open-findings.md',
               'review-comparison.md', 'delivery-report.md', 'review-report.md', 'scope-change-report.md', 'backlog.md',
-              'progress.jsonl', 'usage.json', 'usage.md')
+              'progress.jsonl', 'usage.json', 'usage.md', 'missed.jsonl')
 PRIOR_COPIES = ('plan.md', 'findings-ledger.json', 'review-comparison.md')
 DECISION_KEYS = ('review_verdicts', 'operator_notes', 'rejections', 'operator_rulings', 'operator_verifications',
                  'fresh_restatements', 'acceptance', 'scope_change_intent', 'abort_kind', 'operator_abort',
                  'hold_reason')
 GATE_KEYS = ('verdict', 'criteria', 'fail_items', 'advisory_items')
 DRIVERS, REQUESTS = 'drivers.jsonl', 'usage-requests.jsonl'
+MISSED = 'missed.jsonl'   # problems found after the delivery, one row each
 WORK_ID_RE = re.compile(r'(?<![A-Za-z0-9])WI-[A-Za-z0-9._-]+')
 # The usage keys behind input, cache_read and output of a Codex or Gemini turn.
 TURN_USAGE_KEYS = {'codex': ('input_tokens', 'cached_input_tokens', 'output_tokens'),
@@ -428,10 +429,12 @@ def metrics(run_dir: Path, state: dict, earlier: list, release) -> dict:
     title = work_item_title(text)
     item = state.get('work_item')
     item = item if isinstance(item, dict) else {'id': title_work_id(title)}   # saved by an earlier release
+    missed = Path(run_dir) / MISSED
     return {
         'run_id': Path(run_dir).name,
         'title': title,
         'work_item': {'uuid': state.get('item_uuid'), 'id': item.get('id'), 'branch': item.get('branch'), 'title': title},
+        'missed': sum(bool(line.strip()) for line in missed.read_bytes().split(b'\n')) if _regular(missed) else 0,
         'sessions': _sessions(_ledger_turns(states)), 'drivers': _drivers(run_dir),
         'repository': (state.get('replan') or {}).get('entry_workspace') or state.get('workspace'),
         'version': release, 'state_version': state.get('version'), 'status': state.get('status'),

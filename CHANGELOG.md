@@ -1,5 +1,15 @@
 # Changelog
 
+### v3.39.0：交付报告先回答四件事，交付后发现的问题也记下来
+
+- 问题：`delivery-report.md` 只列编号、快照、阶段和用量，项目主人不读，事后再问做成了什么、还剩什么；交付后才发现的问题没有地方记，说不出是哪一关漏的。
+- 两种生命周期的报告开头是 `## 做成了什么`、`## 审查抓到并修好了什么`、`## 还剩什么`、`## 要你做什么`；原有内容整体移到 `## 详情` 之下。四节由保存的 run 直接生成，不增加模型调用。
+- EXEC 作者的回答以 `For the owner` 部分开头（提示词新增两句）：一段话，加最多八行“发现过、现已修好的问题”清单。段落缺失时用工作项标题；不阻断、不产生 finding。
+- `## 审查抓到并修好了什么` 打印作者的清单，下面一行是台账里的数量（拦下并修好的、其余较小的和方案审查的）；没有清单时只有数量并指向详情。`## 还剩什么`、`## 要你做什么` 里的未解决问题保留评审原文（英文），会话转达时译成用户的语言。
+- `accept` 在最后一行 `ACCEPTED` 之前打印这四节；再次 `accept` 同样打印。以前版本写好的报告不重写。
+- 新命令 `paired-session missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none`：在已接受的 run 上记一行（`missed.jsonl`、关键日志、报告的 `## 交付后发现的问题`），`metrics.json` 增加 `missed` 计数；不改 `state.json` 和 `drivers.jsonl`。
+- 有意改变的测试（旧 → 新）：`test_l120` 的 `accept_and_check` 原来要求报告以 `# 交付报告…` 开头、输出最后两行是 `REPORT:` 和 `ACCEPTED`；现在要求报告以 `## 做成了什么` 开头且原标题在 `## 详情` 下，输出以 `REPORT:` 行、四节、`ACCEPTED` 结尾。
+
 ### v3.38.0：`run` 之后，后续命令只需要运行目录
 
 - 已保存的运行上，所有命令（`run`、`resume`、`note`、`accept`、`reject`、`withdraw-findings`、`attach-verification`、`queue-gate`、`status`、`stop`、`abort`）只需要动作、`--run-dir` 和该动作自己的参数；工作区、工作项和其他选项取自保存的运行。给出的路径与记录不一致时拒绝，重排计划前的原路径仍然有效。

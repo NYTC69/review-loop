@@ -17,6 +17,9 @@ At DONE, after the EXEC reviewer's approval and the gate's pass, the agent accep
 It waits for your decision on changes affecting production, production database data, user assets or payments,
 and when you asked for manual sign-off. It may raise the call cap and create a dedicated worktree without asking,
 and reports both.
+`accept` prints four short answers for the owner from the top of `delivery-report.md`; pass them on completely, putting lines that are
+not in the user's language into it. A problem
+found after the delivery is recorded with `paired-session missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none`.
 A request to review existing code hands off the same way as `run --review-only`, and an existing
 plan becomes the work item (PLAN drafts and reviews it again). `entry: legacy`, asking for "the legacy
 review-loop workflow" and resuming a legacy session are refused, and a failed check before the

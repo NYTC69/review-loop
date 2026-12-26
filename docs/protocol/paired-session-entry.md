@@ -450,6 +450,12 @@ acceptance with lifecycle on. Off acceptance returns the uncommitted tree.
   (the local commit, never pushed) or `UNCOMMITTED:` (the files to commit
   yourself) line verbatim, and show the delivery report named by its
   `REPORT:` line (`RUN_DIR/delivery-report.md`, written only at ACCEPTED).
+  `accept` prints the report's four answers for the owner (`## 做成了什么`, `## 审查抓到并修好了什么`,
+  `## 还剩什么`, `## 要你做什么`) before its last line; pass them on completely. Open problems in `## 还剩什么` and
+  `## 要你做什么` keep the reviewer's words, which are English: put every line that is not in the user's language into it.
+- When a problem shows up after a delivery, record it on that run:
+  `missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none` (the stage that should have seen it;
+  `late` is a step after the gate, `none` means no stage could have).
 - Reject only on the user's explicit rejection with their note: run
   `reject --intent-only --text NOTE`, show the digest, then run
   `reject --expect <digest> --text NOTE` in the host's long-command form (it

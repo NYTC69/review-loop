@@ -20,10 +20,12 @@ class DeliveryReportTests(unittest.TestCase):
         self.assertIn(DONE, done.stdout, done.stdout + done.stderr)
         accepted = self.run_operator_action('accept', *run)
         report = self.run_dir / 'delivery-report.md'
-        self.assertEqual(accepted.stdout.strip().splitlines()[-2:], [f'REPORT: {report}', 'ACCEPTED'],
-                         accepted.stdout + accepted.stderr)
+        summary = review_report.report_summary(report.read_text(encoding='utf-8'))
+        self.assertTrue(accepted.stdout.endswith(f'REPORT: {report}\n{summary}\nACCEPTED\n'),
+                        accepted.stdout + accepted.stderr)
         state, text = json.loads((self.run_dir / 'state.json').read_text()), report.read_text()
-        self.assertTrue(text.startswith(title), text)
+        self.assertTrue(text.startswith('## 做成了什么\n'), text)
+        self.assertIn('\n## 详情\n\n' + title, text)
         self.assertTrue(text.endswith(review_report.delivery_section(state)), text)   # the same section on both routes
         self.assertIn('- Critical：0 条', text)
         self.assertIn(f"- PLAN {state['plan_rounds']} 轮，EXEC {state['exec_rounds']} 轮", text)

@@ -174,6 +174,7 @@ review_focus: |
   and the [delivery scenario matrix](../../docs/protocol/scenario-matrix.md).
   See [the advisory rules](../../paired_session/README.md#minor-only-review-revisions) for open ledger rows.
 - **DONE acceptance** — after the EXEC reviewer's approval and the gate's pass the agent accepts by itself and reports it, creating no extra question. It waits for your decision on changes affecting production, production database data, user assets or payments, and when you asked for manual sign-off. It may raise the call cap and create a dedicated worktree without asking, and reports both.
+- **After acceptance** — the delivery report starts with four short answers (what was done, what the review caught and fixed, what is left, what you have to do); the agent passes on everything `accept` prints, putting lines that are not in your language into it (open problems keep the reviewer's words). A problem found later is recorded with `paired-session missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none` (the stage that missed it).
 - **Resume settings** — on a continuing `resume`, use `--author-model`, `--reviewer-model`, `--gate-model` or the
   corresponding `--*-effort` flags. Omitted flags keep their saved values. At a HOLD, `--*-vendor` with an explicit
   `--*-model` moves a role to another provider; model policy stays fixed.

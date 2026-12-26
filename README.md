@@ -235,7 +235,7 @@ the POLISH-Q fix leg. DOCS has no reviewer: a docs writer runs once (not at all 
 configured), a write outside the docs is rolled back, and the run goes
 on to SECURITY. DONE needs a passing result of the configured test on the final tree (a passing run, one with only declared
 known failures, or your waiver): the coordinator runs the command itself, or with `--host-tests off` the security reviewer
-runs it. The findings for your decision head the delivery report under `## 不阻塞、需要你决定` (and `open-findings.md` at DONE);
+runs it. The findings for your decision are listed under `## 不阻塞、需要你决定` in the delivery report's details (and in `open-findings.md` at DONE);
 at accept only these and the automatic-split follow-ups go to BACKLOG.md, under `## P1` and `## P2`.
 
 SECURITY stops the run for sensitive-looking paths or content hits in files the run added or changed, including
@@ -314,7 +314,9 @@ A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and say
   It waits for your decision on anything affecting production, production database data, user assets or payments,
   and when you asked for manual sign-off. It may raise the call cap and create a dedicated worktree without asking,
   and reports both. Lifecycle on requires SECURITY to pass; lifecycle off stops after the gate. It shows the delivery
-  report it writes, `delivery-report.md` in the run directory (in Chinese: the stages, the commit, the finding counts
+  report it writes, `delivery-report.md` in the run directory (in Chinese: first four short answers for you — what was
+  done, what the review caught and fixed, what is left, what you have to do — which `accept` also prints, then under
+  `## 详情` the stages, the commit, the finding counts
   by severity and final status with the ids still open, the rounds, the verdicts and the token totals). A review-only run (`/review-loop`
   on existing code, code-quality-loop) with lifecycle on makes one local commit by default when its commit checks pass (otherwise the
   change stays uncommitted and `accept` lists the files to commit yourself); `auto_commit: false` in
@@ -606,6 +608,10 @@ Only the output of one complete pytest or unittest run is matched; anything else
 
 **Run Directory** — Each run's state, evidence, findings ledger, usage and reports live in its run
 directory under `<repo>/.review-loop/runs/<UUID>/` (gitignored); legacy `.review-loop/sessions/` files are left on disk and never read.
+
+**Problems found later** — `paired-session missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none`
+records a problem that showed up after a delivery and the stage that missed it, in the run directory, its key log and
+its report.
 
 **Key logs** — A run directory mixes key files (metrics and decisions) with ordinary ones (prompts, transcripts,
 stdout/stderr, tree snapshots, archives, contexts, temp files). When a run ends as `ACCEPTED`, `REPORTED` or `ABORTED`,

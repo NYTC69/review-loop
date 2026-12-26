@@ -291,6 +291,17 @@ def tool_timeout_seconds(rows: list) -> Optional[int]:
     return None
 LEDGER_ID_RE = operator_decisions.FINDING_ID
 BLOCKING_REVIEW_SEVERITIES = {'CRITICAL', 'MAJOR', 'SECURITY'}
+OWNER_PART_INSTRUCTION = (
+    'In a READY answer (never in a HOLD), start body with the heading "## For the owner" and two to five plain sentences '
+    'that say what the owner can do now, or what no longer happens to them, with this whole work item (not only this '
+    'turn), in Chinese when the work item quotes the owner in Chinese and without file names. Right after that paragraph '
+    'list with "- ", most important first and at most eight lines, each problem that a review, the gate or a test found '
+    'in this work item, over all rounds, and that is fixed now, saying what would have gone wrong for the owner in the '
+    'same language, without ids, file names, quoted criteria or stage names (no list without such a problem); then put '
+    'the rest of body under its own "##" heading.')
+MISSED_STAGES = {'plan': '方案审查漏的', 'exec': '代码审查漏的', 'gate': '门审漏的', 'security': '安全审查漏的',
+                 'late': '门审之后的步骤漏的', 'none': '哪一关都看不出来'}
+MISSED_HEADING = '## 交付后发现的问题'
 SECURITY_FIX_LOOPS = 2   # WI-POSTGATE E (owner Q2): automatic author fixes of SECURITY-reviewer findings per run
 SECURITY_HOLD_PATCH = 'delta-since-security-hold.patch'   # the narrow loop's fix delta, in the review context
 GATE_DELTA_PATCH = 'delta-since-gate.patch'   # the gate recheck only: the change since the tree the gate judged
@@ -1030,6 +1041,37 @@ def abort_run(args: argparse.Namespace) -> int:
                 invocations_used=state.get('invocations_used'), invocation_cap=keylog._invocation_limit(state))
     keylog.finish_run(run_dir, state)
     print('ABORTED')
+    return 0
+
+
+def record_missed(args: argparse.Namespace) -> int:
+    """`missed`: one problem found after the delivery and the stage that missed it. Under the run lease it writes
+    missed.jsonl, the report's last section and the key log; never state.json or drivers.jsonl, and it reads no workspace."""
+    run_dir = Path(args.run_dir)
+    state = json.loads((run_dir / 'state.json').read_text(encoding='utf-8'))
+    if state.get('status') not in ('ACCEPTED', 'CLOSED'):
+        raise ValueError(f"missed records a problem of a delivered run; this run is {state.get('status')!r}")
+    text = (args.text or '').encode('utf-8', 'replace').decode('utf-8').strip()
+    if not text:
+        raise ValueError('missed needs --text with the problem that was found')
+    if not args.stage:
+        raise ValueError('missed needs --stage: ' + ', '.join(MISSED_STAGES))
+    row = {'time': datetime.now().astimezone().isoformat(timespec='seconds'), 'text': text, 'stage': args.stage}
+    path = run_dir / keylog.MISSED
+    with open(path, 'a', encoding='utf-8', newline='\n') as handle:
+        handle.write(json.dumps(row, ensure_ascii=False) + '\n')
+    try:   # the row is recorded: a later failure is a warning, so that a retry does not record it twice
+        report = run_dir / 'delivery-report.md'
+        if report.is_file():
+            body = report.read_bytes().decode('utf-8').rstrip('\n') + '\n'
+            if f'\n{MISSED_HEADING}\n' not in body:
+                body += f'\n{MISSED_HEADING}\n\n'
+            atomic_text(report, body + f"- {row['time']}（{MISSED_STAGES[args.stage]}）{' '.join(text.split())}\n")
+        keylog.write_keylog(run_dir, state)
+    except Exception as exc:
+        print(f'WARNING: recorded in {path}, but the report or key log was not updated: {type(exc).__name__}: {exc}',
+              file=sys.stderr)
+    print(f'MISSED: recorded ({args.stage}): {path}')
     return 0
 
 
@@ -5603,7 +5645,7 @@ class Coordinator:
         self.state.pop('terminal_hold_kind', None)
         self.state['accepted_at'] = record['timestamp']
         title = next((line.lstrip('# ').strip() for line in self.workitem.read_text(encoding='utf-8').splitlines() if line.strip()), '')
-        atomic_text(self.run_dir / 'delivery-report.md', '\n'.join([   # L120: as W's report, without its stages and commit
+        self._write_delivery_report('\n'.join([   # L120: as W's report, without its stages and commit
             '# 交付报告（lifecycle off）', '', f'- 运行：`{self.run_dir.name}`；工作项：{title}',
             f"- 结论：已接受（ACCEPTED）{'，--override-rejection' if record['override_rejection'] else ''}，{record['timestamp']}",
             '- 交付：lifecycle off 不提交，改动留在工作区；外部交付（push、PR、merge）未执行。',
@@ -5686,6 +5728,9 @@ class Coordinator:
             record['uncommitted'] = self._uncommitted_files()
         if scope := (self.state.get('replan') or {}).get('scope'):
             record['delivered_paths'] = replan.deliver(scope, delivery, self.evidence, git_snapshot, atomic_json)
+        if delivery.get('commit'):   # a scoped replan commits privately: ask the repository it was delivered to
+            record.update(self._main_membership(Path(scope['source']) if scope else self.workspace, delivery['commit'],
+                                                scope['ref'] if scope else intent.get('head_ref')))
         if backlog := self.state.get('repo_backlog'):
             record['repo_backlog'] = backlog
             print(self._repo_backlog_note(bool(delivery.get('commit'))))
@@ -5695,7 +5740,7 @@ class Coordinator:
         self.state.setdefault('events', []).append(record)
         self.state.update(acceptance=record, acceptance_state='ACCEPTED', status='ACCEPTED', accepted_at=record['timestamp'])
         self.state.pop('delivery_pending', None)
-        atomic_text(self.run_dir / 'delivery-report.md', worktree_lifecycle.delivery_report(
+        self._write_delivery_report(worktree_lifecycle.delivery_report(
             self.state, self.run_dir.name, self.workitem.read_text(encoding='utf-8'), delivery, self._owner_decision_lines()) + '\n'
             + review_report.delivery_section(self.state, waived_test_evidence(self.state)))
         keylog.append_driver(self.run_dir, 'accept')
@@ -5703,6 +5748,27 @@ class Coordinator:
         self.write_comparison()
         self._progress_terminal('ACCEPTED')
         return 'ACCEPTED'
+
+    def _write_delivery_report(self, detail: str) -> None:
+        """delivery-report.md: the owner's four sections, then `detail` below `## 详情`."""
+        summary = review_report.owner_sections(
+            self.state, self.run_dir, keylog.work_item_title(self.workitem.read_text(encoding='utf-8')) or '',
+            blocks_by_severity, waived_test_evidence(self.state), inherited_failures_remain(self.state))
+        atomic_text(self.run_dir / 'delivery-report.md', f'{summary}{review_report.DETAIL_HEADING}\n\n{detail}')
+
+    @staticmethod
+    def _main_membership(repository: Path, commit: str, head_ref: Optional[str]) -> dict:
+        """Whether the delivered commit is in the history of the local `main`; {} when that cannot be told."""
+        try:
+            code = candidate_tree.run_bounded(
+                candidate_tree.git_command('merge-base', '--is-ancestor', commit, 'refs/heads/main', cwd=repository),
+                cwd=repository, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60).returncode
+        except (OSError, RuntimeError, subprocess.SubprocessError):   # run_bounded: a timeout is a RuntimeError
+            return {}
+        if code not in (0, 1):
+            return {}
+        branch = head_ref[len('refs/heads/'):] if (head_ref or '').startswith('refs/heads/') else None   # else detached
+        return {'commit_in_main': code == 0, 'branch': branch}
 
     def _plan_changes_delivered(self) -> list[str]:
         """The paths that changed during a PLAN author turn and are part of the delivery (committed or not)."""
@@ -8627,6 +8693,8 @@ class Coordinator:
         pending = self.state.get('pending_author_result_sequence')
         receipt = next((row for row in self.state['turns'] if row['sequence'] == pending), None)
         prompt = self._author_prompt()
+        if phase == 'EXEC':   # the delivery report quotes the last EXEC author answer
+            prompt += '\n' + OWNER_PART_INSTRUCTION
         result = ({'answer': receipt['answer'], 'snapshot': receipt['snapshot_after'],
                    'sequence': pending, 'role': 'author'} if receipt else
                   self.invoke('author', phase, prompt, author_schema(reduced)))
@@ -13796,7 +13864,8 @@ def config_bool(value):
 def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument('action', choices=['run', 'resume', 'abort', 'snapshot',   # permission-probe: refused in main() (removed in v3.7.0)
-                                      'accept', 'reject', 'withdraw-findings', 'note', 'status', 'attach-verification', 'stop', 'queue-gate'],
+                                      'accept', 'reject', 'withdraw-findings', 'note', 'status', 'attach-verification', 'stop', 'queue-gate',
+                                      'missed'],
                    help='queue-gate: queue --gate-vendor and --gate-model (optional --gate-effort, --gemini-bin) for the gate that '
                         'has not run yet; it also works while the run is working')
     p.add_argument('--detach', action='store_true',
@@ -13926,7 +13995,9 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--accept-unverified-claude-author', action='store_true', help=argparse.SUPPRESS)   # removed in v3.7.0 (refuse_removed_options)
     p.add_argument('--accept-probe-skip', action='store_true', help=argparse.SUPPRESS)
     p.add_argument('--reason', help='operator reason for acceptance or withdraw-findings')
-    p.add_argument('--text', help='operator note text for note or reject, including --scope-change')   # V325-NOTE
+    p.add_argument('--text', help='operator note text for note or reject, including --scope-change; for missed, the problem')   # V325-NOTE
+    p.add_argument('--stage', choices=tuple(MISSED_STAGES),
+                   help='missed: the stage that should have seen the problem; none: no stage could have')
     p.add_argument('--file', help='read the operator note for note or reject, including --scope-change, from this file')   # V325-NOTE
     p.add_argument('--override-rejection', action='store_true', help=argparse.SUPPRESS)
     av = p.add_argument_group('attach-verification', 'operator evidence for the current tree (ACTIVE, HOLD or DONE before accept)')   # HELP-GROUP
@@ -14398,7 +14469,7 @@ def configure_parser(p: argparse.ArgumentParser, argv: list[str], ignore_profile
 
 
 RUN_FILLED_ACTIONS = ('run', 'resume', 'note', 'accept', 'reject', 'withdraw-findings', 'attach-verification', 'queue-gate',
-                      'status', 'stop', 'abort')
+                      'status', 'stop', 'abort', 'missed')
 SAVED_RUN_KEYS = ('workspace', 'workitem', 'config', 'replan', 'supersedes', 'profile', 'stop_after_plan')
 # Saved settings a later command takes as its own values. Roles, auto_commit, quality_writers, the review-only values,
 # gemini_bin, the test command and the lifecycle mode are restored where they are used.
@@ -14547,6 +14618,19 @@ def waived_test_evidence(state: dict) -> dict:
                                f"coordinator test run {proof['coordinator_test_evidence']}" if 'coordinator_test_evidence' in proof
                                else '')
     return evidence
+
+
+def inherited_failures_remain(state: dict) -> bool:
+    """Do declared known failures still fail at delivery? The latest inherited-failure receipt names a declared test, and
+    the passing proof of the approved tree, when there is one, is inherited too (saved state only, as above)."""
+    known = known_failures.summary(state)
+    if not known or not known['receipts'] or not set(known['declared']) & set(known['receipts'][-1]['failed']):
+        return False
+    reader = Coordinator.__new__(Coordinator)
+    reader.state, reader.args = state, argparse.Namespace(test_command=state['config']['test_command'])
+    proof = reader._test_proof(state.get('approved_snapshot'))
+    ran = proof.keys() & {'reused_test_evidence', 'operator_test_evidence', 'coordinator_test_evidence'}
+    return 'inherited_failures' in proof if ran else True
 
 
 def waiver_awaits_resume(state: dict) -> bool:
@@ -14731,6 +14815,8 @@ def _execute_locked(args: argparse.Namespace) -> int:
             print(f'UNCOMMITTED: no commit was made ({uncommitted_cause(co.state)}); commit these yourself: ' + ', '.join(rows))
         if status == 'ACCEPTED' and (report := co.run_dir / 'delivery-report.md').is_file():   # L120
             print(f'REPORT: {report}')
+            if summary := review_report.report_summary(report.read_text(encoding='utf-8', errors='replace')):
+                print(summary)
         print(status)
         return 0
     if issue := gate_surface_issue(args):
@@ -14785,14 +14871,14 @@ def main(argv=None) -> int:
     if known.action in OPERATOR_ABORTED_REFUSES and known.run_dir and operator_aborted_run(known.run_dir):
         print('REFUSED: ' + OPERATOR_ABORTED_REFUSAL)   # before the old-format gate and any read of the workspace
         return 2
-    if known.action not in ('status', 'stop', 'snapshot', 'abort') and any(
+    if known.action not in ('status', 'stop', 'snapshot', 'abort', 'missed') and any(
             run and saved_state_is_old(run) for run in (known.run_dir, known.supersedes)):
         print('REFUSED: ' + OLD_STATE_REFUSAL)
         return 2
     try:
         saved_run = read_saved_run(known.run_dir) if known.action in RUN_FILLED_ACTIONS else None
         raw_argv = fill_from_run(raw_argv, known.action, known.run_dir, saved_run)   # `stop --run-dir RUN` on its own
-        saved_abort = known.action == 'abort' and known.run_dir and (Path(known.run_dir).expanduser() / 'state.json').is_file()
+        saved_abort = known.action in ('abort', 'missed') and known.run_dir and (Path(known.run_dir).expanduser() / 'state.json').is_file()
         args = configure_parser(cli_parser, raw_argv, ignore_profile=saved_run is not None or saved_abort
                                 or known.action == 'queue-gate').parse_args(raw_argv)
         refuse_removed_options(args)
@@ -14873,6 +14959,19 @@ def main(argv=None) -> int:
     if (args.reason or '').strip() and not (accepts or args.override_rejection or args.action in ('accept', 'withdraw-findings')):   # N4-c
         print('REFUSED: --reason is only for accept and withdraw-findings')
         return 2
+    if args.action == 'missed':   # as abort: the workspace may be gone, so no check below and no workspace lease
+        if not (Path(args.run_dir) / 'state.json').is_file():
+            print('REFUSED: missed requires an existing coordinator run')
+            return 2
+        try:
+            with run_lease(Path(args.run_dir)):
+                return record_missed(args)
+        except ValueError as exc:
+            print('REFUSED: ' + str(exc))
+            return 2
+        except (RunLeaseError, OSError, RuntimeError) as exc:
+            print('HOLD: ' + str(exc))
+            return 2
     if args.action == 'abort':   # ends a run whose workspace may be gone: none of the checks below, no workspace lease
         if args.polish:
             parser().error('--polish is only valid with resume')

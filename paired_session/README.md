@@ -737,6 +737,23 @@ since the last dispatch, the run HOLDs until the clock is past that time again;
 elapsed time is never refunded. A scope-change successor starts without a
 deadline; pass the time it may use as its own `--wi-deadline`.
 
+## The owner's four answers and problems found later
+
+`delivery-report.md` starts with `## 做成了什么`, `## 审查抓到并修好了什么`, `## 还剩什么` and `## 要你做什么`; everything
+else follows below `## 详情`. They are rendered from the saved run without a model call and carry no finding ids, hashes or
+stage names (a follow-up work item's name, paths and commands are printed as they are). The last EXEC author answer starts
+with a `For the owner` part: a paragraph, which is the first section (else the work item's title), and a list of at most
+eight problems found and fixed in the work item, in the owner's words. The second section prints that list and one line of
+counts from the ledger (blocking problems fixed, and the others: smaller ones and those of the plan review); without a
+list it has the counts only and points to the details. Open problems in the last two sections keep the reviewer's words,
+so the driving session puts lines that are not in the user's language into it. `accept` prints the four sections before its last
+line, on a repeated `accept` too. A problem that shows up after the delivery is recorded with
+`paired-session missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none`, where the stage is the one that
+missed it (`late`: a step after the gate; `none`: no stage could have seen it). It works on an accepted run, also when its
+workspace is gone and its files were slimmed: one row in `missed.jsonl` (run directory and key log), one line under
+`## 交付后发现的问题` in an existing report, and the `missed` count in `metrics.json`. It changes neither `state.json` nor
+`drivers.jsonl`.
+
 ## Ending a run with abort
 
 `abort` is final: the run ends as `ABORTED` (`abort_kind` `operator`) and new work needs a new run. It works from
@@ -871,8 +888,8 @@ writer's HOLD answer stay HOLDs, and an operator code edit at a DOCS stop still 
 A failed DOCS writer receipt records the restored paths and the saved diff in `docs_rollback`. Quota retries run the same attribution check before the next writer.
 
 **Owner decision.** The `decide` rows (risk-first) are listed under `## 不阻塞、需要你决定`: at DONE in `open-findings.md` (with a note: `reject --text`
-fixes them now, `accept` leaves them to the backlog) and in a DONE NOTE, after accept at the top of `delivery-report.md`,
-right after 结论. Their run-backlog entries are P1 (`[P1]` in `backlog.md`). At accept, BACKLOG.md gets only the open P1 rows,
+fixes them now, `accept` leaves them to the backlog) and in a DONE NOTE, after accept in `delivery-report.md` below
+`## 详情`, right after 结论. Their run-backlog entries are P1 (`[P1]` in `backlog.md`). At accept, BACKLOG.md gets only the open P1 rows,
 as `[P1 needs owner decision]` under `## P1`, and the automatic-split follow-ups under `## P2`; a missing
 section is created before `## Done` (at the end when there is none). The report lists every other open finding by source,
 one line each, under `## 其余未关闭的发现`, and BACKLOG.md is not created or touched for them.

@@ -13,6 +13,7 @@ redacted, table pipes escaped, bounded.
 """
 import re
 from collections import Counter
+from pathlib import Path
 from typing import Optional
 
 try:
@@ -342,6 +343,159 @@ def delivery_section(state: dict, waived_evidence: Optional[dict] = None) -> str
     lines += [f"- {vendor}：{row['turns']} 次调用，输入 {row['input']}（其中缓存 {row['cached']}），输出 {row['output']}"
               + (f"；{row['unknown']} 次无用量记录" if row['unknown'] else '') for vendor, row in vendors.items()] or ['- 无']
     return '\n'.join(lines) + '\n'
+
+
+OWNER_HEADINGS = ('## 做成了什么', '## 审查抓到并修好了什么', '## 还剩什么', '## 要你做什么')
+DETAIL_HEADING = '## 详情'
+OWNER_LINES = 8
+# What the owner's four sections never show: class labels, ids, hashes and the names of internal stages and roles.
+_INTERNAL = re.compile(
+    r'\[class:[^\]]*\]|\[out-of-phase\]|\[gate [^\]]*\]|\b[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\b'
+    r'|\b(?=[0-9a-fA-F]*[a-fA-F])(?=[0-9a-fA-F]*[0-9])[0-9a-fA-F]{7,}\b|\b[FO]\d{3,}\b'
+    r'|\b(?:PLAN|EXEC|GATE|SHADOW|POLISH-Q|DOCS|FINISH|SECURITY|DELIVERY)\b'
+    r'|\b(?:adversarial-gate|persistent-reviewer|fresh-shadow|security-reviewer|security-preflight|docs-reviewer)\b'
+    r'|\bspecialist:[\w.-]+', re.ASCII)
+_WORK_ITEM = re.compile(r'(\bWI-[A-Za-z0-9._-]+)', re.ASCII)   # a work item's name is printed as it is
+# Program rows: their summaries carry record ids and log paths, so the owner reads these words instead.
+_PROGRAM_OPEN = {'test-failure': '配置的测试没有通过', 'secret-scan': '改动里有疑似密钥'}
+_ITEM = re.compile(r'\s*(?:[-*+•]\s+|\d{1,2}(?:[.)]\s+|、\s*))(.*)')
+
+
+def _plain(text, limit: int = 200) -> str:
+    """Model or operator text as one line of an owner section: redacted, without internal names, bounded."""
+    parts = _WORK_ITEM.split(' '.join(leak_scan.redact(str(text or '')).split()))
+    text = ''.join(part if index % 2 else _INTERNAL.sub('', part) for index, part in enumerate(parts))
+    text = ' '.join(re.sub(r'\(\s*[,;:]?\s*\)|\[\s*\]|（\s*）|``', '', text).split()).lstrip(' ,;:.，；：。')
+    return text if len(text) <= limit else text[:limit].rstrip() + '…'
+
+
+def _owner_answer(body) -> tuple:
+    """The `For the owner` part of an author answer: its first paragraph (at most five sentences) and the items of the
+    list that follows it. A heading, or text that is no list item after the paragraph, ends the part."""
+    lines = str(body or '').strip().splitlines()
+    if not lines or not re.match(r'\s*(?:#{1,6}\s*)?\**\s*For the owner\s*\**\s*[:：]?\s*\**\s*$', lines[0], re.I):
+        return '', []
+    part, items, ended = [], [], False   # ended: a blank line closed the paragraph or the last item
+    for line in lines[1:]:
+        if line.lstrip().startswith('#'):
+            break
+        if not line.strip():
+            ended = bool(part or items)
+        elif match := _ITEM.match(line):
+            items.append(match[1].strip())
+            ended = False
+        elif items and not ended and line[:1].isspace():   # a wrapped item
+            items[-1] += ' ' + line.strip()
+        elif not items and not ended:
+            part.append(line.strip())
+        else:
+            break
+    text = re.sub(r'(?<=[。！？，、；]) ', '', ' '.join(part))
+    return ''.join(re.findall(r'.+?(?:[。！？]|[.!?](?=\s|$)|$)', text)[:5]).strip(), items
+
+
+def _last_answer(state: dict) -> tuple:
+    turn = next((row for row in reversed(state.get('turns') or [])
+                 if row.get('role') == 'author' and row.get('phase') == 'EXEC' and isinstance(row.get('answer'), dict)
+                 and not any(row.get(key) for key in ('error', 'discarded', 'voided'))), {})
+    return _owner_answer((turn.get('answer') or {}).get('body'))
+
+
+def _fixed_section(state: dict, blocks, items: list) -> list:
+    """The author's list of the problems fixed, then one line of counts taken from the ledger."""
+    ledger = state.get('finding_ledger') or []
+    fixed = [row for row in ledger if row.get('status') == 'fixed']
+    blocking = [row for row in fixed if row.get('phase') != 'PLAN' and not row.get('out_of_delta') and blocks(row)]
+    if not fixed:
+        return ['这次审查没有抓到需要拦下再修的问题。']
+    # A failed test run replaces the row of the run before it, so the test failures are one problem, fixed when none is open.
+    tests = [row for row in blocking if row.get('source') == 'test-failure']
+    still_failing = any(row.get('source') == 'test-failure' and row.get('status') == 'open' for row in ledger)
+    count = len(blocking) - len(tests) + bool(tests and not still_failing)
+    lines = ['- ' + text for item in items if (text := _plain(item))][:OWNER_LINES]
+    return lines + [f'共修好 {count} 个需要拦下的问题，另外 {len(fixed) - len(blocking)} 个较小的或在方案审查中提出的问题'
+                    + ('。' if lines else '；具体内容见下面的详情。')]
+
+
+def _described(row: dict, text, limit: int = 200) -> str:
+    """One problem in the owner's words. A gate row of an acceptance criterion carries the criterion as its text, so it is
+    introduced as a requirement that was not met; a gate row of a blocking class loses the class name."""
+    if row.get('source') != 'adversarial-gate':
+        return _plain(text, limit) or '见详情'
+    if str(row.get('body', '')).startswith('Basis: acceptance criterion'):
+        return '没有达到验收要求：' + (_plain(text, limit) or '见详情')
+    return _plain(re.sub(r'^(\[gate [^\]]*\] )?(correctness|data-loss|security|money): ', '', str(text or '')), limit) or '见详情'
+
+
+def _effect(row: dict, limit: int = 200) -> str:
+    return _PROGRAM_OPEN.get(row.get('source')) or _described(row, row.get('failure_scenario') or row.get('summary'), limit)
+
+
+def _left_lines(state: dict, run_dir, inherited: bool) -> list:
+    ledger = state.get('finding_ledger') or []
+    known_ids = {row.get('id') for row in ledger}
+    unlisted = [row for row in open_backlog(state) if row.get('source') != 'auto-split by rule'
+                and not known_ids.intersection((row.get('id'), *row.get('ids', ())))]   # observations without a ledger row
+    rows = [row for row in ledger if row.get('status') == 'open'] + unlisted
+    order = [name for name, _ in SECTIONS]
+    problems = risk_first(sorted((row for row in rows if _section(row) != 'MINOR'),
+                                 key=lambda row: order.index(_section(row)) if _section(row) in order else len(order)))
+    smaller = len(rows) - len(problems)
+    lines = [f"- 一部分没做完的问题移交给了后续工作项 {split['target']}" for split in (state.get('round_splits') or {}).values()]
+    lines += ['- ' + _effect(row) for row in problems]
+    if inherited:
+        lines.append('- 改动之前就失败、已声明接受的测试仍然保留（见详情）')
+    hidden = max(0, len(lines) - OWNER_LINES)
+    counts = ([f'{hidden} 条没有列出的问题'] if hidden else []) + ([f'{smaller} 条较小的问题'] if smaller else [])
+    if counts:
+        paths = [f"`{Path(run_dir) / 'findings-ledger.md'}`"] + ([f"`{Path(run_dir) / 'backlog.md'}`"] if unlisted else [])
+        return lines[:OWNER_LINES] + [f"另有 {'、'.join(counts)}，完整清单：{' 和 '.join(paths)}"]
+    return lines or ['没有']
+
+
+def _names(names: list) -> str:
+    return '、'.join(f'`{name}`' for name in names[:5]) + (f' 等共 {len(names)} 个' if len(names) > 5 else '')
+
+
+def _action_lines(state: dict, run_dir, waived: dict) -> list:
+    """What the run already knows somebody has to do: one line per kind, five kinds."""
+    record = state.get('acceptance') or {}
+    lines = []
+    if decide := [row for row in open_backlog(state) if row.get('priority') == 'P1']:   # the rows accept files under P1
+        where = ('已记在 BACKLOG.md' if (state.get('repo_backlog') or {}).get('rows')
+                 else f"见 `{Path(run_dir) / 'backlog.md'}`")
+        shown = '；'.join(_effect(row, 80) for row in decide[:3]) + ('；……' if len(decide) > 3 else '')
+        lines.append(f'- 决定这 {len(decide)} 个问题修不修（{where}）：{shown}')
+    if names := record.get('uncommitted'):
+        lines.append('- 提交还没提交的文件：' + _names(names))
+    if record.get('commit_in_main') is False:
+        lines.append(f"- 把分支 `{record['branch']}` 合并进 main，本次的提交还不在里面" if record.get('branch')
+                     else '- 本次的提交不在任何分支上，也不在 main 里，请处理（提交号见详情）')
+    if written := state.get('ignored_config_written'):
+        lines.append('- 在任何工具运行它们之前，先检查这些被 git 忽略的可执行配置文件：' + _names(written))
+    delivered = {state.get('approved_snapshot'), (record.get('intent') or {}).get('tree_sha256')}
+    if commands := [row['test_waiver']['test_command'] for row in state.get('operator_rulings') or []
+                    if row.get('test_waiver') and row['test_waiver'].get('tree_sha256') in delivered
+                    and not waived.get(row.get('id'))]:
+        lines.append(f"- 配置的测试被免除，交付的版本没有通过记录，请自己运行：`{' '.join(commands[-1].split())}`")
+    return lines or ['没有']
+
+
+def owner_sections(state: dict, run_dir, title: str, blocks, waived: dict, inherited: bool = False) -> str:
+    """The four answers that head delivery-report.md, rendered from the saved state (no model call). `blocks`: whether a
+    ledger row is of a blocking severity and category; `waived`: the later evidence of each waived test; `inherited`:
+    declared known failures still fail."""
+    done, fixes = _last_answer(state)
+    bodies = ([_plain(done, 1000) or _plain(title) or '见详情'], _fixed_section(state, blocks, fixes),
+              _left_lines(state, run_dir, inherited), _action_lines(state, run_dir, waived))
+    return ''.join('\n'.join([heading, '', *body, '', '']) for heading, body in zip(OWNER_HEADINGS, bodies))
+
+
+def report_summary(report: str) -> str:
+    """The four sections of a written delivery report; '' for a report of an earlier release."""
+    if not report.startswith(OWNER_HEADINGS[0] + '\n'):
+        return ''
+    return report.split(f'\n{DETAIL_HEADING}\n', 1)[0].rstrip()
 
 
 STATUS_REASON_LIMIT = 1000
