@@ -175,6 +175,13 @@ class WaitTests(Base):
         self.saved({'version': rc.STATE_VERSION, 'status': 'ACTIVE'}, [{**stop, 'kind': 'dispatch'}, stop])
         self.held(self.wait(), 'STATUS: ACTIVE · since unknown (no matching time)')
 
+    def test_a_gate_fail_that_was_repaired_since(self):
+        self.saved({}, [{'ts': '2026-01-01T00:00:00Z', 'kind': 'verdict', 'verdict': 'FAIL', 'source': 'gate-recheck'},
+                        {'ts': '2026-01-01T00:00:01Z', 'kind': 'verdict', 'verdict': 'APPROVE'}])
+        for status, shown in (('fixed', 'gate FAIL (every item fixed since)'), ('open', 'gate FAIL; open F001')):
+            lines = self.lines(status='DONE', gate_fail_items=[{'id': 'F001'}], finding_ledger=[{'id': 'F001', 'status': status}])
+            self.assertEqual(lines[1], 'REVIEWS: reviewer APPROVE, ' + shown)
+
     def test_operator_abort_reason(self):
         self.saved({'version': rc.STATE_VERSION, 'status': 'ABORTED', 'abort_kind': 'operator',
                     'operator_abort': {'reason': 'superseded by another item ' + 'x' * 600}})

@@ -19,8 +19,6 @@ import time
 import unittest
 import uuid
 
-import paired_session  # noqa: F401 -- keeps the runs away from this machine's operator profiles
-
 IS_WINDOWS = os.name == 'nt'
 REPO = Path(__file__).resolve().parents[1]
 # unittest writes its progress to stderr. The committed fixture script folds it

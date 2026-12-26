@@ -324,14 +324,13 @@ class OneCommandTests(unittest.TestCase):
         result = self.ok(self.short('resume', '--detach'))
         last = result.stdout.splitlines()[-1]
         self.assertRegex(last, r'^DETACHED: pid \d+; ')
-        for command in (rc.saved_command(self.run_dir.resolve(), 'status', '--brief'),
-                        rc.saved_command(self.run_dir.resolve(), 'stop')):
+        for command in (rc.saved_command(self.run_dir.resolve(), 'wait'), rc.saved_command(self.run_dir.resolve(), 'stop')):
             self.assertIn(command, last)
         deadline = time.monotonic() + TIME_LIMIT
         while json.loads(record.read_text()).get('status') != 'exited' and time.monotonic() < deadline:
             time.sleep(0.2)
         self.assertEqual(json.loads(record.read_text())['exit_code'], 0)
-        self.ok(self.shell(rc.saved_command(self.run_dir.resolve(), 'status', '--brief')))
+        self.ok(self.shell(rc.saved_command(self.run_dir.resolve(), 'wait')))
         self.ok(self.shell(rc.saved_command(self.run_dir.resolve(), 'stop')))
 
     def test_stop_after_plan_survives_a_short_resume(self):

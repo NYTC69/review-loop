@@ -87,6 +87,8 @@ def test_status_is_compared_with_the_earlier_release(tmp_path, saved, capsys):
     compact = release(tmp_path / 'compact', show.replace("='utf-8')", "='utf-8').replace('  ', ' ')"))
     crash = release(tmp_path / 'crash', "raise KeyError('lifecycle')\n")
     assert rehearse(capsys, 'status', run, '--release', same, '--old', old)[0] == 0
+    here, there = (release(tmp_path / name, show + 'print(sys.argv[0])\n') for name in ('work', 'there'))
+    assert rehearse(capsys, 'status', run, '--release', here, '--old', there)[0] == 0   # also when one is the run's workspace
     code, out = rehearse(capsys, 'status', run, '--release', more, '--old', old)
     assert code == 1 and 'another answer: before: stderr: | now: Gate item F001' in out
     code, out = rehearse(capsys, 'status', run, '--release', compact, '--old', old)   # the copy keeps the saved layout

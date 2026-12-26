@@ -31,6 +31,14 @@ def answer(release: Path, action: str, run: Path, state: dict, *flags: str) -> t
     return done.returncode, done.stdout, done.stderr
 
 
+def without_programs(result: tuple, *releases: Path) -> tuple:
+    """A printed command names the program of the release that printed it: no difference between two answers."""
+    texts = result[1:]
+    for release in releases:
+        texts = [text.replace(str(release / 'bin' / 'paired-session'), 'paired-session') for text in texts]
+    return result[0], *texts
+
+
 def last_line(result: tuple) -> str:
     return f'exit status {result[0]}: ' + ((result[1] + result[2]).strip().splitlines() or ['no output'])[-1][:200]
 
@@ -44,7 +52,7 @@ def first_difference(before: tuple, now: tuple) -> str:
 
 def rehearse_status(copy: Path, state: dict, release: Path, old: Path) -> tuple[str, str]:
     for flags in (('--brief', '60'), ()):
-        before, now = (answer(root, 'status', copy, state, *flags) for root in (old, release))
+        before, now = (without_programs(answer(root, 'status', copy, state, *flags), old, release) for root in (old, release))
         if now[0]:   # also when both releases fail in the same way
             return 'no answer', last_line(now)
         if now != before:

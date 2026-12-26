@@ -96,12 +96,9 @@ class DetachTests(unittest.TestCase):
         self.assertTrue(banner.startswith('ROLES: '), result.stdout)
         self.assertTrue(receipt.startswith('DETACHED: pid '), result.stdout)
         pid = int(receipt.split()[2].rstrip(';'))
-        record, _ = rc.detach_paths(self.h.run_dir)
-        self.assertIn(f'wait until pid {pid} has exited (record {record} then reads "exited" with the exit code)',
-                      result.stdout)
         saved = self.h.run_dir.resolve()
-        self.assertIn(f"then read the last line of its log and `{rc.saved_command(saved, 'status', '--brief')}`; stop with "
-                      f"`{rc.saved_command(saved, 'stop')}`", result.stdout)
+        self.assertIn(f"; follow it with `{rc.saved_command(saved, 'wait')}`; stop with `{rc.saved_command(saved, 'stop')}`",
+                      result.stdout)
         self.assertLess(time.monotonic() - started, tsc.scaled(10))           # the caller does not wait for the run
         self.assertNotEqual(os.getsid(pid) if alive(pid) else None, os.getsid(0))   # a new session, outside the caller's
         self.assertTrue(self.wait(lambda: self.record().get('status') == 'exited'), self.record())

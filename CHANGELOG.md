@@ -8,8 +8,11 @@
 - 前台 `run`、`resume`、`reject` 在最后一行之前打印同样的内容；原来的 `NEXT:`、`COMMAND:` 并入其中，文字不变，最后一行不变。
 - 不带 `--config` 的新 `run` 依次取 `~/.config/review-loop/paired-session.<仓库名>.json`、`paired-session.json`，取到的那一个文件等同于用 `--config` 给出；原来的“profile 未使用”NOTE 删除。
 - `run`、`resume`（含 `--detach`）打印一行 `ROLES:`：各角色的厂商、模型、effort 和所用的操作者文件。
+- `--detach` 的回执在 `DETACHED: pid …; log …;` 之后给出 `wait` 和 `stop` 两条命令；原来的“等 pid 退出、读记录、读日志最后一行”删除（旧 → 新：`test_detach`、`test_one_command` 对回执后半句的断言）；仍在运行时再次 `--detach` 的拒绝语和 `--detach` 的帮助也改为 `wait`。
+- `scripts/rehearse_saved_runs.py` 比较两个版本的回答时不再把打印的命令里各自的程序路径算作不同。
+- 入口说明写明：有操作者 profile 时，只有用户为这次运行点名时才传角色的厂商、模型或 effort，通用说明（CLAUDE.md、AGENTS.md）里的不传。
 - 测试进程不读本机的 `~/.config/review-loop`（内部变量 `PAIRED_SESSION_INTERNAL_TEST_OPERATOR_DIR`）。
-- 有意改变的测试（旧 → 新）：`test_v319` 原来要求打印“profile 未使用”NOTE 且不加载，现在要求加载该文件且没有 NOTE（改名 `test_direct_cli_uses_the_conventional_operator_profile`）；`test_detach` 两处原来要求调用方输出以 `DETACHED:` 开头，现在先是 `ROLES:` 行、最后一行是回执（并发的两次按最后一行判断）；`test_progress` 的静默输出比较现在忽略各自的 `since` 时间；`test_winend2end` 增加一行 `import paired_session` 用于隔离。`review-loop.json` 中 `paired_readme_direct_cli_operator_profile_note` 的句子改为说明新 `run` 自动查找操作者 profile 的那一句。
+- 有意改变的测试（旧 → 新）：`test_v319` 原来要求打印“profile 未使用”NOTE 且不加载，现在要求加载该文件且没有 NOTE（改名 `test_direct_cli_uses_the_conventional_operator_profile`）；`test_detach` 两处原来要求调用方输出以 `DETACHED:` 开头，现在先是 `ROLES:` 行、最后一行是回执（并发的两次按最后一行判断）；`test_progress` 的静默输出比较现在忽略各自的 `since` 时间。`review-loop.json` 中 `paired_readme_direct_cli_operator_profile_note` 的句子改为说明新 `run` 自动查找操作者 profile 的那一句。
 
 ### v3.39.0：交付报告先回答四件事，交付后发现的问题也记下来
 

@@ -78,7 +78,8 @@ checkout's folder name), else `paired-session.json` there; pass `--config` only
 for another place. It replaces `<workspace>/.review-loop/paired-session.json`
 (non-program limits only).
 Role/vendor/program/test-command settings belong in the operator profile,
-outside the workspace and run directory. CLI options override the profile.
+outside the workspace and run directory. CLI options override the profile. When there is one, pass a role's vendor,
+model or effort only if the user asks for it for this run, never from general instructions (CLAUDE.md, AGENTS.md).
 
 When a role would approve a tree without passing test evidence, or a gate repair is about to be reviewed without a
 result for its tree, the coordinator runs the explicitly configured test

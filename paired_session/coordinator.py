@@ -1600,7 +1600,7 @@ def detach(raw_argv: list, run_dir: str, banner: Optional[str] = None) -> int:
         os.close(lock_fd)
         held = detach_holder(run_dir)
         print(f"REFUSED: a detached command for this run dir is still running (pid {held.get('pid') if isinstance(held, dict) else held}); "
-              f"poll `{saved_command(Path(run_dir).expanduser().resolve(), 'status', '--brief')}` or use "
+              f"follow it with `{saved_command(Path(run_dir).expanduser().resolve(), 'wait')}` or end it with "
               f"`{saved_command(Path(run_dir).expanduser().resolve(), 'stop')}`")
         return 2
     try:   # under the lock: an older run's record must never be read as this command's
@@ -1624,9 +1624,8 @@ def detach(raw_argv: list, run_dir: str, banner: Optional[str] = None) -> int:
             return 2
         if banner:
             print(banner)
-        print(f'DETACHED: pid {answer[3:].decode()}; log {log}; wait until pid {answer[3:].decode()} has exited '
-              f'(record {record} then reads "exited" with the exit code), then read the last line of its log '
-              f"and `{saved_command(Path(run_dir).expanduser().resolve(), 'status', '--brief')}`; stop with "
+        print(f'DETACHED: pid {answer[3:].decode()}; log {log}; '
+              f"follow it with `{saved_command(Path(run_dir).expanduser().resolve(), 'wait')}`; stop with "
               f"`{saved_command(Path(run_dir).expanduser().resolve(), 'stop')}`")
         return 0
     os.close(ready)
@@ -13872,7 +13871,7 @@ def parser() -> argparse.ArgumentParser:
                         'has not run yet; it also works while the run is working')
     p.add_argument('--detach', action='store_true',
                    help='run, resume or reject in a new session, outside the host\'s process tree, and return '
-                        'at once with its pid and log; poll `status --brief`; `stop` ends it (docs/detach.md)')
+                        'at once with its pid and log; follow it with `wait`; `stop` ends it (docs/detach.md)')
     p.add_argument('--timeout-minutes', help='wait only: give up after this long (exit 3); 0 looks once')
     p.add_argument('--workspace', required=True)
     p.add_argument('--workitem', required=True)
@@ -14820,6 +14819,9 @@ def summary_lines(run_dir: Path, state: dict, extra_args=(), scripts: Optional[P
         last['gate' if source.startswith('gate') else 'reviewer'] = row.get('verdict')
     if not last.get('reviewer') and (recorded := state.get('review_verdicts')):
         last['reviewer'] = recorded[-1].get('effective_verdict')
+    if last.get('gate') == 'FAIL' and (items := review_report.gate_item_outcomes(state)) and all(
+            row['status'] == 'fixed' for row in items):   # repaired after the gate's last look
+        last['gate'] = 'FAIL (every item fixed since)'
     reviews = ', '.join(f'{role} {last[role]}' for role in ('reviewer', 'gate') if last.get(role))
     ids = [str(row.get('id')) for row in state.get('finding_ledger') or [] if row.get('status') == 'open']
     if ids:
@@ -15110,7 +15112,7 @@ def main(argv=None) -> int:
     known = early.parse_known_args(raw_argv)[0]
     if known.action == 'wait':   # needs only the run folder: before the old-run gate, profiles, PATH and leases
         return wait_command(raw_argv)
-    if known.timeout_minutes is not None:
+    if known.timeout_minutes is not None and known.action != 'queue-gate':   # queue-gate names each flag it does not take
         print('REFUSED: --timeout-minutes is only for wait')
         return 2
     if known.action == 'permission-probe':   # v3.7.0: before any profile, state, lease or run dir
@@ -15127,6 +15129,7 @@ def main(argv=None) -> int:
         saved_run = read_saved_run(known.run_dir) if known.action in RUN_FILLED_ACTIONS else None
         raw_argv = fill_from_run(raw_argv, known.action, known.run_dir, saved_run)   # `stop --run-dir RUN` on its own
         if (known.action == 'run' and known.config is None and known.workspace and known.run_dir
+                and not (known.detach and winplat.IS_WINDOWS)   # refused below; the search asks git
                 and not (Path(known.run_dir).expanduser() / 'state.json').exists()
                 and (found := operator_profile(known.workspace))):
             raw_argv = [*raw_argv, '--config', str(found)]   # a new run behaves as if it had been given
