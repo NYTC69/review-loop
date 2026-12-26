@@ -62,7 +62,6 @@ class FastPlanTests(unittest.TestCase):
             ('glob', WORKITEM.replace('sum_ints.py', 'sum_[int].py'), FAKE_SCENARIO_MATRIX, 'Files to change'),
             ('no-criteria', WORKITEM.replace('1. Sum integers and reject booleans.', 'Sum integers.'), FAKE_SCENARIO_MATRIX, 'Acceptance criteria'),
             ('matrix', WORKITEM, '', 'missing the ## Scenario matrix section'),
-            ('history', WORKITEM, FAKE_SCENARIO_MATRIX + '\nUse `~/.codex/sessions/`.\n', 'codex'),
         )
         for name, workitem, draft, reason in cases:
             with self.subTest(name=name):
@@ -72,7 +71,7 @@ class FastPlanTests(unittest.TestCase):
                 result = self.run_coordinator(*tgo.OFF, *fast, '--stop-after-plan', env={'FAKE_FIRST_PLAN_MATRIX': draft})
                 self.assertIn(tgo.rc.PLAN_STOP_REASON, result.stdout, result.stdout + result.stderr)
                 state = self.state()
-                self.assertEqual(state['plan_reviews'], 2 if name in ('matrix', 'history') else 1)
+                self.assertEqual(state['plan_reviews'], 2 if name == 'matrix' else 1)
                 if reason:
                     decision = state['fast_plan']
                     self.assertEqual(decision['outcome'], 'fallback')

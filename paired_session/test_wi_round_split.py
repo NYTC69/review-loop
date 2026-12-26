@@ -192,9 +192,7 @@ class RoundSplitTests(unittest.TestCase):
         for name, settings, reason in (
                 ('no-core', {'FAKE_REDUCED_NO_CORE': '1'}, 'cannot be separated'),
                 ('invalid', {'FAKE_RETAINED_WORKITEM': 'Work item missing criteria'},
-                 'retained_workitem has no non-empty "## Acceptance criteria" section'),
-                ('history', {'FAKE_RETAINED_WORKITEM': '# Work item\n\n## Acceptance criteria\n\n- Fix F123.'},
-                 'ledger-id-shaped tokens')):
+                 'retained_workitem has no non-empty "## Acceptance criteria" section')):
             with self.subTest(name=name):
                 self.run_dir = self.root / name
                 env = {**self.script('PLAN', 'correctness:first blocker', 'money:second blocker'), **settings}

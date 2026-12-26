@@ -3755,19 +3755,11 @@ runpy.run_path({str(FAKE)!r}, run_name="__main__")
         state = json.loads((self.run_dir / 'state.json').read_text())
         self.assertIn('verified_claims protocol error after one retry', state['hold_reason'])
 
-    def test_fresh_roles_reject_ledger_ids_in_referenced_plan_before_launch(self):
+    def test_author_prompt_asks_for_the_current_plan_only(self):
         use_lifecycle_on(self, self)
         args = rc.parser().parse_args(['run', '--workspace', str(self.workspace),
             '--workitem', str(self.workitem), '--run-dir', str(self.run_dir)])
-        co = rc.Coordinator(args)
-        (co.context / 'plan.md').write_text('# Plan\n## Response to F002\nPrior review discussion.\n')
-        for role in ('shadow', 'gate'):
-            with self.assertRaisesRegex(RuntimeError, 'ledger ids in context/plan.md'):
-                co.invoke(role, 'EXEC', 'Clean prompt referencing the plan file.',
-                          rc.fresh_review_schema(), fresh=True)
-        self.assertEqual(co.state['sequence'], 0)
-        self.assertEqual(list(co.evidence.glob('*.prompt.txt')), [])
-        self.assertIn('current plan only', co._author_prompt())
+        self.assertIn('current plan only', rc.Coordinator(args)._author_prompt())
 
     def test_fresh_inputs_are_recorded_before_launch(self):
         use_lifecycle_on(self, self)

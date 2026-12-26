@@ -17,7 +17,8 @@
     - `test_wi_e3`：账本外的编号原样保留；旧的拒绝（None）→ 原文返回；要求重述的用例删除。`test_wi_note`：只有 shadow 和 gate 打码；要求重述的用例删除。
     - `test_review_only_entry`：工作项和路径拒绝、继承归档的用例删除；`_review_start_root` → 保存的基线。`test_keylog`：`history_mirror` 断言 → `mirror`。
     - `test_operator_verification`：日志用词拒绝删除。`test_host_tests`：“扫描拒绝后省略日志尾部”一半删除。`test_v317b`：理由用词拒绝删除。
-    - `test_real_coordinator`：扫描用例删除；台账通道和启动输入记录两条只留非扫描断言；scope change 与 note 用例去掉拒绝和提示断言。
+    - `test_real_coordinator`：扫描用例删除；台账通道和启动输入记录两条只留非扫描断言；scope change 与 note 用例去掉拒绝和提示断言；`test_fresh_roles_reject_ledger_ids_in_referenced_plan_before_launch` 去掉启动前拒绝的断言，只留作者提示一条（改名 `test_author_prompt_asks_for_the_current_plan_only`）。
+    - `test_wi_fastplan`、`test_wi_round_split`：各删一个用词案例（fast PLAN 因用词回退；缩减计划因编号停止），其它案例不变。
     - `test_v312s`：原来借用查找模块的仓库夹具 → 自带夹具（断言不变）。`test_run_root_in_repo`：`_review_start_*` → 保存的基线；缺基线时的 HOLD 断言删除（该 HOLD 只服务于已删的查找）。`test_claude_temp`：计划扫描掩码用例删除。
     - `test_v317b3`、`test_v317ct`、`test_v317p`、`test_v317sp`、`test_v317fa`、`test_v318cap`、`test_v319rule`、`test_v325_note`、`test_v3a3`、`test_v317g1`、`test_v317ff`：只去掉或替换途中碰到已删函数和常量的行，其它断言保留。
 

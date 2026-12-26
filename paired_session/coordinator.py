@@ -7216,7 +7216,7 @@ class Coordinator:
         rewrite = self.state.get('plan_history_rewrite') or {}
         delivered = str(self.state.get('delivered_review') or '')
         restating = (self.state.get('next') == 'author' and 'carries review history' in delivered and delivered.startswith(
-            ('The reviewer ' 'approved the plan, but', 'The plan was approved with advisory rows left open')))
+            ('The reviewer approved the plan, but', 'The plan was approved with advisory rows left open')))
         if not (rewrite.get('status') in ('requested', 'written', 'failed') or restating
                 or reason.startswith('approved plan input carries review history')):
             return False
@@ -11808,7 +11808,7 @@ class Coordinator:
                 self.state['pending_reviewer_result_sequence'] = None
                 self.hold(hold_explanation('shadow HOLD', shadow_rows, shadow['answer'].get('self_run_evidence')))
                 return
-        if (phase == 'EXEC' and failures and not host_failed and reviewer_raw_verdict == 'APP' 'ROVE' and not secrets and not [
+        if (phase == 'EXEC' and failures and not host_failed and reviewer_raw_verdict == 'APPROVE' and not secrets and not [
                 row for row in self.blocking_open_findings() if row['source'] != 'test-failure']):
             # R5: the reviewer approved and only the configured test failed in its sandbox: no fix round is used; the
             # operator runs the test on the host and attaches the record (or fixes a real failure), then resume re-reviews
@@ -11885,7 +11885,7 @@ class Coordinator:
             self.state.setdefault('approve_refusals', []).append({'sequence': result['sequence'], 'phase': phase, 'reason': refusal})
             for receipt in self.state.get('turns', []):
                 if receipt.get('sequence') == result['sequence']: receipt['approve_refusal'] = refusal
-        effective_verdict = 'APP' 'ROVE_WITH_ADVISORY' if advisory_exit else answer['status']
+        effective_verdict = 'APPROVE_WITH_ADVISORY' if advisory_exit else answer['status']
         self.record_review_verdict(result['sequence'], phase, reviewer_raw_verdict, effective_verdict, rf5=bool(refusal))
         new_blocking = [row for row in new_rows if blocks_by_severity(row)]   # WI-GATE1 S3
         auto_exec = phase == 'EXEC' and self._automatic_initial_exec()
@@ -11895,7 +11895,7 @@ class Coordinator:
                                   and any(row.get('needs_confirmation') for row in shadow_rows))
         awaiting_confirmation = (same_tree_confirmation or phase == 'EXEC' and (answer['status'] == 'APPROVE' or
                                  (auto_exec and self.state['exec_rounds'] >= limit and not ruling and not secrets
-                                  and not failures and answer['status'] == 'REV' 'ISE'))
+                                  and not failures and answer['status'] == 'REVISE'))
                                  and any(row.get('needs_confirmation') for row in self.open_findings()))
         stop_rule = (self._update_stop_rules(result['sequence'], answer, effective_verdict)
                      if phase == 'EXEC' and not awaiting_confirmation and not self.state['config'].get('review_report') else None)
@@ -11918,7 +11918,7 @@ class Coordinator:
         if converge and confirming:
             self.state.pop('confirm_shadow_rows', None)
         self.state.pop('reviewer_retry', None)
-        if reduced and answer['status'] != 'APP' 'ROVE':
+        if reduced and answer['status'] != 'APPROVE':
             reason = (hold_explanation('reviewer HOLD', persistent_findings, answer.get('self_run_evidence'))
                       if answer['status'] == 'HOLD' else
                       ('; '.join(f"{row['id']} {row['summary']}" for row in blocking) or 'reviewer requested changes'))
