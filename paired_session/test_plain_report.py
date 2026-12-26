@@ -74,7 +74,7 @@ class RenderTests(unittest.TestCase):
         ledger = [row('F001', status='fixed'), row('F002', 'HIGH', 'fixed', source='adversarial-gate'),
                   row('F003', 'MINOR', 'fixed'), row('F004', status='fixed', phase='PLAN'), row('F005', status='withdrawn'),
                   row('F006', status='fixed', source='test-failure'), row('F007', status='fixed', source='test-failure')]
-        counts = '共修好 3 个需要拦下的问题，另外 2 个较小的或在方案审查中提出的问题'
+        counts = '共修好 3 个需要拦下的问题，以及 2 个较小的或在方案审查中提出的问题'
         items = ['看不到结果 (F001)', 'GATE 之后会丢数据 ABCDEF1234567890'] + [f'问题 {n}' for n in range(9)]
         body = '## For the owner\n好了。\n' + ''.join(f'- {item}\n' for item in items)
         turns = [{'role': 'author', 'phase': 'EXEC', 'answer': {'body': body}}]
@@ -84,6 +84,17 @@ class RenderTests(unittest.TestCase):
         self.assertEqual(rendered({'finding_ledger': ledger})[HEADINGS[1]], [counts + '；具体内容见下面的详情。'])
         self.assertEqual(rendered({'finding_ledger': [row('F001')], 'turns': turns})[HEADINGS[1]],
                          ['这次审查没有抓到需要拦下再修的问题。'])
+
+    def test_the_count_lines_stand_apart_from_the_list_before_them(self):
+        state = {'finding_ledger': [row('F001', status='fixed'), row('F002'), row('F003', 'MINOR')],
+                 'turns': [{'role': 'author', 'phase': 'EXEC', 'answer': {'body': OWNER}}]}
+        text = review_report.owner_sections(state, Path('/run'), 'WI-X: the title', rc.blocks_by_severity, {})
+        self.assertIn('- 空列表会让程序报错。\n\n共修好 1 个需要拦下的问题。\n', text)
+        self.assertIn('- problem 2\n\n另有 1 条较小的问题，', text)
+        self.assertEqual(rendered({'finding_ledger': [row('F001', 'MINOR', 'fixed')]})[HEADINGS[1]],
+                         ['共修好 1 个较小的或在方案审查中提出的问题；具体内容见下面的详情。'])
+        still = [row('F001', status='fixed', source='test-failure'), row('F002', source='test-failure')]
+        self.assertEqual(rendered({'finding_ledger': still})[HEADINGS[1]], ['这次审查没有抓到需要拦下再修的问题。'])
 
     def test_gate_rows_read_as_problems(self):
         gate = {'source': 'adversarial-gate', 'severity': 'HIGH', 'status': 'open'}
@@ -271,10 +282,12 @@ class RunTests(unittest.TestCase):
             held = self.missed('--text', 'x', '--stage', 'late')
         self.assertEqual(held.returncode, 2, held.stdout)
         self.assertFalse((self.run_dir / 'missed.jsonl').exists())
-        state = {**self.state(), 'version': 1}   # a run of an older state format is recorded too
+        profile = self.root / 'profile.json'
+        profile.write_text('{"host_test_max_load": "x"}', encoding='utf-8')
+        state = {**self.state(), 'version': 1, 'profile': str(profile)}   # a run of an older state format is recorded too
         (self.run_dir / 'state.json').write_text(json.dumps(state), encoding='utf-8')
         done = self.missed('--text', 'x', '--stage', 'late')
-        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual((done.returncode, len(done.stdout.splitlines())), (0, 1), done.stdout + done.stderr)
         self.assertFalse((self.run_dir / 'delivery-report.md').exists())
         log = keylog.keylog_dir(self.run_dir)
         self.assertEqual(json.loads((log / 'metrics.json').read_text(encoding='utf-8'))['missed'], 1)

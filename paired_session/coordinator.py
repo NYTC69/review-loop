@@ -14539,7 +14539,7 @@ def apply_saved_profile(args: argparse.Namespace, known: argparse.Namespace, sav
     args.saved_profile = saved.get('profile')
     given = args.config
     source = given or args.saved_profile
-    if not source: return
+    if not source or args.action == 'missed': return   # it runs no test and answers in one line
     path = Path(args.workspace) / Path(source).expanduser()
     quiet = args.action == 'status' or args.intent_only   # their stdout is JSON
     def note(text: str) -> None:

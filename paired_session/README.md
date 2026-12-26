@@ -745,9 +745,10 @@ stage names (a follow-up work item's name, paths and commands are printed as the
 with a `For the owner` part: a paragraph, which is the first section (else the work item's title), and a list of at most
 eight problems found and fixed in the work item, in the owner's words. The second section prints that list and one line of
 counts from the ledger (blocking problems fixed, and the others: smaller ones and those of the plan review); without a
-list it has the counts only and points to the details. Open problems in the last two sections keep the reviewer's words,
-so the driving session puts lines that are not in the user's language into it. `accept` prints the four sections before its last
-line, on a repeated `accept` too. A problem that shows up after the delivery is recorded with
+list it has the counts only and points to the details, and when nothing was fixed it says so. Open problems in the last
+two sections keep the reviewer's words, so the driving session puts lines that are not in the user's language into it.
+`accept` prints the four sections before its last line, on a repeated `accept` too. A problem that shows up after the
+delivery is recorded with
 `paired-session missed --run-dir RUN --text TEXT --stage plan|exec|gate|security|late|none`, where the stage is the one that
 missed it (`late`: a step after the gate; `none`: no stage could have seen it). It works on an accepted run, also when its
 workspace is gone and its files were slimmed: one row in `missed.jsonl` (run directory and key log), one line under

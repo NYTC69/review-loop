@@ -406,15 +406,17 @@ def _fixed_section(state: dict, blocks, items: list) -> list:
     ledger = state.get('finding_ledger') or []
     fixed = [row for row in ledger if row.get('status') == 'fixed']
     blocking = [row for row in fixed if row.get('phase') != 'PLAN' and not row.get('out_of_delta') and blocks(row)]
-    if not fixed:
-        return ['这次审查没有抓到需要拦下再修的问题。']
     # A failed test run replaces the row of the run before it, so the test failures are one problem, fixed when none is open.
     tests = [row for row in blocking if row.get('source') == 'test-failure']
     still_failing = any(row.get('source') == 'test-failure' and row.get('status') == 'open' for row in ledger)
     count = len(blocking) - len(tests) + bool(tests and not still_failing)
     lines = ['- ' + text for item in items if (text := _plain(item))][:OWNER_LINES]
-    return lines + [f'共修好 {count} 个需要拦下的问题，另外 {len(fixed) - len(blocking)} 个较小的或在方案审查中提出的问题'
-                    + ('。' if lines else '；具体内容见下面的详情。')]
+    smaller = len(fixed) - len(blocking)
+    counts = ([f'{count} 个需要拦下的问题'] if count else []) + ([f'{smaller} 个较小的或在方案审查中提出的问题'] if smaller else [])
+    if not counts:   # nothing was fixed, or a test failure whose tests still fail
+        return ['这次审查没有抓到需要拦下再修的问题。']
+    return [*lines, *([''] if lines else []),   # the blank line keeps the counts out of the last list item
+            '共修好 ' + '，以及 '.join(counts) + ('。' if lines else '；具体内容见下面的详情。')]
 
 
 def _described(row: dict, text, limit: int = 200) -> str:
@@ -449,7 +451,7 @@ def _left_lines(state: dict, run_dir, inherited: bool) -> list:
     counts = ([f'{hidden} 条没有列出的问题'] if hidden else []) + ([f'{smaller} 条较小的问题'] if smaller else [])
     if counts:
         paths = [f"`{Path(run_dir) / 'findings-ledger.md'}`"] + ([f"`{Path(run_dir) / 'backlog.md'}`"] if unlisted else [])
-        return lines[:OWNER_LINES] + [f"另有 {'、'.join(counts)}，完整清单：{' 和 '.join(paths)}"]
+        return [*lines[:OWNER_LINES], *([''] if lines else []), f"另有 {'、'.join(counts)}，完整清单：{' 和 '.join(paths)}"]
     return lines or ['没有']
 
 

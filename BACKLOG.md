@@ -12,8 +12,6 @@ Year-end review 2026-12-25, approved by the owner; its P1 items are shipped. Evi
   - First a two-week trial through `review_focus` in two repositories, without code.
 - WI-WAIT-COMMAND — `wait` returns at a decision with at most ten lines; accept in one step. The second half of WI-ONE-COMMAND. (added 2026-12-26)
   - A repository's own role profile wins over the global one, and the first line names the roles.
-- WI-PLAIN-REPORT — the delivery report says what was built, what the reviews caught and fixed, what is left and what the owner has to do. (added 2026-12-25)
-  - One line per gate item with how it ended. Problems found after delivery are recorded with the stage that missed them.
 
 ## P3 — nice to have / someday
 
@@ -38,8 +36,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-WAITING-LIST — `scripts/list_runs.py [--json] [--days N] [PATH ...]` lists, over all repositories, the runs that are stopped or wait for acceptance, the accepted ones that are not on main, and those in work.~~ (closed 2026-12-26, v3.35.0)
 - ~~WI-REAL-DATA-REHEARSAL — `scripts/rehearse_saved_runs.py` runs `status` or `abort` of a candidate on copies of real saved runs before a release that changes stored data.~~ (closed 2026-12-26, v3.35.0)
 - ~~WI-LATE-STAGES — delivery runs start neither pr-test-analyzer nor python-reviewer and no docs review; DONE needs a passing test result of the final tree; accept writes only findings that need the owner's decision into BACKLOG.md.~~ (closed 2026-12-26, v3.36.0)
 - ~~WI-RUN-SESSIONS — `metrics.json` names the model sessions, the driving sessions and the work item of a run, and `usage-requests.jsonl` has every model request with its cache writes, for the weekly cost table of token-meter.~~ (closed 2026-12-26, v3.37.0)
 - ~~WI-ONE-COMMAND — a command on a saved run needs only `--run-dir` and its own arguments; no profile changes or refuses anything there, and the printed commands can be run as they are.~~ (closed 2026-12-26, v3.38.0)
+- ~~WI-PLAIN-REPORT — the delivery report starts with what was done, what the reviews caught and fixed, what is left and what the owner has to do; `missed` records a problem found after the delivery and the stage that missed it.~~ (closed 2026-12-26, v3.39.0)
