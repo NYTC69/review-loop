@@ -6,9 +6,6 @@
 
 Year-end review 2026-12-25, approved by the owner; built in this order. Evidence: `.compass/results/2026-12-25_yearend-feedback/` (local).
 
-- WI-ROUND-LIMIT — after three EXEC reviews go on by itself for at most two rounds while each round closes the old blockers. (added 2026-12-25)
-  - Then stop with a split proposal; open problems never count as passed. Separate this from shipping with open blockers. No automatic extra PLAN round: its stop offers withdraw, split or one more round.
-  - Every stop has an exit besides abort: a changed tree gets one more SECURITY review.
 - WI-NO-FALSE-STOPS — a check that only saw another process's change becomes a note, and limits and texts follow the owner's rules. (added 2026-12-25)
   - Notes instead of stops: global config of every vendor, added environment names, hard links inside the scratch folder, writes during PLAN, missing .gitignore patterns.
   - Call cap 45 by default. Entry text: accept after reviewer and gate, raise the cap and create worktrees without asking; production, database, user-asset and payment exceptions stay.
@@ -39,6 +36,8 @@ Same review; after the P1 items.
 
 ## P3 — nice to have / someday
 
+- Round-limit leftover (WI-ROUND-LIMIT run bf42850e). (added 2026-12-26)
+  - The printed commands leave out options the run has saved. When the profile sets such an option to another value (`review_focus`, `review_style`, `quality_focus`, a role vendor), the command is refused as a change; adding the original option makes it work. Keep an option on the line when the profile sets the same key.
 - Host test gaps left by WI-HOST-TESTS. (added 2026-12-26)
   - With `auto_split_rounds` on, a host test that fails at the split sends the author only that failure, not the other open blockers; a gate PASS whose own sandbox failed the test still stops for the operator.
   - After the last docs review that asks for changes, the tree goes on to SECURITY without passing test evidence and without a note.
@@ -61,8 +60,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-CACHESLIM — the Claude marketplace entry installs from the git URL, so a cached version is about 7 MB instead of the whole checkout; `clean_plugin_cache.py` and a pre-push hook prune old cache copies at each release.~~ (closed 2026-12-23, v3.27.6)
 - ~~WI-KEYLOG — a run that ends writes its key log (metrics and decisions) to `.review-loop/keylog/<run-id>/` and drops its workspace snapshots; `clean_runs.py` slims finished runs, old ones included.~~ (closed 2026-12-23, v3.28.0)
 - ~~WI-ABORTEND — `abort` ends a run as ABORTED from HOLD, an un-accepted DONE or a dead ACTIVE, also when its workspace is gone, and keeps the original hold reason; `clean_runs.py` can then slim it.~~ (closed 2026-12-24, v3.28.1)
 - ~~WI-AGEFILTER — `clean_runs.py --older-than-days N` slims only finished runs that ended at least N x 24 hours ago, by their recorded end time.~~ (closed 2026-12-25, v3.29.0)
 - ~~WI-HOST-TESTS — the coordinator runs the configured test itself on the host when a role would approve a tree without passing evidence; a failure goes to the author with its log (`host_tests` auto, only or off).~~ (closed 2026-12-26, v3.30.0)
+- ~~WI-ROUND-LIMIT — at the EXEC round limit the run adds up to two rounds by itself while each round closes the old blockers; a stop writes a proposal with the open problems, a follow-up work item and the commands; `auto_split_rounds` is off by default.~~ (closed 2026-12-26, v3.31.0)
