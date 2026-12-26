@@ -387,6 +387,28 @@ class OneCommandTests(unittest.TestCase):
         co.args.config = str(operator)
         self.assertIn('--config ' + shlex.quote(str(operator.resolve())), co._followup_command(self.workitem, self.root / 'next'))
 
+    def test_new_run_commands_name_the_work_item_id_agy_and_whole_lists(self):
+        self.workitem.write_text('# WI-TITLE: toy\nCreate sum_ints.\n')
+        co = rc.Coordinator(rc.parser().parse_args([*self.command(*GATED)[2:], '--wi', 'ITEM-7', '--reviewer-command', 'pwd',
+                                                    '--reviewer-command', 'ls']))
+        operator = self.profile('ops.json', {'reviewer_command': ['pwd']})
+        co.args.config = str(operator)
+        co.state.update(gemini_bin='/opt/agy')
+        line = co._followup_command(self.workitem, self.root / 'next')
+        for part in ('--wi ITEM-7', '--reviewer-command pwd --reviewer-command ls'):
+            self.assertIn(part, line)
+        self.assertNotIn('--gemini-bin', line)   # no role uses it
+        operator.write_text(json.dumps({'reviewer_command': ['ls', 'pwd']}))
+        co.state['work_item']['id'] = 'WI-TITLE'
+        line = co._followup_command(self.workitem, self.root / 'next')
+        self.assertNotIn('--reviewer-command', line)
+        self.assertNotIn('--wi ', line)
+        co.state['work_item']['id'] = 'ITEM-7'
+        co.state['config']['reviewer_vendor'] = 'gemini'
+        self.assertEqual(co._new_run_args(), ['--wi', 'ITEM-7', '--gemini-bin', '/opt/agy'])
+        self.workitem.unlink()
+        self.assertEqual(co._new_run_args()[:2], ['--wi', 'ITEM-7'])
+
     def test_successor_resumes_short(self):
         env = self.script(A, B, C)
         self.held(self.go(*GATED, '--max-exec-rounds', '1', '--auto-exec-rounds', '0', env=env), LIMIT)

@@ -5038,6 +5038,17 @@ class Coordinator:
                 return str(path.resolve())
         return None
 
+    def _new_run_args(self) -> list:
+        """What a command for a new run names beside the config: an explicit --wi, which no title has, and the saved agy."""
+        words = []
+        try: title = keylog.work_item_title(self.workitem.read_text(encoding='utf-8'))
+        except (OSError, ValueError): title = None
+        if (wi := (self.state.get('work_item') or {}).get('id')) and wi != keylog.title_work_id(title):
+            words += ['--wi', wi]
+        if self.state.get('gemini_bin') and 'gemini' in (self.state['config'].get(key) for key in ROLE_VENDOR_DESTS):
+            words += ['--gemini-bin', self.state['gemini_bin']]
+        return words
+
     def _followup_command(self, workitem: Path, run_dir: Path) -> str:
         """The complete command of a new run with this run's saved settings. Every value that has a flag is given, so that
         the profile the new run loads does not replace it."""
@@ -5071,11 +5082,11 @@ class Coordinator:
                 value = str(DEFAULT_GATE_PROMPT)
             if value == '' and not named and not (key == 'docs_file' and config.get('lifecycle_mode') == 'on'):
                 continue
-            if isinstance(value, list):   # an append option adds to the profile's list
+            if isinstance(value, list):   # a flag replaces the profile's list, so it names the whole saved one
                 listed = loaded.get(key) if isinstance(loaded.get(key), list) else []
                 same = under if key == 'docs_allowlist' else str
-                entries = {same(item) for item in listed}
-                words += [word for item in value if same(item) not in entries for word in (flag, item)]
+                if {same(item) for item in value} != {same(item) for item in listed}:
+                    words += [word for item in value for word in (flag, item)]
             elif action.nargs == 0:
                 words += [flag] if value else []
             else:
@@ -5083,9 +5094,7 @@ class Coordinator:
                 words += [f'{flag}={text}'] if text.startswith('-') else [flag, text]
         if config.get('advisory_fix_round') or 'advisory_fix_round' in loaded:   # the follow-up is not a --review-only run
             words += ['--advisory-fix-round', 'false']
-        if self.state.get('gemini_bin') and 'gemini' in (config.get(key) for key in ROLE_VENDOR_DESTS):
-            words += ['--gemini-bin', self.state['gemini_bin']]
-        return operator_command_line(words, self.evidence)
+        return operator_command_line([*words, *self._new_run_args()], self.evidence)
 
     def _profile_only_settings(self) -> list:
         config = self.state['config']
@@ -5245,9 +5254,7 @@ class Coordinator:
         common = ['--workspace', str(self.workspace), '--workitem', str(task_path), '--run-dir', str(target),
                   '--config', str(config_path), '--supersedes', str(self.run_dir)]
         if self.state['config'].get('exercise_revisions'): common.append('--exercise-revisions')
-        if wi := (self.state.get('work_item') or {}).get('id'):   # an explicit --wi is not in the successor's title
-            if wi != keylog.title_work_id(keylog.work_item_title(self.workitem.read_text(encoding='utf-8'))):
-                common += ['--wi', wi]
+        common += self._new_run_args()
         command = lambda: 'Start: ' + operator_command_line([ENTRY, 'run', *common], self.evidence)
         if self.state['status'] == 'ABORTED':
             if not intent or intent['action'] != self.args.action or intent['source'] != (str(Path(file).expanduser().resolve()) if file else 'cli') or (text is not None and text != intent['text']): raise ValueError('different scope-change request')

@@ -682,8 +682,7 @@ run-wide wait budget. If the retry would reach or pass the whole-WI deadline,
 the coordinator HOLDs immediately on the deadline.
 Set the budget to 0 for immediate quota HOLD. A quota HOLD shows the reset hint
 when available and explains why automatic retries stopped. After quota clears,
-use plain `resume` with the same workspace, work item, run directory, role
-settings and test command. The HOLD also names the switch: `resume --<role>-vendor VENDOR --<role>-model MODEL`
+use plain `resume --run-dir RUN`. The HOLD also names the switch: `resume --<role>-vendor VENDOR --<role>-model MODEL`
 moves the limited role to another provider and keeps the run
 (see [Changing role settings or moving an install](#changing-role-settings-or-moving-an-install)).
 
@@ -1013,8 +1012,8 @@ without it.
 ## Skipping quality polish on resume
 
 Under quota pressure, skip new POLISH-Q specialist passes before dropping the configured fresh shadow.
-On a continuing lifecycle-on delivery run, pass `resume --skip-quality-polish true` alongside the usual
-workspace, work item, and run directory options. The first change saves the flag and emits a NOTE.
+On a continuing lifecycle-on delivery run, use `resume --run-dir RUN --skip-quality-polish true`.
+The first change saves the flag and emits a NOTE.
 Later resumes inherit it, repeating `true` is idempotent, and explicit `false` is refused.
 
 Completed specialist turns stay in the pass receipt. A saved quota retry for a new specialist pass is cleared,
