@@ -66,6 +66,7 @@ such question counts as unanswered) refuses with the reason, whether the key is 
 Once the coordinator has started, a refusal or HOLD is reported. Roles come from the
 operator profile you name or `~/.config/review-loop/paired-session.json`.
 Without a profile, Codex is the author and gate and Claude is the reviewer.
+After `run`, every command on the run needs only `--run-dir` and its own arguments.
 `auto_split_rounds` is off by default for new runs; switched on in the profile or with `--auto-split-rounds true`,
 the run delivers with open problems.
 Gemini (Antigravity CLI `agy`) is an optional third vendor for any role on macOS (README.md, Configuration).

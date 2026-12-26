@@ -41,7 +41,7 @@ class LoginPreflightTests(unittest.TestCase):
         self.run_dir = self.root / 'implicit-profile'
         self.assertEqual(self.run_coordinator('--max-invocations', '2').stdout.count(note), 1)
         self.assertNotIn('usage_context', json.loads(self.state_bytes())['config'])
-        self.assertEqual(self.run_operator_action('resume', '--max-invocations', '3').stdout.count(note), 1)
+        self.assertEqual(self.run_operator_action('resume', '--max-invocations', '3').stdout.count(note), 0)   # a saved run
         self.assertNotIn('usage_context', json.loads(self.state_bytes())['config'])
         status = self.run_operator_action('status')
         self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
@@ -428,7 +428,7 @@ class ToAuthorTests(unittest.TestCase):
         before = self.reviewer_hold()
         saved = (self.run_dir / 'state.json').read_bytes()
         self.assert_refused(self.resume('--to-author'), 'needs an undelivered EXEC operator note',
-                            'note --text "<what the author should do>"')
+                            rc.saved_command(self.run_dir.resolve(), 'note', '--text', '<what the author should do>'))
         self.assertEqual((self.run_dir / 'state.json').read_bytes(), saved)
         self.note()
         saved = (self.run_dir / 'state.json').read_bytes()
@@ -437,7 +437,7 @@ class ToAuthorTests(unittest.TestCase):
                 ('rate_limit_wait', {'retry_at': '2026-12-01T00:00:00Z'}, ('quota retry is pending',)),
                 ('pending_reviewer_result_sequence', before['sequence'], ('recorded role result is still pending', 'plain resume')),
                 ('delivery_pending', 'abc', ('auto_commit delivery is pending',)),   # plain resume's own refusal comes first
-                ('status', 'DONE', ('this run is DONE', 'reject --intent-only')),
+                ('status', 'DONE', ('this run is DONE', ' reject --run-dir ')),
                 ('status', 'ACCEPTED', ('this run is ACCEPTED', 'start a new run')),
                 ('phase', 'PLAN', ('holds in PLAN', 'plain resume delivers a queued note')),
                 ('next', 'docs-review', ('waits for docs-review', 'plain resume'))):

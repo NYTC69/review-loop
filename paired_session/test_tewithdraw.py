@@ -104,7 +104,8 @@ class WaiverCliTests(unittest.TestCase):
                       'python3 -m unittest')
         following = ('NEXT: plain resume reviews the same tree again; no host test run is needed while the workspace is unchanged')
         lines = done.stdout.splitlines()
-        self.assertEqual(lines[-3:], [unverified, following,
+        command = 'COMMAND: ' + rc.saved_command(self.run_dir.resolve(), 'resume')
+        self.assertEqual(lines[-4:], [unverified, following, command,
                                       'HOLD: the test-evidence HOLD is waived for this tree by O001; waiting for resume'])
         self.assertNotIn('attach-verification', done.stdout)
         self.assertNotIn('on the host', done.stdout)

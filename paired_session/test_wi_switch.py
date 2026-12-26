@@ -437,28 +437,21 @@ class VendorSwitchTests(unittest.TestCase):
         self.held_run(*CODEX_REVIEWER)
         code, output = self.main('resume', *TO_CLAUDE, drive=lambda co, _: co.hold('test hold') or 'HOLD')
         self.assertEqual(code, 2, output)
-        profile = self.write_profile({'reviewer_vendor': 'codex'})
-        note = 'NOTE: the workspace profile names reviewer_vendor codex, which this run switched away from on resume; keeping the saved claude'
+        profile = self.write_profile({'reviewer_vendor': 'codex'})   # a saved run takes no vendor from a profile
         code, output = self.main('note', '--text', 'x')
         self.assertEqual(code, 0, output)
-        self.assertIn(note, output)
         code, output = self.main('resume', drive=lambda co, _: 'HOLD')
         self.assertEqual(code, 2, output)
-        self.assertIn(note, output)
         self.assertNotIn(FIXED, output)
         state = self.state()
         self.assertEqual(state['config']['reviewer_vendor'], 'claude')
         self.assertEqual(len(state['role_resume_changes']), 2)
-        profile.write_text(json.dumps({'reviewer_vendor': 'gemini'}))   # a vendor the run never had is still refused
-        code, output = self.main('resume', drive=lambda co, _: self.fail('dispatched'))
-        self.assertEqual(code, 2, output)
-        self.assertIn(FIXED + ': reviewer_vendor differs from the saved run', output)
-        profile.unlink()   # a workspace profile with a vendor key holds at dispatch; the run reaches DONE without it
+        profile.write_text(json.dumps({'reviewer_vendor': 'gemini'}))
         code, output = self.main('resume', env=self.docs)
         self.assertEqual(code, 0, output)
         self.assertIn(DONE, output)
         profile.write_text(json.dumps({'reviewer_vendor': 'codex'}))
-        self.assertIn(note, self.intent('accept', '--reason', 'owner accepts'))   # stdout stays the intent JSON
+        self.intent('accept', '--reason', 'owner accepts')   # stdout stays the intent JSON
 
     # ---- AC6 ----
     def test_vendor_switch_refusals(self):
@@ -493,8 +486,8 @@ class VendorSwitchTests(unittest.TestCase):
             with self.subTest(action=action):
                 refused(FIXED, '--reviewer-vendor', 'codex', '--reviewer-model', 'gpt-6-sol',
                         *(('--text', 'x') if action == 'note' else ()), action=action)
-        profile = self.write_profile({'reviewer_vendor': 'codex'})   # a profile vendor key is refused like the flag
-        refused(FIXED + ': reviewer_vendor differs from the saved run', '--reviewer-model', 'gpt-6-sol')
+        profile = self.write_profile({'reviewer_vendor': 'codex'})   # a profile vendor key switches nothing
+        refused('reviewer_model gpt-6-sol does not belong to the saved claude vendor', '--reviewer-model', 'gpt-6-sol')
         profile.unlink()
 
         self.h.run_dir = self.h.root / 'policy-run'

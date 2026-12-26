@@ -306,8 +306,8 @@ class RoleModelTests(unittest.TestCase):
         same = self.main('note', '--gate-model', 'gpt-6.1-sol', '--text', 'x')     # repeating it is no switch
         self.assertNotIn('role models are fixed', same.stdout)
         self.write_profile({'allowed_models': {'codex': ['gpt-6-luna'], 'claude': ['claude-opus-5-5']}})
-        # P0-1b A1: a policy this run never had cannot be added on restore (was: saved models re-checked).
-        self.assertIn('role policy is fixed for this run', self.main('note', '--text', 'x').stdout)
+        # a saved run takes no policy from a profile: the one it never had is neither added nor refused
+        self.assertNotIn('role policy is fixed', self.main('note', '--text', 'x').stdout)
         (self.h.workspace / '.review-loop' / 'paired-session.json').unlink()
         for flag, value in (('--gate-vendor', 'claude'), ('--gate-model', 'claude-opus-5-5'),
                             ('--reviewer-model', 'claude-opus-5-5')):

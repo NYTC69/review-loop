@@ -208,7 +208,7 @@ class ReplanTests(unittest.TestCase):
         saved.write_text('working\n')
         before = self.git('ls-files', '-s', '--', 'private.txt')
         ordinary = self.run_operator_action('resume', *docs.ON)
-        self.assertIn('note --replan', ordinary.stdout)
+        self.assertIn(rc.saved_command(self.run_dir.resolve(), 'note', '--replan', '--text', '<requirements>'), ordinary.stdout)
         self.assertEqual(self.state()['sequence'], 0)
         result = self.note('--include-path', 'selected.txt')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

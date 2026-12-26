@@ -377,13 +377,20 @@ so a worktree-lifecycle run keeps its `CHANGELOG.md` default. It sets
 `lifecycle_mode: on`, the default full lifecycle; select `off` to stop after gate. A workspace
 `.review-loop/paired-session.json` may hold limits and other non-program
 settings, but program/role/test-command keys there are refused (`REFUSED`, exit 2)
-when that profile is selected, before any run state is created, and an existing run that later finds such keys
-holds. `--config` replaces the workspace profile; copy any desired limits
-into the external profile because the two files are not layered. The CLI loads the selected profile for run
-and resume; explicit CLI options override it. Resume uses saved role models and efforts for omitted flags.
-Direct `run` and `resume` print one NOTE when the conventional operator profile
-`~/.config/review-loop/paired-session.json` exists and `--config` was omitted. The NOTE gives the
-absolute path to pass with `--config`.
+when that profile is selected, before any run state is created; a saved run takes nothing from a profile, so keys
+added later change nothing on it. `--config` replaces the workspace profile; copy any desired limits
+into the external profile because the two files are not layered. The CLI loads the selected profile when it
+starts a run; explicit CLI options override it. A `run` that starts a run prints one NOTE when the conventional
+operator profile `~/.config/review-loop/paired-session.json` exists and `--config` was omitted. The NOTE gives the
+absolute path to pass with `--config`; commands on a saved run print none.
+
+**Commands on a saved run** take the action, `--run-dir` and the action's own arguments. The workspace, the work item
+and every other option come from the saved run; a given `--workspace` or `--workitem` must be the recorded one (or the
+one a replanned run was started with). No profile changes or refuses anything on such a run, and options on the command
+line behave as they always did. The one setting that is not saved, `host_test_max_load`, comes from `--config` when
+given, otherwise from the profile the run started with (a run of an earlier release has no record of it and then has no
+limit). A `--config` file that names other roles or limits gets one NOTE. Every command the coordinator prints for a
+saved run is in this form; the command that starts a follow-up or successor run is complete.
 The selected JSON profile may set `"usage_context": "single-user local tool"`. An unindented
 `usage-context: single-user local tool` line in the work-item header below the title and before the
 body overrides it. The header parser skips blank or whitespace-only lines before the title. Supply one nonempty line without control characters. A declaration in the opening
@@ -972,7 +979,7 @@ the existing cross-release refreeze behavior.
 `queue-gate` changes the gate before it has run, without a HOLD:
 
 ```bash
-bin/paired-session queue-gate --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --gate-vendor claude --gate-model claude-opus-5-5
+bin/paired-session queue-gate --run-dir "$RUN" --gate-vendor claude --gate-model claude-opus-5-5
 ```
 
 `--gate-vendor` and `--gate-model` are required on the command line; `--gate-effort` is optional, and gemini takes
@@ -1205,7 +1212,7 @@ The review of a gate repair and the recheck see a result of the configured test 
 on (`auto` or `only`) and no record for the tree, the coordinator runs the command before that review; a failure goes
 to the author at once. When no EXEC round is left, the review runs first, so that it can close the repaired items, and
 the failure of the same run is routed after it.
-At a round-limit HOLD, `run` and `resume` print `NEXT: resume --add-rounds N`; after `reject --expect`,
+At a round-limit HOLD, `run` and `resume` print `NEXT: resume --add-rounds N` and a `COMMAND:` line to run as printed; after `reject --expect`,
 inspect whether `round_limit_hold.hold_reason` equals the current `hold_reason`.
 Other exits are `note --scope-change` or `abort`. Ordinary notes cannot extend a cap.
 
@@ -1255,8 +1262,8 @@ Example: a specialist reports that the configured test fails in its sandbox (a
 database that cannot start there) while an attached host run passed on that tree. Phrase the reason as approved behavior. For example:
 
 ```sh
-bin/paired-session withdraw-findings --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --finding F003 --reason 'Expanded export scope is approved and stays.' --intent-only
-bin/paired-session withdraw-findings --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --finding F003 --reason 'Expanded export scope is approved and stays.' --expect <digest>
+bin/paired-session withdraw-findings --run-dir "$RUN" --finding F003 --reason 'Expanded export scope is approved and stays.' --intent-only
+bin/paired-session withdraw-findings --run-dir "$RUN" --finding F003 --reason 'Expanded export scope is approved and stays.' --expect <digest>
 ```
 
 Rows become `withdrawn`; `operator_rulings` saves O001, O002, etc., with ids,
@@ -1316,10 +1323,10 @@ removed in 3.0.0; the option remains parsed only to refuse it. Lifecycle EXEC re
 after writes remains in place.
 
 ```sh
-bin/paired-session accept --intent-only --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN"
-bin/paired-session accept --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --expect <digest>
-bin/paired-session reject --intent-only --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --text 'Recheck this detail.'
-bin/paired-session reject --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" --text 'Recheck this detail.' --expect <digest>
+bin/paired-session accept --intent-only --run-dir "$RUN"
+bin/paired-session accept --run-dir "$RUN" --expect <digest>
+bin/paired-session reject --intent-only --run-dir "$RUN" --text 'Recheck this detail.'
+bin/paired-session reject --run-dir "$RUN" --text 'Recheck this detail.' --expect <digest>
 ```
 
 `accept --reason TEXT` records the operator's acceptance reason; the intent
@@ -1433,7 +1440,7 @@ attach the result to an idle ACTIVE, HOLD or DONE run (OPV, v2.9.5; at DONE
 before `accept`):
 
 ```sh
-bin/paired-session attach-verification --workspace "$WS" --workitem "$ITEM" --run-dir "$RUN" \
+bin/paired-session attach-verification --run-dir "$RUN" \
   --command 'xcodebuild test -scheme App' --exit-code 0 --log /tmp/xcodebuild.log \
   --log-sha256 "$(shasum -a 256 /tmp/xcodebuild.log | cut -d' ' -f1)" --note 'ran on the host simulator'
 ```
@@ -1492,11 +1499,7 @@ approval for `resume --retry-uncertain` because the model call may be replayed
 Continue in the existing run directory; do not call `run` again.
 
 ```sh
-bin/paired-session resume \
-  --workspace /path/to/disposable-worktree \
-  --workitem /path/to/WORKITEM.md \
-  --run-dir /path/to/worktree-run-id \
-  --test-command 'python3 -m unittest'
+bin/paired-session resume --run-dir /path/to/worktree-run-id
 ```
 
 `run`, `resume` and `reject` support `--detach`: the caller

@@ -97,7 +97,9 @@ class DetachTests(unittest.TestCase):
         record, _ = rc.detach_paths(self.h.run_dir)
         self.assertIn(f'wait until pid {pid} has exited (record {record} then reads "exited" with the exit code)',
                       result.stdout)
-        self.assertIn('then read the last line of its log and `status --brief`', result.stdout)
+        saved = self.h.run_dir.resolve()
+        self.assertIn(f"then read the last line of its log and `{rc.saved_command(saved, 'status', '--brief')}`; stop with "
+                      f"`{rc.saved_command(saved, 'stop')}`", result.stdout)
         self.assertLess(time.monotonic() - started, tsc.scaled(10))           # the caller does not wait for the run
         self.assertNotEqual(os.getsid(pid) if alive(pid) else None, os.getsid(0))   # a new session, outside the caller's
         self.assertTrue(self.wait(lambda: self.record().get('status') == 'exited'), self.record())
@@ -154,8 +156,8 @@ class DetachTests(unittest.TestCase):
         empty = bare('stop', '--run-dir', str(other))   # no recorded state: one error names every missing argument
         self.assertEqual(empty.returncode, 2)
         self.assertIn('the following arguments are required: --workspace, --workitem', empty.stderr)
-        run = bare('run', '--run-dir', str(self.h.run_dir))   # every other action is unchanged
-        self.assertIn('the following arguments are required: --workspace, --workitem', run.stderr)
+        run = bare('run', '--run-dir', str(self.h.run_dir))   # every other action of a saved run takes them from it too
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
 
     def test_stop_ends_a_hanging_turn_and_its_group_and_keeps_the_turn_active(self):
         env = {'FAKE_STREAM_TWO_USAGE_THEN_HANG': '1'}

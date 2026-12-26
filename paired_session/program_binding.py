@@ -75,12 +75,13 @@ def program_argv(program):
 
 def _record(path):
     return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None}
-def snapshot(workspace, run_dir, author_tmp, codex_bin, claude_bin, gate_prompt, config_path, gemini_bin=None):
+def snapshot(workspace, run_dir, author_tmp, codex_bin, claude_bin, gate_prompt, config_path, gemini_bin=None, check_profile=True):
     """codex_bin and claude_bin are always bound (V317-FB); gemini_bin only when given (ADR-21 G1: a role runs gemini).
-    Every bound program and the gate prompt must exist outside the author-writable roots."""
+    Every bound program and the gate prompt must exist outside the author-writable roots. A saved run takes nothing from a
+    profile, so it passes check_profile=False."""
     profile = workspace / Path(config_path or '.review-loop/paired-session.json').expanduser()
     roots = (workspace, Path(run_dir).resolve(), Path(author_tmp).resolve())
-    if any(r == p or r in p.parents for p in (profile, profile.resolve()) for r in roots) and profile.is_file():
+    if check_profile and any(r == p or r in p.parents for p in (profile, profile.resolve()) for r in roots) and profile.is_file():
         if keys := set(_PROFILE_PROGRAM_KEYS).intersection(json.loads(profile.read_text(encoding='utf-8'))):
             return {}, 'workspace profile cannot select operator programs: ' + ', '.join(sorted(keys))
     path_env = safe_path(os.environ.get('PATH', ''), roots)

@@ -433,9 +433,8 @@ class WorkspaceProfileBeforeStateTests(Fixture):
         for key, value in picks:
             self.assertEqual(config[key], getattr(baseline, key), key)
             self.assertNotEqual(config[key], value)
-        self.write_profile({'gate_vendor': picks[1][1]})                           # the profile is back: a restore refuses it, never adopts it
-        with self.assertRaisesRegex(ValueError, 'role models are fixed for this run: gate_vendor'):
-            rc.Coordinator(self.args('resume'))
+        self.write_profile({'gate_vendor': picks[1][1]})                           # the profile is back: a restore never adopts it
+        self.assertEqual(rc.Coordinator(self.args('resume')).args.gate_vendor, baseline.gate_vendor)
         self.assertEqual(json.loads(state_path.read_text())['config'], config)
 
 if __name__ == '__main__':

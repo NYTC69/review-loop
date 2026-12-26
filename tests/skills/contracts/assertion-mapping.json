@@ -173,11 +173,11 @@
     "paired_session_skill_saved_lifecycle_mode": [
       {
         "path": "docs/protocol/paired-session-entry.md",
-        "needle": "pass the saved `state.json` `config.lifecycle_mode` value"
+        "needle": "take `--run-dir` and their own arguments only"
       },
       {
         "path": "docs/protocol/paired-session-entry.md",
-        "needle": "pass the saved `state.json` `config.lifecycle_mode` value"
+        "needle": "take `--run-dir` and their own arguments only"
       }
     ],
     "paired_session_skill_no_operator_waivers": [

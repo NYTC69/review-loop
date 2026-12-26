@@ -75,13 +75,15 @@ delivered commit.
 
 Use the operator profile the user names; otherwise use
 `~/.config/review-loop/paired-session.json` when it exists. Pass its absolute
-path with `--config` on every call. `--config` replaces
+path with `--config` to `run`; later commands on that run do not need it (see
+"Commands on a saved run"). `--config` replaces
 `<workspace>/.review-loop/paired-session.json`, which may set non-program limits
 only; copy any desired non-program limits into the operator profile.
-Direct `run` and `resume` print one NOTE when this conventional profile exists
-and `--config` was omitted. The coordinator uses the profile only when explicitly selected.
+A direct `run` that starts a run prints one NOTE when this conventional profile exists
+and `--config` was omitted; commands on a saved run print none. The coordinator uses the profile only when explicitly selected.
 Role/vendor/program/test-command settings belong in the operator profile,
 outside the workspace and run directory. CLI options override the profile.
+
 When a role would approve a tree without passing test evidence, or a gate repair is about to be reviewed without a
 result for its tree, the coordinator runs the explicitly configured test
 command itself on the host, outside the role sandboxes and with the operator's environment (`host_tests`: `auto` by
@@ -155,6 +157,19 @@ Open gate items at the repair limit trigger a split recommendation. The
 covers R1–R6, and its [finding rules](../../paired_session/README.md#minor-only-review-revisions)
 cover the shared threshold and backlog at acceptance. Delivery plans use the
 [scenario matrix](scenario-matrix.md).
+
+## Commands on a saved run
+
+Every command on an existing run takes the action, `--run-dir` and the action's own
+arguments, for example `resume --run-dir RUN` or
+`accept --run-dir RUN --reason TEXT --intent-only`. The workspace, the work item and
+every other option come from the saved run, and a profile (the operator's or the
+workspace's) neither changes nor refuses anything. An option given on the command line
+behaves as before; a `--workspace` or `--workitem` other than the recorded one is refused.
+`--config` on such a command supplies only `host_test_max_load`, the one setting that is
+not saved (without it, the profile the run started with does); when its roles or limits
+differ from the run's, one NOTE names the options that change them. The commands the
+coordinator prints for a run are in this short form: run them as printed.
 
 ## Work item
 
@@ -336,7 +351,7 @@ run without the Claude Code Bash sandbox, which native Windows lacks). The first
 `run` ends before `RUN_DIR/state.json` exists, report its output verbatim as a refusal (a host setup step's stage A
 exit stays a stage A failure).
 
-Add the same `--config` and mapped options to every call except flags scoped to `run`. For plan-only
+Pass `--config` and the mapped options to `run`; later commands take them from the saved run. For plan-only
 work (the Claude skill's `--plan-only`, or a request on either host to stop after the plan),
 add `--stop-after-plan` only to `run`. The run HOLDs after PLAN approval or a successful fast plan.
 Show `RUN_DIR/plan.md` and `resume` only on the user's request.
@@ -372,7 +387,7 @@ and, while the run holds it, prints
 HOLD. Read `RUN_DIR/state.json` directly or use `status --brief`. As a
 backstop, if the running state shows `config.lifecycle_mode` different from the selected mode,
 stop the running coordinator command (host skill), wait until the child in
-`state.active` has exited, run `abort` with the run's saved options, and report
+`state.active` has exited, run `abort --run-dir RUN`, and report
 a plugin version mismatch.
 
 ## Existing runs and HOLD
@@ -385,9 +400,8 @@ run whose workspace is gone, run `abort --run-dir RUN`. Its key log follows the 
 to the run directory.
 
 Later commands on an existing run (`resume`, `abort`, `reject`, `accept`, `note`,
-`attach-verification`, `withdraw-findings`) pass the saved `state.json` `config.lifecycle_mode`
-value and the run's original workspace, work item, run directory, profile and
-options, never the current default. Saved off runs use this release normally.
+`attach-verification`, `withdraw-findings`) take `--run-dir` and their own arguments only
+("Commands on a saved run"). Saved off runs use this release normally.
 Rejection checks login with the bound binaries and saved gate prompt. Ordinary resume checks the deadline
 and eligibility for `--add-rounds` and `--to-author` before saving a re-freeze.
 Report DONE/HOLD and the run directory. On

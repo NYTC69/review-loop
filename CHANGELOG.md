@@ -1,5 +1,24 @@
 # Changelog
 
+### v3.38.0：`run` 之后，后续命令只需要运行目录
+
+- 已保存的运行上，所有命令（`run`、`resume`、`note`、`accept`、`reject`、`withdraw-findings`、`attach-verification`、`queue-gate`、`status`、`stop`、`abort`）只需要动作、`--run-dir` 和该动作自己的参数；工作区、工作项和其他选项取自保存的运行。给出的路径与记录不一致时拒绝，重排计划前的原路径仍然有效。
+- 已保存的运行上，profile（操作者的或工作区的）什么都不改变、也不拒绝；命令行选项行为不变。`--config` 里的角色或上限与运行不同时打印一条 NOTE。
+- 唯一不保存的设置 `host_test_max_load` 取自 `--config`，否则取自启动时记录的 profile 路径（旧版本保存的运行没有记录，也就没有上限）；记录的文件缺失或读不了时打印一条 NOTE。
+- `--stop-after-plan` 现在随运行保存。
+- 协调器打印的命令都改为短形式并可照原样执行；`NEXT:` 行后多一行 `COMMAND:`；后续项（follow-up）的新运行命令由保存的设置生成，保持完整。
+- 不新增设置，状态版本不变。
+- 修改的测试（旧 → 新）：
+    - `test_detach`：裸 `run` 报缺少 `--workspace`、`--workitem` → 从保存的运行取得并成功；detach 回执里的 `status --brief` / `stop` → 带 `--run-dir` 的完整命令。
+    - `test_waivegap`、`test_tewithdraw`（waiver 输出）：`NEXT:` 后紧接 HOLD 行 → 中间多一行 `COMMAND:`。
+    - `test_v319`：已保存运行的 `resume` 提示未使用的操作者 profile → 不再提示。
+    - `test_cli_update`：`resume` 提示 profile 的测试命令未被使用 → 不再提示。
+    - `test_operator_roles`：后加的 profile 白名单使 `note` 被拒 → 被忽略。
+    - `test_pr1_fixes`：已保存运行因工作区 profile 的 `gate_vendor` 被拒 → 沿用保存值。
+    - `test_wi_switch`：工作区 profile 的旧 vendor 打印 NOTE、从未用过的 vendor 被拒 → 一律忽略；profile vendor 配合 `--reviewer-model` 的拒绝信息改为“模型不属于保存的 vendor”。
+    - `test_wi_note`、`test_v319`、`test_wi_postgate`、`test_worktree_lifecycle`、`test_replan`（打印的提示）：只写动作的片段（`reject --intent-only …`、`note --text …`、`reject --text`、`accept --expect …`、`note --replan`）→ 带 `--run-dir` 的完整命令。
+    - `test_wi_resume`：带 `--config` 的 `resume` 没有任何 NOTE → 有一条“运行保留自己的角色和上限” NOTE。
+
 ### v3.37.0：做完的 run 记下模型会话、驱动会话和每个模型请求
 
 - 问题：新开的 Claude 轮次不留会话记录，它们的会话 id 和缓存写入的 5 分钟 / 1 小时拆分无处可查；谁驱动了 run 没有记录；中止后重开的工作项换了 `item_uuid`，费用无法累加。

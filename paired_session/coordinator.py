@@ -291,8 +291,6 @@ def tool_timeout_seconds(rows: list) -> Optional[int]:
     return None
 LEDGER_ID_RE = operator_decisions.FINDING_ID
 BLOCKING_REVIEW_SEVERITIES = {'CRITICAL', 'MAJOR', 'SECURITY'}
-DECISION_NOTE = ('to fix them in this run: reject --text "<what to fix>" (EXEC reopens); to keep them for later: accept '
-                 '(open findings are carried at their backlog priority).')   # WI-POSTGATE F
 SECURITY_FIX_LOOPS = 2   # WI-POSTGATE E (owner Q2): automatic author fixes of SECURITY-reviewer findings per run
 SECURITY_HOLD_PATCH = 'delta-since-security-hold.patch'   # the narrow loop's fix delta, in the review context
 GATE_DELTA_PATCH = 'delta-since-gate.patch'   # the gate recheck only: the change since the tree the gate judged
@@ -354,12 +352,6 @@ def backlog_insert(text: str, priority: str, lines: list[str]) -> str:
 # L105: .review-loop/config.md review guidance (operator text) and the prompts it reaches: reviews, and the POLISH-Q specialists.
 GUIDANCE_KEYS = (('review_focus', 'Review focus'), ('review_style', 'Review style'), ('quality_focus', 'Quality focus'))
 REVIEW_GUIDANCE, QUALITY_GUIDANCE = ('review_focus', 'review_style'), ('quality_focus', 'review_style')
-# Valued options that `resume` and the operator actions take from the saved run when the command does not give them.
-SAVED_RUN_OPTIONS = (*(f'--{role}-{field}' for role in ('author', 'reviewer', 'gate') for field in ('vendor', 'model', 'effort')),
-                     *('--' + key.replace('_', '-') for key, _ in GUIDANCE_KEYS), '--test-command', '--host-tests', '--timeout',
-                     '--exec-turn-timeout', '--max-invocations', '--max-exec-rounds', '--max-rate-limit-wait',
-                     '--auto-exec-rounds', '--auto-split-rounds', '--skip-quality-polish', '--wi-deadline', '--gemini-bin',
-                     '--base', '--aspects', '--review-pr-pins')
 # Retired input: the line is ordinary work-item text now; a new run says so once.
 HISTORY_SUBJECT_LINE_RE = re.compile(r'^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)?history-scan-subject:', re.M)
 BEHAVIOUR_RULE = 'Code, comments and tests describe the behaviour, not the review.'
@@ -1566,7 +1558,8 @@ def detach(raw_argv: list, run_dir: str) -> int:
         os.close(lock_fd)
         held = detach_holder(run_dir)
         print(f"REFUSED: a detached command for this run dir is still running (pid {held.get('pid') if isinstance(held, dict) else held}); "
-              'poll `status --brief` or use `stop`')
+              f"poll `{saved_command(Path(run_dir).expanduser().resolve(), 'status', '--brief')}` or use "
+              f"`{saved_command(Path(run_dir).expanduser().resolve(), 'stop')}`")
         return 2
     try:   # under the lock: an older run's record must never be read as this command's
         atomic_json(record, {'status': 'starting', 'since': time.time()})
@@ -1589,7 +1582,8 @@ def detach(raw_argv: list, run_dir: str) -> int:
             return 2
         print(f'DETACHED: pid {answer[3:].decode()}; log {log}; wait until pid {answer[3:].decode()} has exited '
               f'(record {record} then reads "exited" with the exit code), then read the last line of its log '
-              'and `status --brief`; stop with `stop`')
+              f"and `{saved_command(Path(run_dir).expanduser().resolve(), 'status', '--brief')}`; stop with "
+              f"`{saved_command(Path(run_dir).expanduser().resolve(), 'stop')}`")
         return 0
     os.close(ready)
     try:
@@ -1914,16 +1908,55 @@ class DefaultTestCommand(str):
     """D09 §3: the parser's `npm test` default, told apart from a test command the CLI or a profile set explicitly."""
 
 
-def next_intent_command(raw_argv: list, digest: str, scripts: Optional[Path] = None) -> str:
+ENTRY = str(Path(__file__).resolve().parents[1] / 'bin' / 'paired-session')
+# What a printed command for a saved run repeats of the current command: the action's own arguments.
+OWN_VALUED = ('--finding', '--reason', '--expect', '--text', '--file', '--add-rounds', '--include-path', '--resume-timeout',
+              '--acknowledge-codex-trust')
+OWN_FLAGS = ('--retry-uncertain', '--to-author', '--intent-only', '--override-rejection', '--scope-change', '--replan', '--detach')
+
+
+def saved_command(run_dir, action: str, *extra: str, scripts: Optional[Path] = None) -> str:
+    """A command for a saved run: everything else is read from the run directory."""
+    return operator_command_line([ENTRY, action, '--run-dir', str(run_dir), *extra], scripts)
+
+
+def decision_note(run_dir) -> str:
+    """WI-POSTGATE F: what the owner can do with the rows that did not block."""
+    return (f"to fix them in this run (EXEC reopens), run `{saved_command(run_dir, 'reject', '--text', '<what to fix>', '--intent-only')}` "
+            f"and then the next_command it prints; to keep them for later, accept with `{saved_command(run_dir, 'accept', '--intent-only')}` "
+            'and then its next_command (open findings are carried at their backlog priority).')
+
+
+def command_args(raw_argv: list, valued: tuple, flags: tuple = ()) -> list:
+    """The named options of a command line, each with its value."""
+    kept, take = [], False
+    for arg in raw_argv:
+        name = arg.split('=', 1)[0]
+        if take:
+            kept.append(arg); take = False
+        elif name in valued:
+            kept.append(arg); take = '=' not in arg
+        elif arg in flags:
+            kept.append(arg)
+    return kept
+
+
+def next_intent_command(args: argparse.Namespace, action: str, run_dir, digest: str, scripts: Optional[Path] = None) -> str:
     """FIELD-25: the operator's accept/reject command with --intent-only dropped and --expect DIGEST added, ready to run;
     the two steps and the digest binding stay."""
-    rest, skip = [], False
-    for arg in raw_argv:
-        if skip: skip = False
-        elif arg == '--expect': skip = True
-        elif arg != '--intent-only' and not arg.startswith('--expect='): rest.append(arg)
-    return operator_command_line([str(Path(__file__).resolve().parents[1] / 'bin' / 'paired-session'), *rest, '--expect', digest],
-                                 scripts)
+    raw = list(getattr(args, 'raw_argv', None) or [])
+    own = command_args(raw, (*(name for name in OWN_VALUED if name != '--expect'), *(('--auto-commit',) if action == 'accept' else ())),
+                       tuple(name for name in OWN_FLAGS if name != '--intent-only'))
+    return saved_command(run_dir, action, *own, *call_profile_args(args), '--expect', digest, scripts=scripts)
+
+
+def call_profile_args(args: argparse.Namespace) -> list:
+    """`--config` when this call gave another file than the run started with: it carries this call's test load limit."""
+    given = getattr(args, 'config', None)
+    if not given:
+        return []
+    path = str((Path(args.workspace) / Path(given).expanduser()).resolve())
+    return [] if path == getattr(args, 'saved_profile', None) else ['--config', path]
 
 
 def operator_command_line(argv: list, scripts: Optional[Path] = None) -> str:
@@ -3005,6 +3038,7 @@ class Coordinator:
     def __init__(self, args: argparse.Namespace):
         saved = Path(args.run_dir).expanduser() / 'state.json'
         saved_state = json.loads(saved.read_text(encoding='utf-8')) if saved.exists() else None
+        self._saved_run = saved_state is not None
         if operator_aborted(saved_state) and args.action in OPERATOR_ABORTED_REFUSES:
             raise ValueError(OPERATOR_ABORTED_REFUSAL)
         map_replan_entry_paths(args, saved.parent, saved_state)
@@ -3207,6 +3241,10 @@ class Coordinator:
                 'work_item': {'id': getattr(args, 'wi', None) or keylog.title_work_id(keylog.work_item_title(
                     (self.context / 'workitem.md').read_text(encoding='utf-8'))), 'branch': self._start_branch()},
             }
+            if getattr(args, 'config', None):   # later commands read the test load limit from this file
+                self.state['profile'] = args.saved_profile = str((self.workspace / Path(args.config).expanduser()).resolve())
+            if getattr(args, 'stop_after_plan', False):
+                self.state['stop_after_plan'] = True
             if 'gemini_bin' in required_programs(args):   # WI-AGYBIN: later commands without --gemini-bin reuse it
                 self.state['gemini_bin'] = args.gemini_bin
             if self._pr_pins:
@@ -3283,20 +3321,7 @@ class Coordinator:
         """Restore the saved roles, allowing explicit model and effort changes on a continuing resume."""
         saved = self._saved_config()
         overrides = ROLE_RESUME_DESTS if allow_overrides else ()
-        profiled = set(getattr(self.args, 'profile_role_flags', ()))   # WI-SWITCH: a vendor from a workspace profile
-        switched_from = {(row['key'], row['old']) for row in self.state.get('role_resume_changes', [])
-                         if row.get('key') in ROLE_VENDOR_DESTS}
-        for key in sorted(profiled):   # the profile still names a vendor a resume switched away from: the saved one stays
-            profile_value = getattr(self.args, key)
-            if profile_value != saved[key] and (key, profile_value) in switched_from:
-                self._operator_note(f'NOTE: the workspace profile names {key} {profile_value}, which this run switched '
-                                    f'away from on resume; keeping the saved {saved[key]}')
-                setattr(self.args, key, saved[key])
-                profiled.discard(key)
-                self.args.profile_role_flags = tuple(item for item in self.args.profile_role_flags if item != key)
-                self.args.explicit_role_flags = tuple(item for item in self.args.explicit_role_flags if item != key)
-                explicit = tuple(item for item in explicit if item != key)
-        for key in sorted(set(explicit).intersection(ROLE_DESTS) - (set(overrides) - profiled)):
+        for key in sorted(set(explicit).intersection(ROLE_DESTS) - set(overrides)):
             if getattr(self.args, key) != saved[key]:
                 raise ValueError(f'role models are fixed for this run: {key} differs from the saved run')
         if allow_overrides:
@@ -3354,7 +3379,7 @@ class Coordinator:
         if getattr(self.args, 'gemini_bin_explicit', False):
             return
         config = self.state.get('config', {})
-        flags = set(getattr(self.args, 'explicit_role_flags', ())) - set(getattr(self.args, 'profile_role_flags', ()))
+        flags = set(getattr(self.args, 'explicit_role_flags', ()))
         vendors = {key: getattr(self.args, key) if key in flags else config.get(key) for key in ROLE_VENDOR_DESTS}
         saved, slot = self._saved_gemini_bin()
         if not saved or 'gemini' not in vendor_by_role(argparse.Namespace(**vendors)).values():
@@ -3723,7 +3748,9 @@ class Coordinator:
         not after a resume switched the last gemini role away)."""
         gemini = getattr(self.args, 'gemini_bin', None) if 'gemini_bin' in required_programs(self.args) else None
         return program_snapshot(self.workspace, self.run_dir, self.author_temp_dir, self.args.codex_bin, self.args.claude_bin,
-                                self.args.gate_prompt, self.args.config, gemini_bin=gemini)
+                                self.args.gate_prompt, self.args.config, gemini_bin=gemini,
+                                check_profile=not (getattr(self, '_saved_run', False) or
+                                                   getattr(self.args, 'skip_workspace_profile', False)))
 
     def _vendor_binary(self, vendor: str) -> str:   # args saved by a released version have no gemini_bin (CI test_v318cap)
         return vendor_entry({'codex': self.args.codex_bin, 'claude': self.args.claude_bin,
@@ -4810,7 +4837,7 @@ class Coordinator:
         if self.state.get('operator_rulings'):
             lines += ['', '## Operator withdrawals', *self.operator_ruling_lines()]
         if decisions := self._owner_decision_lines():   # WI-POSTGATE F
-            lines += ['', worktree_lifecycle.DECISION_HEADING, '', DECISION_NOTE, '', *decisions]
+            lines += ['', worktree_lifecycle.DECISION_HEADING, '', decision_note(self.run_dir), '', *decisions]
         atomic_text(self.run_dir / 'open-findings.md', '\n'.join(lines) + '\n')
 
     def _owner_decision_lines(self) -> list[str]:
@@ -5000,39 +5027,70 @@ class Coordinator:
         self._try_proposal(self.state['stop_proposal'])
         return outcome
 
-    def _operator_command(self, action: str, *extra: str, fresh: Optional[dict] = None) -> str:
-        """A ready command for this run, built from the current one; `fresh` replaces the work item and run dir of a new run.
-        A command for this run leaves out what the run has saved and restores, so no such value (a test command with double
-        quotes) can force the line, and what the operator edits on it, into a launcher script."""
-        raw = list(getattr(self.args, 'raw_argv', None) or ['--workspace', str(self.workspace), '--workitem',
-                                                            str(self.workitem), '--run-dir', str(self.run_dir)])
-        if self.args.action in raw:
-            raw.remove(self.args.action)
-        valued = {'--add-rounds', '--finding', '--reason', '--expect', '--text', '--file', '--acknowledge-codex-trust',
-                  '--resume-timeout', '--include-path',   # accepted by one action only; the run keeps the saved timeout
-                  *(('--workitem', '--run-dir', '--supersedes', '--base', '--aspects', '--review-pr-pins',
-                     '--advisory-fix-round') if fresh else SAVED_RUN_OPTIONS),
-                  # only `resume` compares it with the saved list instead of restoring it
-                  *(('--reviewer-command',) if not fresh and action != 'resume' else ())}
-        flags = {'--retry-uncertain', '--to-author', '--intent-only', '--detach', '--fast-plan', '--override-rejection',
-                 '--scope-change', '--replan',
-                 *(('--review-only', '--review-report', '--no-test-command', '--stop-after-plan') if fresh else
-                   ('--review-only', '--review-report', '--no-test-command'))}
-        kept, skip = [], False
-        for arg in raw:
-            name = arg.split('=', 1)[0]
-            if skip:
-                skip = False
-            elif name in valued:
-                skip = '=' not in arg
-            elif name not in flags:
-                kept.append(arg)
-        if fresh and self.state['config'].get('advisory_fix_round'):   # a profile may set it too: the flag overrides
-            kept += ['--advisory-fix-round', 'false']
-        for flag, value in (fresh or {}).items():
-            kept += [flag, value]
-        return operator_command_line([str(Path(__file__).resolve().parents[1] / 'bin' / 'paired-session'), action, *kept, *extra],
-                                     self.evidence)
+    def _operator_command(self, action: str, *extra: str) -> str:
+        """A ready command for this saved run."""
+        return saved_command(self.run_dir, action, *extra, *call_profile_args(self.args), scripts=self.evidence)
+
+    def _followup_profile(self) -> Optional[str]:
+        """The profile file a follow-up run is given: this call's --config, else the one the run started with."""
+        for value in (getattr(self.args, 'config', None), self.state.get('profile')):
+            if value and (path := self.workspace / Path(value).expanduser()).is_file():
+                return str(path.resolve())
+        return None
+
+    def _followup_command(self, workitem: Path, run_dir: Path) -> str:
+        """The complete command of a new run with this run's saved settings. Every value that has a flag is given, so that
+        the profile the new run loads does not replace it."""
+        config, given = self.state['config'], self._followup_profile()
+        try:
+            loaded = json.loads(Path(given or self.workspace / '.review-loop' / 'paired-session.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            loaded = {}
+        loaded = loaded if isinstance(loaded, dict) else {}
+        words = [ENTRY, 'run', '--workspace', str(self.workspace), '--workitem', str(workitem), '--run-dir', str(run_dir),
+                 *(['--config', given] if given else [])]
+        skipped = ('safety_mode', 'review_only', 'review_report', 'review_aspects', 'fast_plan', 'advisory_fix_round')
+        def under(value) -> str:
+            return str((self.workspace / str(value)).expanduser().resolve())
+        for action in parser()._actions:
+            key = action.dest
+            if key in skipped or key not in config or not action.option_strings:
+                continue
+            value, flag, named = config[key], action.option_strings[0], key in loaded
+            if (value is None or
+                    (key == 'test_command' and not named and not self.state.get('test_command_explicit', True)) or
+                    (key == 'gate_vendor' and not named and config.get('gate_vendor_source') == 'default'
+                     and value == config.get('author_vendor')) or
+                    (key == 'auto_commit' and not named and config.get('auto_commit_source') == 'review-only-default') or
+                    (key == 'quality_writers' and not named and config.get('review_only') and value == 'both') or
+                    (key in dict(GUIDANCE_KEYS) and str(loaded.get(key, '')).strip() == value)):
+                continue
+            if key == 'gate_prompt' and value.startswith('<bundled-default>:'):
+                if not named:
+                    continue
+                value = str(DEFAULT_GATE_PROMPT)
+            if value == '' and not named and not (key == 'docs_file' and config.get('lifecycle_mode') == 'on'):
+                continue
+            if isinstance(value, list):   # an append option adds to the profile's list
+                listed = loaded.get(key) if isinstance(loaded.get(key), list) else []
+                same = under if key == 'docs_allowlist' else str
+                entries = {same(item) for item in listed}
+                words += [word for item in value if same(item) not in entries for word in (flag, item)]
+            elif action.nargs == 0:
+                words += [flag] if value else []
+            else:
+                text = str(value).lower() if isinstance(value, bool) else str(value)
+                words += [f'{flag}={text}'] if text.startswith('-') else [flag, text]
+        if config.get('advisory_fix_round') or 'advisory_fix_round' in loaded:   # the follow-up is not a --review-only run
+            words += ['--advisory-fix-round', 'false']
+        if self.state.get('gemini_bin') and 'gemini' in (config.get(key) for key in ROLE_VENDOR_DESTS):
+            words += ['--gemini-bin', self.state['gemini_bin']]
+        return operator_command_line(words, self.evidence)
+
+    def _profile_only_settings(self) -> list:
+        config = self.state['config']
+        return [*(key for key in ('allowed_models', 'extra_writable_roots') if config.get(key)),
+                *(['usage_context'] if config.get('usage_context_source') == 'operator-profile' else [])]
 
     def _plain_criteria(self, rows: list, clean) -> list:
         """One acceptance criterion per open blocker, in words a new run accepts."""
@@ -5135,9 +5193,11 @@ class Coordinator:
             if not need and len(rows) > 1:   # dropping only some leaves blockers: the author needs one more round for them
                 drop_some = [*split[:-1], split[-1], 'or, while a blocking finding stays open:',
                              self._operator_command('resume', '--add-rounds', '1')]
-        new_run = self._operator_command('run', fresh={'--workitem': str(followup),
-                                                       '--run-dir': str(self.run_dir.with_name(self.run_dir.name + '-followup'))})
-        after = ['after this run is accepted, start the rest:', new_run]
+        new_run = self._followup_command(followup, self.run_dir.with_name(self.run_dir.name + '-followup'))
+        missing = [] if self._followup_profile() else self._profile_only_settings()
+        after = ['after this run is accepted, start the rest:',
+                 *([f"(add --config <profile> to it: only a profile sets this run's {', '.join(missing)})"] if missing else []),
+                 new_run]
         if phase == 'PLAN':
             choices = [*([('Take a finding out (name only the ones to drop; the first resume is for dropping all of them)', drop_some),
                           ('Split', [*split, *after])] if split else []), more]
@@ -5188,8 +5248,7 @@ class Coordinator:
         if wi := (self.state.get('work_item') or {}).get('id'):   # an explicit --wi is not in the successor's title
             if wi != keylog.title_work_id(keylog.work_item_title(self.workitem.read_text(encoding='utf-8'))):
                 common += ['--wi', wi]
-        entry = str(HERE.parent / 'bin/paired-session')
-        command = lambda: 'Start: ' + shlex.join([entry, 'run', *common])
+        command = lambda: 'Start: ' + operator_command_line([ENTRY, 'run', *common], self.evidence)
         if self.state['status'] == 'ABORTED':
             if not intent or intent['action'] != self.args.action or intent['source'] != (str(Path(file).expanduser().resolve()) if file else 'cli') or (text is not None and text != intent['text']): raise ValueError('different scope-change request')
             if not (self.run_dir / 'scope-change-report.md').is_file():
@@ -5292,6 +5351,7 @@ class Coordinator:
         args = copy.copy(self.args)
         args.action, args.run_dir, args.workspace, args.workitem = 'run', str(prepared), str(private if binding else source), str(item)
         args.supersedes = None
+        args.skip_workspace_profile = True   # a saved run: no profile selects or refuses anything
         if binding:
             args.extra_writable_roots = [root for root in args.extra_writable_roots
                                          if Path(root) != source and source not in Path(root).parents and Path(root) not in source.parents]
@@ -5301,9 +5361,10 @@ class Coordinator:
         resolved_docs = {key: fresh.state['config'][key] for key in ('docs_file', 'docs_allowlist', 'extra_writable_roots')}
         state = fresh.state
         state['config'] = {**copy.deepcopy(old['config']), **resolved_docs}
+        state.pop('profile', None); state.pop('stop_after_plan', None)
         for key in ('item_uuid', 'started_at', 'invocations_used', 'wi_clock', 'rate_limit_wait_used', 'sequence',
                     'next_finding_id', 'item_blockers_complete', 'test_command_explicit', 'gemini_bin',
-                    'role_resume_changes', 'automatic_invocation_allowances', 'work_item'):
+                    'role_resume_changes', 'automatic_invocation_allowances', 'work_item', 'profile', 'stop_after_plan'):
             if key in old:
                 state[key] = copy.deepcopy(old[key])
         if 'work_item' not in old:   # the one just made names the private workspace's branch
@@ -5600,7 +5661,7 @@ class Coordinator:
         except WorktreeDeliveryHold as exc:   # resume is refused; only accept with the journaled digest finishes it
             self.state['delivery_pending'] = intent['digest']
             keylog.append_driver(self.run_dir, self.args.action)
-            return self.hold(f"{exc}; accept --expect {intent['digest']}")
+            return self.hold(f"{exc}; {self.next_intent_command(intent['digest'], 'accept')}")
         if record := self.state.get('review_only'):   # LG1-c: the commits since the base that were reviewed with the change
             span = self.state['config']['review_base'] + '..' + record['head_at_start']
             delivery['reviewed_commits'] = self._git(['rev-list', '--reverse', span]).split()
@@ -5857,9 +5918,7 @@ class Coordinator:
         if required and expected != data['digest']: raise ValueError('intent is stale or missing')
         return {**data, 'tree_snapshot': tree_snapshot}
     def next_intent_command(self, digest: str, action: str) -> str:
-        raw = getattr(self.args, 'raw_argv', None) or [action, '--workspace', str(self.workspace), '--workitem',
-                                                        str(self.workitem), '--run-dir', str(self.run_dir)]
-        return next_intent_command(raw, digest, self.evidence)
+        return next_intent_command(self.args, action, self.run_dir, digest, self.evidence)
     def rejected_tree(self, digest: Optional[str] = None) -> bool:
         return (git_snapshot(self.workspace)[0] if digest is None else digest) in self.state['rejected_digests']
     def refuse_rejected_tree(self, stale_done: bool = False, allow_author: bool = False) -> None:
@@ -6293,7 +6352,7 @@ class Coordinator:
         if decisions := self._owner_decision_lines():   # WI-POSTGATE F: seen before accept
             ids = ', '.join(dict.fromkeys(LEDGER_ID_RE.findall(' '.join(decisions))))   # WI-POSTGATE E: a docs touch-up line has none
             print('NOTE: ' + (ids or 'the listed items') + ' did not block delivery but '
-                  f"needs your decision ({self.run_dir / 'open-findings.md'}): " + DECISION_NOTE)
+                  f"needs your decision ({self.run_dir / 'open-findings.md'}): " + decision_note(self.run_dir))
         self._progress_terminal('DONE')
         return 'DONE'
 
@@ -11416,8 +11475,9 @@ class Coordinator:
         state, status = self.state, self.state['status']
         prefix = 'resume --to-author needs an EXEC HOLD; '
         if status == 'DONE':
-            return (prefix + 'this run is DONE: reject sends the queued note with the rejection to the next EXEC author '
-                    '(reject --intent-only --text "<rejection feedback>", then reject --expect <digest> --text "<rejection feedback>")')
+            return (prefix + 'this run is DONE: reject sends the queued note with the rejection to the next EXEC author; '
+                    'run this with your feedback, then the next_command it prints: '
+                    + self._operator_command('reject', '--text', '<rejection feedback>', '--intent-only'))
         if status in ('ACCEPTED', 'CLOSED', 'REPORTED', 'ABORTED'):
             return prefix + f'this run is {status} and runs no further author turn; start a new run'
         if status != 'HOLD':
@@ -11431,8 +11491,9 @@ class Coordinator:
         note = next((row for row in state.get('operator_notes', []) if row['id'] == state.get('pending_operator_note_id')
                      and row.get('status') == 'pending'), None)
         if not note or note.get('target_phase') != 'EXEC':
-            return ('resume --to-author needs an undelivered EXEC operator note: run note --text "<what the author should do>" '
-                    '(or note --file <path>) first, then resume --to-author')
+            return ('resume --to-author needs an undelivered EXEC operator note; queue one (--file <path> may replace --text) with: '
+                    + self._operator_command('note', '--text', '<what the author should do>')
+                    + ' and then run: ' + self._operator_command('resume', '--to-author'))
         if state.get('active') or state.get('uncertain_active'):
             return ('an active or uncertain turn is recorded; settle it with plain resume first (resume --retry-uncertain after '
                     'confirming its process group has stopped)')
@@ -11448,7 +11509,8 @@ class Coordinator:
         if state['exec_rounds'] >= limit + add or stop_rule:
             return (f"no EXEC round is left for the author ({state['exec_rounds']} of {limit} used"
                     + ('; a stop rule holds this run' if stop_rule else '') + '); '
-                    + ('resume --to-author --add-rounds N (1-10) adds rounds for the author turn' if self.at_round_limit_hold() else
+                    + ('resume --to-author --add-rounds N (1-10) adds rounds for the author turn: '
+                       + self._operator_command('resume', '--to-author', '--add-rounds', '1') if self.at_round_limit_hold() else
                        '--add-rounds needs a round-limit HOLD: plain resume continues the review, or note --scope-change starts '
                        'a successor run, or abort'))
         return None
@@ -13270,7 +13332,8 @@ class Coordinator:
 
     def _check_resume_route(self) -> Optional[int]:
         if (pending := self.state.get('delivery_pending')) and self.state['status'] == 'HOLD':   # finishes only via accept
-            raise ValueError(f'an auto_commit delivery is pending; restore HEAD and accept --expect {pending}')
+            raise ValueError('an auto_commit delivery is pending; restore HEAD and run: '
+                             + self._operator_command('accept', '--expect', pending))
         if (add := getattr(self.args, 'add_rounds', None)) is not None and (   # L100: only at the round-limit HOLD itself
                 not self.at_round_limit_hold() or self.state['config'].get('review_report')):
             raise ValueError(f"--add-rounds needs a PLAN or EXEC round-limit HOLD (not report mode); this run is {self.state['status']}"
@@ -13291,8 +13354,9 @@ class Coordinator:
                          or self.state.get('delivery_pending') or (self.evidence / 'delivery-commit.json').exists())):
             source = Path((self.state.get('replan') or {}).get('entry_workspace', self.workspace))
             if replan.git(source, 'rev-parse', '--verify', 'HEAD').decode().strip() != self.state['base_commit']:
-                raise ValueError('HEAD moved since the run started; note --replan --text "<requirements>" and resume '
-                                 'to review a new plan on the current base, or restore the original HEAD')
+                raise ValueError('HEAD moved since the run started; restore the original HEAD, or review a new plan on the current '
+                                 'base with: ' + self._operator_command('note', '--replan', '--text', '<requirements>')
+                                 + ' and then: ' + self._operator_command('resume'))
         self.refuse_rejected_tree(stale_done=True, allow_author=self.state.get('next') == 'author' or
                                   bool(self.state.get('uncertain_active') or self.state.get('active')))
         if self.state['status'] == 'ABORTED':
@@ -13664,9 +13728,8 @@ def run_login_preflight(args: argparse.Namespace, programs: Optional[dict] = Non
 
 
 def explicit_gate_flags(args: argparse.Namespace) -> set:
-    """The --gate-* role flags given on the command line (a workspace profile's vendor is not one)."""
-    return ({'gate_vendor', 'gate_model', 'gate_effort'}.intersection(getattr(args, 'explicit_role_flags', ()))
-            - set(getattr(args, 'profile_role_flags', None) or ()))
+    """The --gate-* role flags given on the command line."""
+    return {'gate_vendor', 'gate_model', 'gate_effort'}.intersection(getattr(args, 'explicit_role_flags', ()))
 
 
 def saved_gate_prompt_path(value: str) -> str:
@@ -13690,7 +13753,8 @@ def _run_login_preflight(args: argparse.Namespace, programs: Optional[dict]) -> 
             gate_prompt = saved_gate_prompt_path(config['gate_prompt']) if args.action == 'reject' else args.gate_prompt
             programs, issue = program_snapshot(Path(state['workspace']), run_dir,
                                                Path(state.get('scratch_root', str(run_dir))) / 'author-tmp',
-                                               config['codex_bin'], config['claude_bin'], gate_prompt, args.config)
+                                               config['codex_bin'], config['claude_bin'], gate_prompt, args.config,
+                                               check_profile=False)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None   # the Coordinator reports an unreadable state itself
         if issue:
@@ -13971,7 +14035,7 @@ def gemini_usage(result: dict, source: str) -> dict:
 
 
 def restores_run(args: argparse.Namespace) -> bool:
-    return args.action in ('accept', 'reject', 'withdraw-findings', 'note', 'attach-verification', 'run', 'resume') and (Path(args.run_dir) / 'state.json').exists()
+    return args.action in ('accept', 'reject', 'withdraw-findings', 'note', 'attach-verification', 'run', 'resume') and (Path(args.run_dir).expanduser() / 'state.json').exists()
 
 
 def windows_refusal(args: argparse.Namespace) -> Optional[str]:
@@ -13981,7 +14045,7 @@ def windows_refusal(args: argparse.Namespace) -> Optional[str]:
         return None
     if args.detach:
         return '--detach is not supported on Windows; run the command in the foreground'
-    try: config = json.loads((Path(args.run_dir) / 'state.json').read_text(encoding='utf-8')).get('config') if restores_run(args) else None
+    try: config = json.loads((Path(args.run_dir).expanduser() / 'state.json').read_text(encoding='utf-8')).get('config') if restores_run(args) else None
     except (OSError, ValueError, AttributeError): config = None
     saved = argparse.Namespace(**config) if isinstance(config, dict) else args   # a saved run's frozen vendors count too
     if args.action not in ('status', 'abort', 'stop') and 'gemini' in (   # ADR-21 amendment: gemini is not part of ADR-20
@@ -14283,10 +14347,6 @@ def configure_parser(p: argparse.ArgumentParser, argv: list[str], ignore_profile
                 p.set_defaults(usage_context=validate_usage_context(value, 'config usage_context'),
                                usage_context_source='workspace-profile' if writable_profile else 'operator-profile')
             continue
-        if writable_profile and key in ('author_vendor', 'reviewer_vendor', 'gate_vendor'):
-            # A workspace profile attempting to switch the saved vendor still gets the fixed-role refusal (also on resume).
-            p.set_defaults(explicit_role_flags=(*p.get_default('explicit_role_flags'), key),
-                           profile_role_flags=(*(p.get_default('profile_role_flags') or ()), key))
         if writable_profile and key in worktree_lifecycle.PROFILE_KEYS:
             p.set_defaults(workspace_lifecycle_keys=sorted({*(p.get_default('workspace_lifecycle_keys') or ()), key}))
         if key in ('lifecycle_mode', 'adversarial_gate') and value == 'off':
@@ -14330,28 +14390,107 @@ def configure_parser(p: argparse.ArgumentParser, argv: list[str], ignore_profile
     return p
 
 
-RUN_FILLED_ACTIONS = ('status', 'stop', 'abort')
+RUN_FILLED_ACTIONS = ('run', 'resume', 'note', 'accept', 'reject', 'withdraw-findings', 'attach-verification', 'queue-gate',
+                      'status', 'stop', 'abort')
+SAVED_RUN_KEYS = ('workspace', 'workitem', 'config', 'replan', 'supersedes', 'profile', 'stop_after_plan')
+# Saved settings a later command takes as its own values. Roles, auto_commit, quality_writers, the review-only values,
+# gemini_bin, the test command and the lifecycle mode are restored where they are used.
+SAVED_ARG_DESTS = ('shadow', 'adversarial_gate', 'max_plan_rounds', 'max_exec_rounds', 'timeout', 'exec_turn_timeout',
+                   'max_rate_limit_wait', 'max_invocations', 'exercise_revisions', 'gate_prompt', 'reviewer_command', 'codex_bin',
+                   'claude_bin', 'author_subagents', 'docs_file', 'docs_allowlist', 'skip_quality_polish', 'external_delivery',
+                   'advisory_fix_round', 'host_tests', 'wi_deadline', 'review_focus', 'review_style', 'quality_focus',
+                   'allowed_models', 'extra_writable_roots', 'gate_vendor_source')
 
 
-def fill_from_run(argv: list, action, run_dir) -> list:
-    """WI-ROR: status, stop and abort take a left-out --workspace or --workitem from the run's recorded state; a given value that
-    differs from the recorded one is refused. Any other action, or a run dir without a readable state, keeps argv as it is.
-    `abort` also takes the paths a replanned run was started with, and where a recorded path leads now."""
+def read_saved_run(run_dir) -> Optional[dict]:
+    """The parts of a saved run that complete a later command; None without a readable state."""
+    if not run_dir: return None
+    try: state = json.loads((Path(run_dir).expanduser() / 'state.json').read_text(encoding='utf-8'))
+    except (OSError, ValueError): return None
+    return {key: state[key] for key in SAVED_RUN_KEYS if key in state} if isinstance(state, dict) else None
+
+
+def fill_from_run(argv: list, action, run_dir, saved: Optional[dict] = None) -> list:
+    """WI-ROR: a command on a saved run takes a left-out --workspace or --workitem from the run's recorded state; a given value
+    that is neither the recorded one nor the one a replanned run was started with is refused (queue-gate compares its own).
+    A run dir without a readable state keeps argv as it is."""
     if action not in RUN_FILLED_ACTIONS or not run_dir: return argv
-    try: saved = json.loads((Path(run_dir).expanduser() / 'state.json').read_text(encoding='utf-8'))
-    except (OSError, ValueError): return argv
+    saved = read_saved_run(run_dir) if saved is None else saved
+    if saved is None: return argv
     given = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     for key in ('workspace', 'workitem'): given.add_argument('--' + key)
     filled = list(argv)
     for key, value in vars(given.parse_known_args(argv)[0]).items():
-        recorded = saved.get(key) if isinstance(saved, dict) else None
+        recorded = saved.get(key)
         if not isinstance(recorded, str) or not os.path.isabs(recorded): continue   # no usable record (normalize_cli_paths records it absolute)
         if value is None: filled += ['--' + key, recorded]
-        elif os.path.normcase(str(Path(value).expanduser().resolve())) not in (
-                path_spellings(recorded, (saved.get('replan') or {}).get('entry_' + key)) if action == 'abort'
-                else {os.path.normcase(recorded)}):
+        elif action != 'queue-gate' and os.path.normcase(str(Path(value).expanduser().resolve())) not in path_spellings(
+                recorded, (saved.get('replan') or {}).get('entry_' + key)):
             raise ValueError(f'--{key} {value} is not the {key} this run records ({recorded}); leave --{key} out or give that path')
     return filled
+
+
+def restore_saved_args(args: argparse.Namespace, known: argparse.Namespace, saved: dict) -> None:
+    """Every setting of a saved run that the command line does not give keeps its saved value."""
+    config = saved.get('config')
+    if not isinstance(config, dict): return
+    if known.supersedes is None: args.supersedes = saved.get('supersedes')
+    args.stop_after_plan = bool(args.stop_after_plan or saved.get('stop_after_plan'))
+    for key in SAVED_ARG_DESTS:
+        if key not in config or getattr(known, key, None) is not None: continue
+        value = copy.deepcopy(config[key])
+        if key == 'gate_prompt':   # read only by the actions that dispatch turns
+            if args.action not in ('run', 'resume', 'reject') or not isinstance(value, str): continue
+            value = saved_gate_prompt_path(value)
+        if key == 'adversarial_gate' and value == 'off' and args.action not in ('run', 'resume'): continue
+        if key == 'timeout' and not (type(value) is int and 1 <= value <= MAX_TIMEOUT_SECONDS): continue
+        setattr(args, key, value)
+
+
+# The settings of a --config file that a saved run does not take.
+SAVED_NOTE_KEYS = (*ROLE_DESTS, *ROLE_EFFORT_DESTS, 'max_plan_rounds', 'max_exec_rounds', 'max_invocations', 'timeout',
+                   'exec_turn_timeout', 'max_rate_limit_wait', 'auto_exec_rounds', 'auto_split_rounds')
+SAVED_CONFIG_NOTE = ('NOTE: the run keeps its own roles and limits, not those of --config {path}; change them with resume '
+                     '--author-vendor/--author-model/--author-effort (and the same for reviewer and gate), --max-invocations, '
+                     '--resume-timeout, --exec-turn-timeout or --add-rounds; the other limits are fixed for the run')
+
+
+def apply_saved_profile(args: argparse.Namespace, known: argparse.Namespace, saved: dict) -> None:
+    """A profile changes nothing and refuses nothing on a saved run. Its one setting that is not saved, host_test_max_load,
+    comes from --config, else from the file the run started with."""
+    args.saved_profile = saved.get('profile')
+    given = args.config
+    source = given or args.saved_profile
+    if not source: return
+    path = Path(args.workspace) / Path(source).expanduser()
+    quiet = args.action == 'status' or args.intent_only   # their stdout is JSON
+    def note(text: str) -> None:
+        print(text, file=sys.stderr if quiet else sys.stdout)
+    dispatches = args.action in ('run', 'resume', 'reject')
+    if given and not path.is_file():
+        if args.action == 'abort': return
+        raise ValueError(f'--config file does not exist: {path}')
+    try:
+        values = json.loads(path.read_text(encoding='utf-8'))
+        if not isinstance(values, dict): raise ValueError('not a JSON object')
+    except (OSError, ValueError):
+        if given or dispatches:
+            note(f'NOTE: cannot read the profile {path}; no test load limit applies')
+        return
+    if given:
+        config = saved.get('config') or {}
+        if unknown := sorted(set(values) - CONFIGURABLE_DESTS):
+            note(f"NOTE: --config {path} has unsupported keys, which are ignored: {', '.join(unknown)}")
+        if any(key in values and getattr(known, key, None) is None and
+               values[key] != (config.get(key) or 0 if key.startswith('auto_') else config.get(key)) for key in SAVED_NOTE_KEYS):
+            note(SAVED_CONFIG_NOTE.format(path=path))
+    if (limit := values.get('host_test_max_load')) is None: return
+    if _author_writable_profile(path, Path(args.workspace), args.run_dir):
+        note(f'NOTE: host_test_max_load in {path} is ignored: it is operator-only, and this file is author-writable')
+    elif type(limit) not in (int, float) or not math.isfinite(limit) or limit < 0:
+        note(f'NOTE: host_test_max_load in {path} is not a number of 0 or more; no test load limit applies')
+    else:
+        args.host_test_max_load = limit
 
 
 def normalize_cli_paths(args: argparse.Namespace) -> argparse.Namespace:
@@ -14367,7 +14506,7 @@ def normalize_cli_paths(args: argparse.Namespace) -> argparse.Namespace:
     return args
 
 
-def pending_note_summary(state: dict) -> Optional[str]:
+def pending_note_summary(state: dict, run_dir) -> Optional[str]:
     """Format saved pending-note metadata for either status mode."""
     if not isinstance(state, dict) or not (note_id := state.get('pending_operator_note_id')):
         return None
@@ -14380,8 +14519,8 @@ def pending_note_summary(state: dict) -> Optional[str]:
         summary += (
             f'\nAt DONE, accept and plain resume leave {note_id} undelivered. An in-scope reject reopens EXEC '
             f'and sends {note_id} together with the rejection to the next EXEC author. '
-            'Use reject --intent-only --text "<rejection feedback>", then '
-            'reject --expect <digest> --text "<rejection feedback>".')
+            'Run this with your feedback, then run the next_command it prints:\n'
+            + saved_command(run_dir, 'reject', '--text', '<rejection feedback>', '--intent-only'))
     return summary
 
 
@@ -14414,7 +14553,7 @@ def waiver_awaits_resume(state: dict) -> bool:
         for finding in state.get('finding_ledger', []) for entry in finding.get('status_history', []))
 
 
-def waiver_summary_lines(state: dict) -> list[str]:
+def waiver_summary_lines(state: dict, run_dir=None) -> list[str]:
     """One line per operator waiver of the configured test, with the evidence its tree has now, and the way on while the run
     still waits at the waived HOLD (whose saved reason keeps asking for a host run)."""
     if not isinstance(state, dict):
@@ -14428,6 +14567,8 @@ def waiver_summary_lines(state: dict) -> list[str]:
              for row in state.get('operator_rulings') or [] if (waiver := row.get('test_waiver'))]
     if waiver_awaits_resume(state):
         lines.append('NEXT: plain resume reviews the same tree again; no host test run is needed while the workspace is unchanged')
+        if run_dir is not None:
+            lines.append('COMMAND: ' + saved_command(run_dir, 'resume'))
     return lines
 
 
@@ -14465,7 +14606,7 @@ def status_brief(run_dir: Path, count: int) -> int:
     written = state.get('ignored_config_written')
     if written:   # F3
         print('WARNING: ignored executable-config files written by the author: ' + ', '.join(written))
-    for summary in (pending_note_summary(state), gate_queue.summary(run_dir, state), *waiver_summary_lines(state),
+    for summary in (pending_note_summary(state, run_dir), gate_queue.summary(run_dir, state), *waiver_summary_lines(state, run_dir),
                     *round_status_lines(state), *review_report.gate_item_lines(state)):
         if summary: print(summary)
     return 0
@@ -14501,7 +14642,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
         print(saved)
         try: state = json.loads(saved)
         except ValueError: state = {}
-        for summary in (pending_note_summary(state), gate_queue.summary(Path(args.run_dir), state), *waiver_summary_lines(state),
+        for summary in (pending_note_summary(state, args.run_dir), gate_queue.summary(Path(args.run_dir), state), *waiver_summary_lines(state, args.run_dir),
                         *round_status_lines(state), *review_report.gate_item_lines(state)):
             if summary: print(summary, file=sys.stderr)
         if isinstance(state, dict) and (decision := state.get('fast_plan')):
@@ -14544,13 +14685,14 @@ def _execute_locked(args: argparse.Namespace) -> int:
         ruling = co.state['operator_rulings'][-1]
         print(f"WITHDRAWN {ruling['id']}: {', '.join(ruling['finding_ids']) or NO_LEDGER_ROW} (evidence: {ruling['evidence']})")
         if ruling.get('test_waiver'):
-            print('\n'.join(waiver_summary_lines(co.state)))
+            print('\n'.join(waiver_summary_lines(co.state, co.run_dir)))
             print(f"{status}: the test-evidence HOLD is waived for this tree by {ruling['id']}; waiting for resume")
             return 0   # the saved reason still asks for a host run, which the waiver replaces
         if co.at_round_limit_hold():   # V317-G2: plain resume keeps a HOLD whose round is already used (a stage write)
             print('NEXT: resume re-reviews the same tree' if co.round_limit_hold_within_limit() else
                   'NEXT: the round is already used, so plain resume keeps this HOLD; '
                   'resume --add-rounds N (1-10) continues with the pending review')
+            print('COMMAND: ' + co._operator_command('resume', *(() if co.round_limit_hold_within_limit() else ('--add-rounds', '1'))))
         print(status + (' (acceptance pending)' if status == 'DONE' else ': ' + co.state.get('hold_reason', '')))
         return 0
     if args.action == 'note':
@@ -14611,6 +14753,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
     if status == 'HOLD' and co.at_round_limit_hold():   # L100: the continue option first
         print('NEXT: resume --add-rounds N (1-10) continues this run with N more rounds; '
               'note --scope-change starts a successor run; or abort')
+        print('COMMAND: ' + co._operator_command('resume', '--add-rounds', '1'))
     print(status + (' (acceptance pending)' if status == 'DONE' else
                     ': ' + co.state.get('hold_reason', '') if status == 'HOLD' else ''))
     return 0 if status in ('DONE', 'ACCEPTED', 'REPORTED') else 2   # LG2-a3: REPORTED is a normal end
@@ -14640,10 +14783,14 @@ def main(argv=None) -> int:
         print('REFUSED: ' + OLD_STATE_REFUSAL)
         return 2
     try:
-        raw_argv = fill_from_run(raw_argv, known.action, known.run_dir)   # WI-ROR: `stop --run-dir RUN` on its own
+        saved_run = read_saved_run(known.run_dir) if known.action in RUN_FILLED_ACTIONS else None
+        raw_argv = fill_from_run(raw_argv, known.action, known.run_dir, saved_run)   # `stop --run-dir RUN` on its own
         saved_abort = known.action == 'abort' and known.run_dir and (Path(known.run_dir).expanduser() / 'state.json').is_file()
-        args = configure_parser(cli_parser, raw_argv, ignore_profile=saved_abort or known.action == 'queue-gate').parse_args(raw_argv)
+        args = configure_parser(cli_parser, raw_argv, ignore_profile=saved_run is not None or saved_abort
+                                or known.action == 'queue-gate').parse_args(raw_argv)
         refuse_removed_options(args)
+        if saved_run is not None and restores_run(args):
+            restore_saved_args(args, known, saved_run)
         if args.fast_plan and args.action != 'run':
             raise ValueError('--fast-plan is only for run')
         if args.wi is not None:
@@ -14653,12 +14800,19 @@ def main(argv=None) -> int:
             if not args.wi:
                 raise ValueError('--wi needs a work-item id')
         if args.note is not None and args.action not in ('attach-verification', 'note', 'reject'):   # V3184; note/reject keep the V325-NOTE hint
+            if saved_run is not None:
+                print('COMMAND: ' + saved_command(known.run_dir and Path(known.run_dir).expanduser().resolve(), 'note', '--text', '<context>'))
             raise ValueError(NOTE_ARG_REFUSAL)
     except ValueError as exc:
         print('REFUSED: ' + str(exc))
         return 2
     args = normalize_cli_paths(args)
     args.raw_argv = raw_argv   # FIELD-25: the operator's own command, for the accept/reject next-command line
+    if saved_run is not None and args.action != 'queue-gate':   # queue-gate refuses --config itself
+        try: apply_saved_profile(args, known, saved_run)
+        except ValueError as exc:
+            print('REFUSED: ' + str(exc))
+            return 2
     note_strict_removed(args, args.safety_mode)   # --strict or a profile's "strict": one NOTE, then the default mode
     if args.accept_unverified_codex_cli:   # v3.7.0: a NOTE and no-op, as in the default mode of v3.6.0, so old scripts keep working
         print(CODEX_CLI_WAIVER_NOTE, file=sys.stderr if args.action == 'status' or getattr(args, 'intent_only', False) else sys.stdout)
@@ -14688,6 +14842,8 @@ def main(argv=None) -> int:
         print('REFUSED: --add-rounds is only for resume (not resume --polish), at a PLAN or EXEC round-limit HOLD')
         return 2
     if args.to_author and (args.action != 'resume' or args.polish):
+        if saved_run is not None:
+            print('COMMAND: ' + saved_command(args.run_dir, 'note', '--text', '<what the author should do>'))
         print('REFUSED: ' + TO_AUTHOR_ACTION_REFUSAL)
         return 2
     if args.to_author and not (Path(args.run_dir) / 'state.json').exists():   # plain resume would start a new run here
@@ -14696,20 +14852,16 @@ def main(argv=None) -> int:
     if args.scope_change and args.action not in ('note', 'reject'):
         print('REFUSED: --scope-change requires note or reject')
         return 2
-    try: saved_null = restores_run(args) and saved_no_test(json.loads((Path(args.run_dir) / 'state.json').read_text(encoding='utf-8')).get('config'))
-    except (OSError, ValueError, AttributeError): saved_null = False   # the Coordinator reports an unreadable state itself
+    saved_config = (saved_run or {}).get('config') if restores_run(args) else None
+    saved_config = saved_config if isinstance(saved_config, dict) else None   # the Coordinator reports an unreadable state itself
+    saved_null = saved_config is not None and saved_no_test(saved_config)
     if (saved_null or args.no_test_command) and any(a == '--test-command' or a.startswith('--test-command=') for a in raw_argv):
         print('REFUSED: --test-command conflicts with a no-test report run (--no-test-command)')
         return 2
     if args.no_test_command or saved_null:   # LG2-b2: the null sentinel before every precheck below
         args.test_command = None
-    elif restores_run(args) and not args.test_command_given:   # v3.7.2: the saved command, before the command preflight below
-        try: saved_config = json.loads((Path(args.run_dir) / 'state.json').read_text(encoding='utf-8')).get('config')
-        except (OSError, ValueError, AttributeError): saved_config = None   # the Coordinator reports an unreadable state itself
-        if isinstance(saved_config, dict) and 'test_command' in saved_config:
-            if saved_config['test_command'] != args.test_command and args.action == 'resume':
-                print(saved_test_command_note(saved_config['test_command'], args.test_command))
-            args.test_command = saved_config['test_command']
+    elif not args.test_command_given and saved_config is not None and 'test_command' in saved_config:
+        args.test_command = saved_config['test_command']   # v3.7.2: the saved command, before the command preflight below
     accepts = args.accept_unverified_codex_cli or args.accept_unverified_claude_author or args.accept_probe_skip   # no-ops past refuse_removed_options (the codex-cli one prints CODEX_CLI_WAIVER_NOTE)
     if (args.reason or '').strip() and not (accepts or args.override_rejection or args.action in ('accept', 'withdraw-findings')):   # N4-c
         print('REFUSED: --reason is only for accept and withdraw-findings')
@@ -14763,7 +14915,7 @@ def main(argv=None) -> int:
     if args.detach:   # after the synchronous refusals above, so a bad command line still fails in the caller's shell
         try: return detach(raw_argv, args.run_dir)
         except ValueError as exc: print('REFUSED: ' + str(exc)); return 2
-    if args.action in ('run', 'resume') and known.config is None:
+    if args.action in ('run', 'resume') and known.config is None and not restores_run(args):
         operator_profile = Path.home() / '.config' / 'review-loop' / 'paired-session.json'
         if operator_profile.is_file():
             print(f'NOTE: operator profile {operator_profile} was not used. '

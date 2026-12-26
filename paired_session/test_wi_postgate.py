@@ -198,7 +198,7 @@ class PostGateRunTests(unittest.TestCase):
         findings = (self.run_dir / 'open-findings.md').read_text()
         self.assertIn(DECISION, findings)
         self.assertIn(row['id'], findings.split(DECISION, 1)[1])
-        self.assertIn('reject --text', findings)
+        self.assertIn(rc.decision_note(self.run_dir.resolve()), findings)
         self.assertIn('needs your decision', result.stdout)
         report = self.accept()
         self.assertIn(DECISION, report)

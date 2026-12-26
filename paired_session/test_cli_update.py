@@ -197,8 +197,7 @@ class ResumeTestCommandTests(unittest.TestCase):
             code = rc.main(self.resume_argv('--config', str(profile)))
         self.assertEqual(code, 0, out.getvalue())
         self.assertEqual(seen['test_command'], 'python3 -m unittest')
-        self.assertIn("NOTE: using the saved test command 'python3 -m unittest'; the configured value "
-                      "'no-such-test-tool-v372 run' is not used on resume", out.getvalue())
+        self.assertNotIn('no-such-test-tool-v372', out.getvalue())   # a profile changes nothing on a saved run
         self.assertNotIn('REFUSED', out.getvalue())
 
     def test_an_explicit_different_value_is_refused_naming_both(self):   # an executable every host has: the preflight passes

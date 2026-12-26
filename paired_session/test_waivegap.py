@@ -68,7 +68,8 @@ class GapTests(unittest.TestCase):
         unverified = (f"Test waiver {ruling['id']}: the configured test is unverified on tree {tree[:12]} by operator "
                       'decision: python3 -m unittest')
         following = 'NEXT: plain resume reviews the same tree again; no host test run is needed while the workspace is unchanged'
-        self.assertEqual(done.stdout.splitlines()[-3:-1], [unverified, following])
+        command = 'COMMAND: ' + rc.saved_command(self.run_dir.resolve(), 'resume')
+        self.assertEqual(done.stdout.splitlines()[-4:-1], [unverified, following, command])
         self.assertEqual(self.summaries(*OFF), [unverified, following])
         turns = self.resume_to_done(*OFF, env=NO_RUN)
         self.assertEqual([turn['role'] for turn in turns], ['reviewer', 'shadow', 'gate'])

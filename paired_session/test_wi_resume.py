@@ -240,7 +240,8 @@ class ResumeTests(unittest.TestCase):
                 self.assertNotEqual(state['sessions']['reviewer'], co.state['sessions']['reviewer'])
                 self.assert_bound(state)
                 _, output = self.cli('resume', *flags, drive=verify)
-                self.assertNotIn('NOTE:', output)
+                self.assertEqual([line for line in output.splitlines() if line.startswith('NOTE:')],
+                                 [rc.SAVED_CONFIG_NOTE.format(path=profile)])   # the file's author model is not the run's
                 for key in ('role_resume_changes', 'role_manifest_rebinds', 'quality_polish_downgrades'):
                     self.assertEqual(self.state()[key], state[key])
                 self.assert_bound(self.state())

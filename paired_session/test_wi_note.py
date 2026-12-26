@@ -422,8 +422,8 @@ class OperatorNoteTests(unittest.TestCase):
                                  'N001 remains undelivered.',
                                  'accept and plain resume leave N001 undelivered',
                                  'sends N001 together with the rejection to the next EXEC author',
-                                 'reject --intent-only --text "<rejection feedback>"',
-                                 'reject --expect <digest> --text "<rejection feedback>"'):
+                                 'then run the next_command it prints:',
+                                 rc.saved_command(h.run_dir.resolve(), 'reject', '--text', '<rejection feedback>', '--intent-only')):
                     self.assertIn(expected, summary)
             self.assertEqual(state_path.read_bytes(), saved)
             del note['timestamp'], note['deliver_to']
@@ -472,7 +472,7 @@ class OperatorNoteTests(unittest.TestCase):
                 for expected in ('Pending operator note N001', 'N001 remains undelivered.',
                                  accepted['operator_notes'][0]['deliver_to'], accepted['operator_notes'][0]['timestamp']):
                     self.assertIn(expected, summary)
-                self.assertNotIn('reject --intent-only', summary)
+                self.assertNotIn(' reject --run-dir ', summary)
             self.assertEqual(state_path.read_bytes(), saved)
 
 

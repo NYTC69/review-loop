@@ -1697,8 +1697,9 @@ class WorktreeLifecycleActivationTests(unittest.TestCase):
         held = rc.Coordinator(self.args('--auto-commit', 'true', '--expect', intent['digest'], action='accept'))
         self.assertEqual(held.accept(), 'HOLD')
         self.assertIn('auto_commit: HEAD is ', held.state['hold_reason'])
-        self.assertTrue(held.state['hold_reason'].endswith('accept --expect ' + intent['digest']))
-        with self.assertRaisesRegex(ValueError, 'an auto_commit delivery is pending; restore HEAD and accept --expect'):
+        self.assertTrue(held.state['hold_reason'].endswith(' --expect ' + intent['digest']))
+        self.assertIn(' accept --run-dir ', held.state['hold_reason'])
+        with self.assertRaisesRegex(ValueError, 'an auto_commit delivery is pending; restore HEAD and run: .* accept --run-dir '):
             rc.Coordinator(self.args('--auto-commit', 'true', action='resume')).resume()
         self.git('update-ref', 'HEAD', parent)   # the operator restores the parent; the replay moves HEAD by CAS
         replay = rc.Coordinator(self.args('--auto-commit', 'true', '--expect', intent['digest'], action='accept'))

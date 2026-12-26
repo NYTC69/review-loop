@@ -67,7 +67,7 @@ The legacy workflow was removed in v2.13.0 (routing) and v2.13.1 (`/review-loop:
 Workspace `.review-loop/paired-session.json` may contain non-program limits only.
 Keep role, vendor, program and test-command settings in an operator-owned profile
 outside the product workspace and run directory, then pass its absolute path with
-`--config` to every command; the paired-session skill uses
+`--config` to `run`; the paired-session skill uses
 `~/.config/review-loop/paired-session.json` when it exists and you name no other
 profile, and that profile replaces the workspace file. The plugin
 ships `paired_session/paired-session-config.example.json` for that profile.
@@ -325,6 +325,10 @@ A run ends at **DONE** (acceptance pending) or at a **HOLD** (it stopped and say
 - Under `handsfree` the agent accepts by the DONE rule above and never rejects or withdraws findings.
 
 ## Run control
+
+After `run`, every command on that run needs only the action, `--run-dir` and the action's own arguments
+(`resume --run-dir RUN`, `status --run-dir RUN --brief`). The rest comes from the saved run; a profile changes nothing
+on it, and the commands the coordinator prints are in this form.
 
 The coordinator prints one progress line per event (the role, its verdict and the open finding ids) and logs it to
 `progress.jsonl` in the run directory. Ask the agent at any time:

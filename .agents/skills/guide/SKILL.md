@@ -74,6 +74,7 @@ Not on Codex:
   macOS (README.md, Configuration). Which config keys apply (round limits, `docs_file`, `skip_quality_polish`,
   `review_focus`, `review_style`, `quality_focus`, `handsfree`, and `auto_commit` on a review-only run) is listed in
   `docs/protocol/paired-session-entry.md` (Profile and settings).
+- After `run`, every command on the run needs only `--run-dir` and its own arguments.
 - On a continuing `resume`, use `--author-model`, `--reviewer-model`, `--gate-model` or the corresponding
   `--*-effort` flags. Omitted flags keep their saved values. At a HOLD, `--*-vendor` with an explicit `--*-model` moves a
   role to another provider; model policy stays fixed.
