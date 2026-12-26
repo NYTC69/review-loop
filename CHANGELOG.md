@@ -6,6 +6,7 @@
 - `accept --run-dir RUN --reason TEXT`（理由非空，不带 `--intent-only`、`--expect`）一步接受 DONE 的 run，输出与原来相同、最后一行 `ACCEPTED`，不打印预览。意图在同一把锁内计算，原有检查（树未变、没有活动或不确定的回合、分支未移动、交付有记录且可中断后续作）全部保留；`--auto-commit false` 可用。
 - 仍要两步的只有两种情况：批准的树上有被免除且没有通过结果的测试，或有按协调器规则会阻断的未关闭问题（阻断级别加阻断类别，门审之后发现的也算）。这时什么都不改，每项一行（最多五项），给出查看意图的命令，退出码 2。其他未关闭问题不阻断，仍列在报告里。
 - 不带理由的 `accept` 照旧拒绝，拒绝信息另起一行给出一步命令。`--intent-only`、`--expect`、`reject`、`withdraw-findings` 不变；被中断的交付仍按打印的命令完成；一步接受在写下提交记录后被中断时，须用同一理由重跑，换了理由会被拒绝。
+- `wait` 和前台命令在 DONE 时给出的命令改为一步的 `accept --reason '<reviewer 和 gate 的结论>'`，可以照抄（旧 → 新：`test_wait_command` 对这条命令的断言）；交付被 HOLD 打断后，续接时沿用原来的理由（以前会丢掉）。
 - 文档把一步接受写成常规做法；谁来决定的规则一字不改。
 - 不新增设置，状态版本不变。
 - 有意改变的测试（旧 → 新）：`test_field25.test_review_only_start_and_accept_name_the_untracked_files_and_the_next_command` 原来用带 `--reason`、不带 `--expect` 的 `accept` 验证拒绝；现在用不带理由的调用验证拒绝（同时给出两步和一步命令），两步接受的断言不变。

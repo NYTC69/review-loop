@@ -257,6 +257,16 @@ class OneStepAcceptTests(unittest.TestCase):
         self.accepted(self.printed(self.state()['hold_reason'].rsplit('; ', 1)[1], ''))
         self.assertEqual(self.git('rev-parse', 'HEAD~1'), parent)
 
+    def test_delivery_hold_keeps_the_reason(self):
+        self.done(*COMMIT)
+        lock = self.workspace / '.git' / (self.git('symbolic-ref', 'HEAD') + '.lock')
+        lock.write_text('')
+        self.accept()
+        lock.unlink()
+        self.accepted(self.accept('--expect', self.state()['delivery_pending'], reason=None))   # as `wait` and `resume` name it
+        self.assertEqual(self.state()['acceptance']['reason'], WHY)
+        self.assertNotIn('delivery_reason', self.state())
+
     def test_one_step_rerun_replays_the_journal(self):
         """Scenario (partial failure): killed after the journal, retried with another reason | refused, then the original
         reason finishes the one commit and the record's reason is the one its intent binds."""

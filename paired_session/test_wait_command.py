@@ -35,7 +35,7 @@ def summary(stdout):
 
 class Base(unittest.TestCase):
     locals().update({name: getattr(toc.OneCommandTests, name) for name in (
-        *twl._HELPERS, 'args', 'existing_change', 'go', 'other_dir', 'short', 'script', 'ok', 'held', 'state', 'profile')})
+        *twl._HELPERS, 'args', 'existing_change', 'go', 'other_dir', 'shell', 'short', 'script', 'ok', 'held', 'state', 'profile')})
 
     def setUp(self):
         twl.WorktreeLifecycleActivationTests.setUp(self)
@@ -252,9 +252,9 @@ class WaitTests(Base):
     def test_done_and_finished(self):
         self.ok(self.go(*toc.OFF), twl.DONE)
         result = self.ok(self.wait(), 'STATUS: DONE')
-        self.assertIn('accept', self.command_of(result.stdout.splitlines()))
-        issued = self.ok(self.short('accept', '--intent-only'))
-        self.ok(self.short('accept', '--expect', json.loads(issued.stdout)['digest']), 'ACCEPTED')
+        lines = result.stdout.splitlines()
+        self.ok(self.shell(self.command_of(lines)[len('COMMAND: '):]), 'ACCEPTED')   # as printed
+        self.assertIn('REVIEWS: ' + self.state()['acceptance']['reason'], lines)
         result = self.ok(self.wait(), 'STATUS: ACCEPTED')
         self.assertEqual(self.command_of(result.stdout.splitlines()), '')
 

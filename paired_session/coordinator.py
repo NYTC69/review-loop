@@ -5686,8 +5686,9 @@ class Coordinator:
 
     def _worktree_accept(self, one_step: bool = False) -> str:
         """W3b DELIVERY (doc 6, D-1): the operator accepts a W DONE over an intent (shown first and named by --expect, or
-        computed here when nothing is left to decide) that also binds the stage receipts. auto_commit (frozen; default false, true for review-only) decides whether a local commit is made; external
-        delivery is refused (D8), and no held tree is accepted (no --override-rejection)."""
+        computed here when nothing is left to decide) that also binds the stage receipts. auto_commit (frozen; default false,
+        true for review-only) decides whether a local commit is made; external delivery is refused (D8), and no held tree is
+        accepted (no --override-rejection)."""
         if self.state.get('status') == 'ACCEPTED':
             return 'ACCEPTED'
         if self.args.override_rejection:   # RLO would accept a tree that skipped FINISH..SECURITY, blockers included
@@ -5736,14 +5737,16 @@ class Coordinator:
             if delivery.get('commit') and untracked:   # FIELD-25 gate MINOR: name the untracked files the commit took in
                 delivery['committed_untracked'] = [review_scope_path(name) for name in untracked]
         except WorktreeDeliveryHold as exc:   # resume is refused; only accept with the journaled digest finishes it
-            self.state['delivery_pending'] = intent['digest']
+            self.state.update(delivery_pending=intent['digest'],
+                              delivery_reason=self.args.reason or self.state.get('delivery_reason'))
             keylog.append_driver(self.run_dir, self.args.action)
             return self.hold(f"{exc}; {self.next_intent_command(intent['digest'], 'accept')}")
         if record := self.state.get('review_only'):   # LG1-c: the commits since the base that were reviewed with the change
             span = self.state['config']['review_base'] + '..' + record['head_at_start']
             delivery['reviewed_commits'] = self._git(['rev-list', '--reverse', span]).split()
         record = {'author': 'operator', 'timestamp': datetime.now().astimezone().isoformat(), 'intent': intent,
-                  'accepted_state': 'DONE', 'acceptance_state': 'ACCEPTED', 'reason': self.args.reason,
+                  'accepted_state': 'DONE', 'acceptance_state': 'ACCEPTED',
+                  'reason': self.args.reason or self.state.get('delivery_reason'),
                   'override_rejection': False, 'delivery': delivery}
         opv.void_stale(self, intent['tree_sha256'], atomic_json)   # v3.16.3: lookups are read-only; the accepted (live) tree voids the rest here
         if (verified := opv.current_for_acceptance(self, intent['tree_sha256'])):
@@ -5767,7 +5770,8 @@ class Coordinator:
         atomic_json(evidence_path, record)
         self.state.setdefault('events', []).append(record)
         self.state.update(acceptance=record, acceptance_state='ACCEPTED', status='ACCEPTED', accepted_at=record['timestamp'])
-        self.state.pop('delivery_pending', None)
+        for key in ('delivery_pending', 'delivery_reason'):
+            self.state.pop(key, None)
         self._write_delivery_report(worktree_lifecycle.delivery_report(
             self.state, self.run_dir.name, self.workitem.read_text(encoding='utf-8'), delivery, self._owner_decision_lines()) + '\n'
             + review_report.delivery_section(self.state, waived_test_evidence(self.state)))
@@ -13941,7 +13945,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument('--quality-writers', choices=tuple(worktree_lifecycle.QUALITY_WRITERS), default=None,
                    help='worktree lifecycle POLISH-Q writer passes (default: both for --review-only, else off)')
     p.add_argument('--auto-commit', type=config_bool, default=None, action=StoreExplicit,
-                   help='worktree lifecycle: accept --expect makes one hook-free local commit of the accepted tree '
+                   help='worktree lifecycle: accept makes one hook-free local commit of the accepted tree '
                         '(default: true for a --review-only run, else false)')
     p.add_argument('--external-delivery', type=config_bool, default=False,
                    help='push/PR/merge after acceptance; refused by the worktree lifecycle (D8)')
@@ -14738,7 +14742,7 @@ ENDED_NEXT = {'ACCEPTED': 'commit the change or merge it, if it is not on main y
               'ABORTED': 'nothing to decide', 'CLOSED': 'nothing to decide'}
 
 
-def summary_decision(state: dict, since) -> tuple:
+def summary_decision(state: dict, since, verdicts: str = '') -> tuple:
     """(what is to be decided, the arguments of the one command for it or None) for a run nothing works on; first match wins."""
     status, reason = state.get('status'), str(state.get('hold_reason') or '')
     config = state.get('config') if isinstance(state.get('config'), dict) else {}
@@ -14752,8 +14756,8 @@ def summary_decision(state: dict, since) -> tuple:
         return ('check that the process group of the interrupted turn has ended, then retry it, or abort',
                 ['resume', '--retry-uncertain'])
     if status == 'DONE':
-        return ("accept (run this, then the next_command it prints), or reject with `reject --text '<what to change>' "
-                "--intent-only`"), ['accept', '--intent-only']
+        return ("accept (it says so when something is left to decide first), or reject with `reject --text '<what to change>' "
+                "--intent-only`"), ['accept', '--reason', verdicts or 'the run is DONE']
     report = bool(config.get('review_report'))   # a report run takes no note, reject, added round or successor
     limit, started = config.get('wi_deadline'), state.get('started_at')
     if status in ('HOLD', 'ACTIVE') and (
@@ -14853,14 +14857,14 @@ def summary_lines(run_dir: Path, state: dict, extra_args=(), scripts: Optional[P
     if last.get('gate') == 'FAIL' and (items := review_report.gate_item_outcomes(state)) and all(
             row['status'] == 'fixed' for row in items):   # repaired after the gate's last look
         last['gate'] = 'FAIL (every item fixed since)'
-    reviews = ', '.join(f'{role} {last[role]}' for role in ('reviewer', 'gate') if last.get(role))
+    reviews = verdicts = ', '.join(f'{role} {last[role]}' for role in ('reviewer', 'gate') if last.get(role))
     ids = [str(row.get('id')) for row in state.get('finding_ledger') or [] if row.get('status') == 'open']
     if ids:
         more = f' (+{len(ids) - 8})' if len(ids) > 8 else ''
         reviews += f"{'; ' if reviews else ''}open {', '.join(ids[:8])}{more}"
     if reviews:
         lines.append('REVIEWS: ' + reviews)
-    decision, command = summary_decision(state, since)
+    decision, command = summary_decision(state, since, verdicts)
     lines.append('NEXT: ' + decision)
     if command:
         lines.append('COMMAND: ' + saved_command(run_dir, *command, *extra_args, scripts=scripts))

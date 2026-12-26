@@ -43,8 +43,9 @@ A skill writes the work item (`WORKITEM.md`) into a run directory outside the pr
 coordinator freezes the configuration and the role manifest in `state.json`, then dispatches one role turn at a time.
 Each answer is schema-checked, recorded (turns, finding ledger, stage receipts, usage) and printed as a progress line
 (`progress.jsonl`). The workspace is snapshotted around every turn: a reviewer turn that changes it is voided and
-restored, and an author turn that moves HEAD is a HOLD. At DONE the operator accepts (an intent digest, then
-`--expect`): the coordinator writes `delivery-report.md` and, with `auto_commit`, makes one hook-free local commit.
+restored, and an author turn that moves HEAD is a HOLD. At DONE the operator accepts (one command; an intent digest and
+`--expect` only when something is left to decide): the coordinator writes `delivery-report.md` and, with `auto_commit`,
+makes one hook-free local commit.
 
 ## Our schemas
 
