@@ -8,8 +8,6 @@
 
 Year-end review 2026-12-25, approved by the owner; its P1 items are shipped. Evidence: `.compass/results/2026-12-25_yearend-feedback/` (local).
 
-- WI-GATE-RECHECK — after a gate FAIL the gate's model checks once whether the items it failed now hold and whether the repair broke something. (added 2026-12-25)
-  - The gate does not fail a delivery on the format of the plan (`## Scenario matrix`, `Trivial:`). That happened in 4 of 106 recorded gate verdicts and in a toy run of v3.30.1.
 - WI-LATE-STAGES — drop pr-test-analyzer, python-reviewer and the docs review from the default stages; leftovers stay in the report instead of the repository's BACKLOG.md. (added 2026-12-25)
   - Blocking categories are reported whatever their severity. A changelog is written only where one exists. SECURITY stays.
 - WI-WAITING-LIST — one read-only command over all repositories: what waits for the owner, what stopped (why, since when, who acts), what runs. (added 2026-12-25)
@@ -50,8 +48,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-AGEFILTER — `clean_runs.py --older-than-days N` slims only finished runs that ended at least N x 24 hours ago, by their recorded end time.~~ (closed 2026-12-25, v3.29.0)
 - ~~WI-HOST-TESTS — the coordinator runs the configured test itself on the host when a role would approve a tree without passing evidence; a failure goes to the author with its log (`host_tests` auto, only or off).~~ (closed 2026-12-26, v3.30.0)
 - ~~WI-ROUND-LIMIT — at the EXEC round limit the run adds up to two rounds by itself while each round closes the old blockers; a stop writes a proposal with the open problems, a follow-up work item and the commands; `auto_split_rounds` is off by default.~~ (closed 2026-12-26, v3.31.0)
 - ~~WI-NO-FALSE-STOPS — a check that only saw another process's change is a note (global config, new variable names, links in the temp folder, a tree change during PLAN, missing `.gitignore` patterns); the call cap is 45; the session accepts after the reviewer and the gate; `evidence_guard.py` and `author_write_guard.py` are gone.~~ (closed 2026-12-26, v3.32.0)
 - ~~WI-WORD-SCAN — the search for review-history words is gone: work items, notes, reasons, plans, code and logs are no longer refused, held or sent back for a rewrite; the shadow and the gate stay fresh, and this run's own finding numbers are masked in their prompts; `--fresh-for` and `history-scan-subject` only print a note.~~ (closed 2026-12-26, v3.33.0)
+- ~~WI-GATE-RECHECK — after the review of a gate repair passes, the gate's model checks once whether the items it failed hold and whether the repair broke something; the reports say how each gate item ended; the format of the plan no longer fails a delivery (`gate_recheck` on or off).~~ (closed 2026-12-26, v3.34.0)

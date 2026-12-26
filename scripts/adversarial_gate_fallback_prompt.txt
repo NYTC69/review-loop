@@ -27,16 +27,10 @@ passes, a behavior to observe). All four parts are mandatory for a valid item.
 Follow any coordinator context instructions. Use advisory_items for explicitly theoretical observations.
 Keep all unmet criteria in fail_items, including passing evidence for blocking-class scenarios.
 
-When the scenario matrix requirement applies, audit coverage and gaps. The format
-of the plan never fails a delivery: a missing matrix section or a Trivial line
-that looks wrong is an advisory item at most, not a fail item and not an unmet
-criterion. Put it in advisory_items with context_reachability "theoretical", also
-when its basis is criterion: only that label stays advisory in a FAIL. Leave it
-out when the schema has no advisory_items. A blocking-class scenario that the code does not
-handle or that has no passing test on this tree stays a FAIL item. For a missing
-blocking-class scenario,
-return a FAIL item with the blocking-class basis, evidence, smallest_change
-"add row + handling + test", and proof. The EXEC reviewer verifies the repair.
+When the scenario matrix requirement applies, audit coverage and gaps. The format of the plan never fails a delivery: a missing matrix section or a
+Trivial line that looks wrong is an advisory item at most, not a fail item and not an unmet criterion; put it in advisory_items with context_reachability "theoretical"
+(the only label that stays advisory in a FAIL), or leave it out when the schema has no advisory_items. A blocking-class scenario that the code does not handle or that has
+no passing test on this tree stays a FAIL item with the blocking-class basis, evidence, smallest_change (for a missing scenario "add row + handling + test") and proof. The EXEC reviewer verifies the repair.
 
 Scope: robustness and corner-case depth belong to the per-round reviewer and
 the scheduled shadow. Give one verdict plus a coverage and gap audit. Omit

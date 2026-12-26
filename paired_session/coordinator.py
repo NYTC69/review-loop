@@ -6806,7 +6806,7 @@ class Coordinator:
             matrix_audit = '\n\nThis plan was approved before scenario matrices were required. Skip the scenario matrix audit.'
         else:
             matrix_audit = ('\nScenario matrix audit applies. Audit the "## Scenario matrix" section of the plan '
-                            f'as the template says (checklist: {scenario_matrix.CHECKLIST}).\n' + GATE_MATRIX_FORMAT_RULE)
+                            f'as the template says (checklist: {scenario_matrix.CHECKLIST}). ' + GATE_MATRIX_FORMAT_RULE)
             excerpt = self._matrix_plan_excerpt()
         scoped = ('\nFor blocking-class items, provide context_reachability and reachability. Use advisory_items for '
                   'theoretical blocking-class observations. A blocking-class fail_items entry, and a supported blocking-class '
