@@ -6,10 +6,6 @@
 
 Year-end review 2026-12-25, approved by the owner; built in this order. Evidence: `.compass/results/2026-12-25_yearend-feedback/` (local).
 
-- WI-NO-FALSE-STOPS — a check that only saw another process's change becomes a note, and limits and texts follow the owner's rules. (added 2026-12-25)
-  - Notes instead of stops: global config of every vendor, added environment names, hard links inside the scratch folder, writes during PLAN, missing .gitignore patterns.
-  - Call cap 45 by default. Entry text: accept after reviewer and gate, raise the cap and create worktrees without asking; production, database, user-asset and payment exceptions stay.
-  - Delete `evidence_guard.py`, `author_write_guard.py` and the dead ignored-file branch with their tests (about 1,600 lines).
 - WI-WORD-SCAN — the search for review-history words never stops a run or costs a round. (added 2026-12-25)
   - Mask this run's own finding ids in what a fresh role receives and print a note; drop the scan of the code, the rewrite-only PLAN turn, `--fresh-for` and `history-scan-subject`. One of 69 findings was real.
 
@@ -60,8 +56,8 @@ The detailed acceptance cases and original finding IDs for WI-P3-05 through WI-P
 
 ## Done (most recent five, oldest first)
 
-- ~~WI-KEYLOG — a run that ends writes its key log (metrics and decisions) to `.review-loop/keylog/<run-id>/` and drops its workspace snapshots; `clean_runs.py` slims finished runs, old ones included.~~ (closed 2026-12-23, v3.28.0)
 - ~~WI-ABORTEND — `abort` ends a run as ABORTED from HOLD, an un-accepted DONE or a dead ACTIVE, also when its workspace is gone, and keeps the original hold reason; `clean_runs.py` can then slim it.~~ (closed 2026-12-24, v3.28.1)
 - ~~WI-AGEFILTER — `clean_runs.py --older-than-days N` slims only finished runs that ended at least N x 24 hours ago, by their recorded end time.~~ (closed 2026-12-25, v3.29.0)
 - ~~WI-HOST-TESTS — the coordinator runs the configured test itself on the host when a role would approve a tree without passing evidence; a failure goes to the author with its log (`host_tests` auto, only or off).~~ (closed 2026-12-26, v3.30.0)
 - ~~WI-ROUND-LIMIT — at the EXEC round limit the run adds up to two rounds by itself while each round closes the old blockers; a stop writes a proposal with the open problems, a follow-up work item and the commands; `auto_split_rounds` is off by default.~~ (closed 2026-12-26, v3.31.0)
+- ~~WI-NO-FALSE-STOPS — a check that only saw another process's change is a note (global config, new variable names, links in the temp folder, a tree change during PLAN, missing `.gitignore` patterns); the call cap is 45; the session accepts after the reviewer and the gate; `evidence_guard.py` and `author_write_guard.py` are gone.~~ (closed 2026-12-26, v3.32.0)
