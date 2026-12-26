@@ -1757,9 +1757,11 @@ def open_private_lock(lock_path: Path, what: str) -> int:
     return fd
 
 
-def host_test_lock_path() -> Path:
-    """One lock for all host test runs of this user on this machine, beside the workspace leases."""
-    return _workspace_lease_temp_roots()[0] / f'paired-session-workspace-leases-{winplat.user_token()}' / 'host-test.lock'
+def host_test_lock_paths() -> list[Path]:
+    """One lock for each host test that may run at a time for this user on this machine, beside the workspace leases.
+    Two (v3.35.0): with one, 22 of 40 host tests waited, 222 minutes in seven hours, mostly short ones behind a long one."""
+    folder = _workspace_lease_temp_roots()[0] / f'paired-session-workspace-leases-{winplat.user_token()}'
+    return [folder / name for name in ('host-test.lock', 'host-test-2.lock')]   # releases before v3.35.0 use only the first
 
 
 @contextmanager
@@ -9598,12 +9600,10 @@ class Coordinator:
 
     @contextmanager
     def _host_test_turn(self, unavailable):
-        """H7: one host test at a time for this user on this machine, then the optional load limit; the wait is bounded."""
+        """H7: a free host test lock of this user on this machine, then the optional load limit; the wait is bounded."""
         bound = self.args.exec_turn_timeout
         deadline = time.monotonic() + bound
-        try: fd = open_private_lock(host_test_lock_path(), 'host test lock')
-        except RunLeaseError as exc: unavailable(str(exc))
-        acquired = False
+        fds, acquired = [], None
         def pause(waiting: list, state: str, why: str) -> None:
             if not waiting:
                 self.progress('host-test', state=state)
@@ -9612,12 +9612,17 @@ class Coordinator:
                 unavailable(f'{why} after {bound} s')
             time.sleep(min(HOST_TEST_POLL_SECONDS, left))
         try:
+            try:
+                for path in host_test_lock_paths(): fds.append(open_private_lock(path, 'host test lock'))
+            except RunLeaseError as exc: unavailable(str(exc))
             waiting = []
-            while not acquired:
-                try:
-                    winplat.lock_exclusive(fd)
-                    acquired = True
-                except BlockingIOError:
+            while acquired is None:
+                for fd in fds:
+                    try: winplat.lock_exclusive(fd)
+                    except BlockingIOError: continue
+                    acquired = fd
+                    break
+                else:
                     pause(waiting, 'waiting for another host test to end', 'another host test still held the lock')
             if (limit := getattr(self.args, 'host_test_max_load', None)) is not None:
                 if not hasattr(os, 'getloadavg'):
@@ -9629,9 +9634,10 @@ class Coordinator:
                               f'the load average stayed above {limit}')
             yield
         finally:
-            if acquired:
-                winplat.unlock(fd)
-            os.close(fd)
+            try:
+                if acquired is not None: winplat.unlock(acquired)
+            finally:   # closing gives a lock back too
+                for fd in fds: os.close(fd)
 
     def _operator_test_record(self, tree):
         """The operator record that settles the EXEC configured-test check for this exact tree, or None (never in report mode)."""

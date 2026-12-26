@@ -91,14 +91,17 @@ class HostHarness:
     def tree(self):
         return rc.git_snapshot(self.workspace)[0]
 
-    def held_lock(self):
-        fd = rc.open_private_lock(rc.host_test_lock_path(), 'host test lock')
-        rc.winplat.lock_exclusive(fd)
-        return fd
+    def held_lock(self, number=2):
+        """Hold the first `number` host test locks: with all of them held, the next host test waits."""
+        fds = [rc.open_private_lock(path, 'host test lock') for path in rc.host_test_lock_paths()[:number]]
+        for fd in fds:
+            rc.winplat.lock_exclusive(fd)
+        return fds
 
-    def release(self, fd):
-        rc.winplat.unlock(fd)
-        os.close(fd)
+    def release(self, fds):
+        for fd in fds:
+            rc.winplat.unlock(fd)
+            os.close(fd)
 
     def change_while_waiting(self, change, release=True):
         """Hold the host-test lock until a run waits for it, apply `change`, then release the lock. With release=False
@@ -321,6 +324,20 @@ class HostTests(HostHarness, unittest.TestCase):
             record = co._run_host_test(self.tree(), rc.TEST_EVIDENCE_HOLD)
         self.assertEqual((record['exit_code'], self.calls()), (0, 1))
         self.assertIn('waiting for another host test', (self.run_dir / 'progress.jsonl').read_text())
+
+    def test_two_host_tests_run_at_a_time(self):
+        """One other host test does not keep this one waiting, whichever lock it holds; the lock is free afterwards."""
+        self.assertEqual(len(rc.host_test_lock_paths()), 2)
+        co = self.exec_coordinator()
+        first = self.held_lock(1)
+        try: self.assertEqual(co._run_host_test(self.tree(), rc.TEST_EVIDENCE_HOLD)['exit_code'], 0)
+        finally: self.release(first)
+        both = self.held_lock()
+        self.release(both[:1])
+        try: self.assertEqual(co._run_host_test(self.tree(), rc.TEST_EVIDENCE_HOLD)['exit_code'], 0)
+        finally: self.release(both[1:])
+        self.assertNotIn('waiting for another host test', (self.run_dir / 'progress.jsonl').read_text())
+        self.release(self.held_lock())
 
     def test_load_and_lock_waits_are_bounded(self):
         co = self.exec_coordinator()

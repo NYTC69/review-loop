@@ -286,8 +286,8 @@ Set it with `--host-tests`, or the `host_tests` key of the operator or workspace
 - **Changed files.** Tracked or non-ignored files that differ after the run are put back, and the diff is kept in
   `evidence/*.workspace-change.diff`. **This includes edits you make in the workspace while the run is going.**
   Ignored files are not touched. The exit code still counts. If the files cannot be put back, the run stops.
-- **Waiting.** One host test runs at a time for your user on this machine, over all runs, the quality writers'
-  local tests included. `host_test_max_load` (a number of 0 or more, operator profile only) makes the coordinator
+- **Waiting.** Two host tests run at a time for your user on this machine, over all runs, the quality writers'
+  local tests included; the next one waits. `host_test_max_load` (a number of 0 or more, operator profile only) makes the coordinator
   also wait while the one-minute load average is above it; Windows reports none, so it is ignored there. The wait
   and the run are each limited by the EXEC turn timeout (`--exec-turn-timeout`). Progress shows as `host-test`
   events. Ctrl-C and `stop` end the test's whole process group.
