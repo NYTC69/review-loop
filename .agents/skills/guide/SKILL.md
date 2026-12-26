@@ -48,6 +48,7 @@ Not on Codex:
 
 ## Usage Notes
 
+- `python3 <review-loop>/scripts/list_runs.py` (read-only) lists the runs of all repositories that are stopped, waiting for acceptance, accepted but not on `main`, or in work.
 - The entry skills load their instructions via `docs/protocol/loading.md` and
   `scripts/read_protocol.py`, shared with Claude Code.
 - Codex loads the skills from the installed plugin (`codex plugin add review-loop@review-loop-marketplace`,

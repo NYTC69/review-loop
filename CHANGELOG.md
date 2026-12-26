@@ -1,5 +1,13 @@
 # Changelog
 
+### v3.36.0：一条只读命令列出所有仓库里没做完的 run
+
+- 问题：“什么在等我”只能逐个会话去问；状态分散在 `state.json`、锁、进程列表和建议文件里，做完的 run 曾被报成还在跑，停住的 run 没人发现。
+- 新增 `python3 scripts/list_runs.py [--json] [--days N] [PATH ...]`，分三组：停住或等验收、已验收但不在 `main`、在跑。不写任何文件，不启动模型，不改任何 run。
+- `ABORTED`、`REPORTED`、`CLOSED` 或工作区已不存在的算做完；`ACCEPTED` 只在工作区有未提交改动或 HEAD 不在 `main` 上时列出（没有 `main` 的仓库不列）。
+- 保存为 `ACTIVE` 但没有协调器持有其锁的 run 显示为停住，原因是 `the coordinator ended without a result`。
+- `--json` 每行一个对象，供 compass 使用；`--days N` 略去 N 天没有活动的 run 并说明数量（默认 14，`--json` 时只有显式给出才略去）。
+
 ### v3.34.0：门审 FAIL 后，门审模型复查它打回的条目一次
 
 - 问题：门审 FAIL 之后只由原评审确认修复；事后手工让门审模型复查 9 次，有 5 次发现条目仍未修好。

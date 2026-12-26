@@ -611,6 +611,15 @@ included. `--older-than-days N` takes only runs that ended at least N times 24 h
 `--older-than-days 14` for two weeks. A more recent run, and a finished run without a usable recorded end time, is
 skipped and left unchanged. Details: [key logs and slimming](paired_session/README.md#key-logs-and-slimming-finished-runs).
 
+**Runs that are not finished** — `python3 scripts/list_runs.py` lists, over all repositories, the runs that are
+stopped or waiting for acceptance, accepted but not on `main`, and in work. It reads only: it writes nothing, starts no
+model and changes no run. Without a path it looks at the repositories beside this checkout, those in `~/Github`, and
+`~/paired-runs/*/*/*`; a path is a repository, a folder of run folders or one run folder. A run is finished when it is
+`ABORTED`, `REPORTED` or `CLOSED`, when its workspace is gone, or when it is `ACCEPTED` with nothing uncommitted and its
+HEAD on `main` (or the repository has no `main`). An `ACTIVE` run whose lock nobody holds is shown as stopped. `--json`
+prints one object per line. `--days N` leaves out runs without activity for N days and says how many (default 14; with
+`--json` none unless given).
+
 **Round Caps** — PLAN defaults to 3 rounds. Pre-gate EXEC defaults to 3, a gate FAIL gets up
 to two fix rounds, the total is at most 5, and R4 can stop the run early. At an EXEC limit the coordinator adds up to
 two rounds by itself while each author turn closes the earlier blockers

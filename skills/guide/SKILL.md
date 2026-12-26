@@ -41,6 +41,8 @@ review-loop entry (resolves `entry`, runs the stage A checks)
 | `/review-loop:reorganize` | Reorganizes code file structure without changing behaviour (standalone) |
 | `/review-loop:guide` | This guide |
 
+`python3 <review-loop>/scripts/list_runs.py` (read-only) lists the runs of all repositories that are stopped, waiting for acceptance, accepted but not on `main`, or in work.
+
 The legacy workflow was removed in v2.13.0 (routing) and v2.13.1 (`/review-loop:legacy`,
 `/review-loop:plan`, `/review-loop:execute` and its protocol files). Their replacements:
 plan-only work → `/review-loop:paired-session <work item> --plan-only`; an existing plan or a review of
