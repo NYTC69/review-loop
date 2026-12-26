@@ -92,8 +92,10 @@ class DetachTests(unittest.TestCase):
         started = time.monotonic()
         result = self.call('--detach')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertTrue(result.stdout.startswith('DETACHED: pid '), result.stdout)
-        pid = int(result.stdout.split()[2].rstrip(';'))
+        banner, receipt = result.stdout.splitlines()
+        self.assertTrue(banner.startswith('ROLES: '), result.stdout)
+        self.assertTrue(receipt.startswith('DETACHED: pid '), result.stdout)
+        pid = int(receipt.split()[2].rstrip(';'))
         record, _ = rc.detach_paths(self.h.run_dir)
         self.assertIn(f'wait until pid {pid} has exited (record {record} then reads "exited" with the exit code)',
                       result.stdout)
@@ -230,7 +232,7 @@ class DetachTests(unittest.TestCase):
         calls = [subprocess.Popen(command, cwd=self.h.root, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                  for _ in range(2)]
         outputs = [call.communicate()[0] for call in calls]
-        self.assertEqual(sorted(out.split(':', 1)[0] for out in outputs), ['DETACHED', 'REFUSED'], outputs)
+        self.assertEqual(sorted(out.splitlines()[-1].split(':', 1)[0] for out in outputs), ['DETACHED', 'REFUSED'], outputs)
         self.assertTrue(self.wait(lambda: (self.state().get('active') or {}).get('pid')), self.state())
         self.assertIn('STOPPED: detached command pid', self.call(action='stop').stdout)
 

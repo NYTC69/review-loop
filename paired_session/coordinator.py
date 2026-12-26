@@ -1586,7 +1586,7 @@ def stop_turn_group(_signum=None, _frame=None):
     raise DetachStop()
 
 
-def detach(raw_argv: list, run_dir: str) -> int:
+def detach(raw_argv: list, run_dir: str, banner: Optional[str] = None) -> int:
     """FIELD-17 follow-up (docs/detach.md): a host that ends its turn signals the process group it started (Claude Code: SIGTERM)
     or kills the command (Codex: SIGKILL). setsid() and a second fork leave that tree; the grandchild runs the same command and
     records its exit code. Nothing else changes: lease, active/uncertain turns, cleanup and every check are those of a plain run."""
@@ -1622,6 +1622,8 @@ def detach(raw_argv: list, run_dir: str) -> int:
         if not answer.startswith(b'ok '):
             print('REFUSED: the detached command did not start: ' + (answer.decode(errors='replace') or 'no answer'))
             return 2
+        if banner:
+            print(banner)
         print(f'DETACHED: pid {answer[3:].decode()}; log {log}; wait until pid {answer[3:].decode()} has exited '
               f'(record {record} then reads "exited" with the exit code), then read the last line of its log '
               f"and `{saved_command(Path(run_dir).expanduser().resolve(), 'status', '--brief')}`; stop with "
@@ -13865,17 +13867,19 @@ def parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(allow_abbrev=False)
     p.add_argument('action', choices=['run', 'resume', 'abort', 'snapshot',   # permission-probe: refused in main() (removed in v3.7.0)
                                       'accept', 'reject', 'withdraw-findings', 'note', 'status', 'attach-verification', 'stop', 'queue-gate',
-                                      'missed'],
+                                      'missed', 'wait'],
                    help='queue-gate: queue --gate-vendor and --gate-model (optional --gate-effort, --gemini-bin) for the gate that '
                         'has not run yet; it also works while the run is working')
     p.add_argument('--detach', action='store_true',
                    help='run, resume or reject in a new session, outside the host\'s process tree, and return '
                         'at once with its pid and log; poll `status --brief`; `stop` ends it (docs/detach.md)')
+    p.add_argument('--timeout-minutes', help='wait only: give up after this long (exit 3); 0 looks once')
     p.add_argument('--workspace', required=True)
     p.add_argument('--workitem', required=True)
     p.add_argument('--run-dir', required=True)
     p.add_argument('--supersedes', help='resolved parent run dir for a scope-change successor')
-    p.add_argument('--config', help='JSON profile; defaults to <workspace>/.review-loop/paired-session.json')
+    p.add_argument('--config', help='JSON profile. A new run without it takes ~/.config/review-loop/paired-session.<repo>.json, '
+                                    'else paired-session.json there, else <workspace>/.review-loop/paired-session.json')
     p.set_defaults(explicit_role_flags=())
     p.add_argument('--author-vendor', action=StoreRoleFlag, choices=VENDORS, default='codex')
     p.add_argument('--author-model', action=StoreRoleFlag, help='default: the vendor default (ADR-9); give the full model id the CLI reports')
@@ -14380,6 +14384,19 @@ def _author_writable_profile(profile: Path, workspace: Path, run_dir: Optional[s
                for candidate in (path, *path.parents) if candidate.exists() for root in roots)
 
 
+def operator_dir() -> Path:
+    """The folder of the operator's own profiles; the variable keeps tests away from the files of their machine."""
+    override = os.environ.get('PAIRED_SESSION_INTERNAL_TEST_OPERATOR_DIR')
+    return Path(override) if override else Path.home() / '.config' / 'review-loop'
+
+
+def operator_profile(workspace) -> Optional[Path]:
+    """The operator file of a new run without --config: the one named for the main checkout, else the general one."""
+    repo = lister().project_repo(Path(workspace).expanduser().resolve())
+    names = ([f'paired-session.{repo.name}.json'] if repo else []) + ['paired-session.json']
+    return next((path for name in names if (path := operator_dir() / name).exists()), None)
+
+
 def configure_parser(p: argparse.ArgumentParser, argv: list[str], ignore_profile: bool = False) -> argparse.ArgumentParser:
     """Load project defaults while preserving explicit CLI argument precedence."""
     if ignore_profile: return p
@@ -14676,6 +14693,233 @@ def round_status_lines(state: dict) -> list[str]:
     return lines
 
 
+def lister():
+    """scripts/list_runs.py, which says what a saved run needs; loaded on first use."""
+    scripts = str(HERE.parent / 'scripts')
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    keep = sys.dont_write_bytecode
+    import list_runs
+    sys.dont_write_bytecode = keep
+    return list_runs
+
+
+ENDED_NEXT = {'ACCEPTED': 'commit the change or merge it, if it is not on main yet', 'REPORTED': 'nothing to decide; read the report',
+              'ABORTED': 'nothing to decide', 'CLOSED': 'nothing to decide'}
+
+
+def summary_decision(state: dict, since) -> tuple:
+    """(what is to be decided, the arguments of the one command for it or None) for a run nothing works on; first match wins."""
+    status, reason = state.get('status'), str(state.get('hold_reason') or '')
+    config = state.get('config') if isinstance(state.get('config'), dict) else {}
+    if status in ENDED_NEXT:
+        return ENDED_NEXT[status], None
+    if state.get('version') != STATE_VERSION:
+        return OLD_STATE_REFUSAL, None
+    if pending := state.get('delivery_pending'):
+        return 'restore HEAD and finish the pending delivery', ['accept', '--expect', str(pending)]
+    if state.get('active') or state.get('uncertain_active'):
+        return ('check that the process group of the interrupted turn has ended, then retry it, or abort',
+                ['resume', '--retry-uncertain'])
+    if status == 'DONE':
+        return ("accept (run this, then the next_command it prints), or reject with `reject --text '<what to change>' "
+                "--intent-only`"), ['accept', '--intent-only']
+    report = bool(config.get('review_report'))   # a report run takes no note, reject, added round or successor
+    limit, started = config.get('wi_deadline'), state.get('started_at')
+    if status in ('HOLD', 'ACTIVE') and (
+            'whole-WI deadline reached' in reason or 'whole-WI deadline would be reached' in reason
+            or type(limit) in (int, float) and limit and type(started) in (int, float) and time.time() - started >= limit):
+        if report:
+            return 'the whole-WI deadline has passed: abort, then start a new review request', ['abort']
+        if state.get('scope_chain_depth', 0) >= 1:
+            return 'the whole-WI deadline has passed: abort, then start a new run', ['abort']
+        action = 'reject' if state.get('terminal_hold_kind') == 'rejection_limit' else 'note'
+        return ('the whole-WI deadline has passed: start a successor run with its own deadline, or abort',
+                [action, '--scope-change', '--text', '<requirements>'])
+    if status == 'ACTIVE':
+        return 'resume the run, or abort it', ['resume']
+    if status != 'HOLD':
+        return 'read the state; this status is not known', None
+    held = state.get('round_limit_hold') or {}
+    if not report and held and held.get('hold_reason') == state.get('hold_reason'):
+        return ('resume --add-rounds N (1-10) continues this run with N more rounds; '
+                'note --scope-change starts a successor run; or abort'), ['resume', '--add-rounds', '1']
+    if waiver_awaits_resume(state):
+        return 'plain resume reviews the same tree again; no host test run is needed while the workspace is unchanged', ['resume']
+    test = config.get('test_command')
+    if reason.startswith(TEST_EVIDENCE_STOPS) or REPORT_TEST_EVIDENCE_GUIDANCE in reason:
+        if report:
+            return 'the role must run the configured test itself; resume, or abort', ['resume']
+        moment = lister().moment
+        if since and test and any(
+                row.get('exit_code') == 0 and command_invokes_test(str(row.get('command', '')), test)
+                and (when := moment(row.get('time'))) and when >= since
+                for row in state.get('operator_verifications') or []):
+            return 'a passing test result is recorded since the stop; resume checks it', ['resume']
+        shown = test or '<configured test command>'
+        if '\n' in shown or (winplat.IS_WINDOWS and '"' in shown):   # one line, and no launcher file has to be written
+            shown = '<configured test command>'
+        waiver = (', or waive it for this tree with `withdraw-findings --reason TEXT`'
+                  if state.get('phase') == 'EXEC' and test else '')
+        return ('run the configured test on the host, record the result with this command, then resume; if it really '
+                f'fails, fix it and resume{waiver}'), [
+                    'attach-verification', '--command', shown, '--exit-code', '<exit code>', '--log', '<log file>',
+                    '--log-sha256', '<sha256 of the log>', '--note', '<how it was run>']
+    if reason.startswith('invocation limit reached') or 'higher --max-invocations' in reason:
+        budget = state.get('report_budget')
+        if report and type(budget) is int and state.get('invocations_used', 0) >= budget:
+            return 'the report budget is used up: abort, then start a new review request', ['abort']
+        cap = config.get('max_invocations')
+        return 'raise the invocation cap, or abort', [
+            'resume', '--max-invocations', str(cap + 10) if type(cap) is int else '<larger cap>']
+    if report:
+        return 'read the reason, then resume or abort', ['resume']
+    if reason.startswith('rejected-tree'):
+        if state.get('terminal_hold_kind') == 'rejection_limit' and not state.get('rejected_tree_hold'):
+            return ('the rejection limit is reached: start a successor run, or abort',
+                    ['reject', '--scope-change', '--text', '<requirements>'])
+        return 'say what has to change, then resume; or abort', ['note', '--text', '<what to change>']
+    if 'requests an operator ruling' in reason:
+        return 'give the ruling the reviewer asks for, then resume', ['note', '--text', '<the ruling>']
+    stop = state.get('stop_proposal') or {}
+    if stop.get('way_on') and stop.get('hold_reason') == state.get('hold_reason'):
+        way_on = ' '.join(str(stop['way_on']).split())
+        return f'{way_on}, then resume', (['note', '--text', '<what the author should change>'] if 'note' in way_on
+                                          else ['resume'])
+    return 'read the reason, then resume or abort', ['resume']
+
+
+def summary_lines(run_dir: Path, state: dict, extra_args=(), scripts: Optional[Path] = None) -> list[str]:
+    """Where a run stands that nothing works on, in at most six lines: `wait` and a foreground run, resume or reject print
+    these. Writes nothing unless `scripts` is given (the Windows launcher of a printed command)."""
+    runs = lister()
+    status, phase = state.get('status'), state.get('phase')
+    rows = runs.progress(run_dir)
+    if status == 'ACTIVE':
+        since, reason = None, 'the coordinator ended without a result'
+        for row in reversed(rows):   # only a turn or phase after the last stop dates this activity
+            if row.get('kind') == 'terminal':
+                break
+            if row.get('kind') in ('dispatch', 'phase'):
+                since = runs.moment(rows[-1]['ts'])
+                break
+    else:
+        since = runs.stop_details(rows, status, lambda: state)[0]
+        reason = str(state.get('hold_reason') or '') if status == 'HOLD' else ''
+        if reason.startswith('implementer: '):
+            reason = 'implementer: (author text withheld)'
+        if operator_aborted(state) and (given := (state.get('operator_abort') or {}).get('reason')):
+            reason = f'aborted by operator: {given}'
+    lines = [f"STATUS: {status}{f' · {phase}' if phase else ''} · since {runs.iso(since) or 'unknown (no matching time)'}"]
+    if reason.strip():
+        lines.append('REASON: ' + brief_reason(reason, 400))
+    verdicts = [row for row in rows if row.get('kind') == 'verdict']
+    last = {}
+    for row in verdicts:
+        source = str(row.get('source') or '')
+        last['gate' if source.startswith('gate') else 'reviewer'] = row.get('verdict')
+    if not last.get('reviewer') and (recorded := state.get('review_verdicts')):
+        last['reviewer'] = recorded[-1].get('effective_verdict')
+    reviews = ', '.join(f'{role} {last[role]}' for role in ('reviewer', 'gate') if last.get(role))
+    ids = [str(row.get('id')) for row in state.get('finding_ledger') or [] if row.get('status') == 'open']
+    if ids:
+        more = f' (+{len(ids) - 8})' if len(ids) > 8 else ''
+        reviews += f"{'; ' if reviews else ''}open {', '.join(ids[:8])}{more}"
+    if reviews:
+        lines.append('REVIEWS: ' + reviews)
+    decision, command = summary_decision(state, since)
+    lines.append('NEXT: ' + decision)
+    if command:
+        lines.append('COMMAND: ' + saved_command(run_dir, *command, *extra_args, scripts=scripts))
+    path = runs.proposal(state) if status == 'HOLD' else None
+    reports = (() if status == 'ACTIVE' else ('delivery-report.md', 'review-report.md', 'scope-change-report.md')
+               if status != 'HOLD' else ('review-report.md',) if (state.get('config') or {}).get('review_report') else ())
+    path = path or next((str(run_dir / name) for name in reports if (run_dir / name).is_file()), None)
+    if path:
+        lines.append('FILE: ' + path)
+    return lines
+
+
+def print_summary(co, args: argparse.Namespace) -> None:
+    """The summary before the last line of a foreground run, resume or reject; its failure never takes that line away."""
+    try:
+        print('\n'.join(summary_lines(co.run_dir, co.state, call_profile_args(args), co.evidence)))
+    except Exception as exc:
+        print(f'WARNING: the summary of this run could not be written ({type(exc).__name__}: {exc})')
+
+
+def detached_failure_lines(run_dir: Path) -> list[str]:
+    """What the record of a detached start says when it ended before it made a state."""
+    if winplat.IS_WINDOWS or (run_dir / 'state.json').exists():
+        return []
+    try:
+        record = json.loads(detach_paths(run_dir)[0].read_text(encoding='utf-8'))
+        log = record['log']
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    try:
+        tail = next((line for line in reversed(Path(log).read_text(encoding='utf-8', errors='replace').splitlines())
+                     if line.strip()), '')
+    except OSError:
+        tail = ''
+    code = record.get('exit_code')
+    ended = 'no exit code recorded' if code is None else f'exit {code}'
+    return [f"REASON: the detached start ended without making a run ({ended}): {brief_reason(tail, 400)}", f'FILE: {log}']
+
+
+def wait_command(argv: list) -> int:
+    """`wait`: return once nothing works on the run, then say where it stands. Reads only; no profile, lease or process."""
+    p = argparse.ArgumentParser(prog='paired-session wait', allow_abbrev=False)
+    p.add_argument('action', choices=['wait'])
+    p.add_argument('--run-dir', required=True)
+    p.add_argument('--timeout-minutes', help='give up after this long (exit 3); 0 looks once; default: no limit')
+    args = p.parse_args(argv)
+    minutes = None
+    if args.timeout_minutes is not None:
+        try: minutes = float(args.timeout_minutes)
+        except ValueError: minutes = math.nan
+        if not (math.isfinite(minutes) and minutes >= 0):
+            print('REFUSED: --timeout-minutes must be a number of 0 or more')
+            return 2
+    try:
+        run_dir = Path(args.run_dir).expanduser().resolve()
+        runs = lister()
+        deadline = None if minutes is None else time.monotonic() + minutes * 60
+        # The lock, not the state: a stop saves HOLD before its progress row and proposal. The detach lock comes first,
+        # so the run lease of a detached command is never probed.
+        while detach_holder(run_dir) is not None or runs.held(run_dir):
+            left = 1.0 if deadline is None else deadline - time.monotonic()
+            if left <= 0:
+                print(f'STATUS: still working after {args.timeout_minutes} minutes; run wait again')
+                return 3
+            time.sleep(min(left, 1.0))
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f'STATUS: cannot tell whether the run still works ({type(exc).__name__}: {brief_reason(str(exc), 300)})')
+        return 2
+    try:
+        state = runs.read_full(run_dir)
+        if not isinstance(state.get('status'), str):
+            raise ValueError('state.json has no status')
+        lines = summary_lines(run_dir, state)
+    except Exception as exc:   # a folder without a readable run, whatever it holds
+        print('\n'.join([f'STATUS: no readable run in {run_dir} ({type(exc).__name__})', *detached_failure_lines(run_dir)]))
+        return 2
+    print('\n'.join(lines))
+    return 0 if state['status'] == 'DONE' or state['status'] in ENDED_NEXT else 2
+
+
+def roles_line(values: dict, profile: Optional[str], report: bool) -> str:
+    """WI-WAIT-COMMAND: who writes, reviews and gates this run, and the operator file the call uses."""
+    roles = [('author', 'author'), ('reviewer', 'reviewer'), ('shadow', 'reviewer'), ('gate', 'gate')]
+    off = {'author': report, 'shadow': values.get('shadow') == 'off', 'gate': values.get('adversarial_gate') == 'off'}
+    named = ', '.join(f"{role} " + ' '.join(str(values.get(f'{source}_{key}')) for key in ('vendor', 'model', 'effort'))
+                      for role, source in roles if not off.get(role))
+    if profile:
+        home, shown = str(Path.home()), str(profile)
+        profile = '~' + shown[len(home):] if shown.startswith(home + os.sep) else shown
+    return f"ROLES: {named}; profile {profile or 'none'}"
+
+
 def status_brief(run_dir: Path, count: int) -> int:
     """PL: the last `count` progress events as readable lines; read-only, so it works while a run holds the lease."""
     try:
@@ -14825,12 +15069,14 @@ def _execute_locked(args: argparse.Namespace) -> int:
         status = co.reject(args.text, args.file)
         if status == 'ACTIVE':
             status = co.drive()
+        print_summary(co, args)
         print(status + (' (acceptance pending)' if status == 'DONE' else
                         ': ' + co.state.get('hold_reason', '') if status == 'HOLD' else ''))
         return 0 if status in ('DONE', 'ACCEPTED', 'REPORTED') else 2   # LG2-a3: REPORTED is a normal end
     if args.action == 'run' and co.state['config'].get('lifecycle_mode') == 'off' and co.state['config'].get('auto_commit'):
         print('NOTE: ' + OFF_NEVER_COMMITS_NOTE)   # V312: a note, not a refusal
     print(f'GATE: {args.gate_vendor} {args.gate_model} (gate_vendor_source: {args.gate_vendor_source})')   # ADR-10 M2
+    print(roles_line(vars(args), args.config or getattr(args, 'saved_profile', None), co.state['config'].get('review_report')))
     if args.action == 'run':
         status = co.drive()
     elif args.polish:
@@ -14843,10 +15089,7 @@ def _execute_locked(args: argparse.Namespace) -> int:
             config = co.state['config']
             co._ignored_options_note([key for key, value in requested_roles.items() if config[key] != value],
                                      unsaved_polish=requested_polish and not config['skip_quality_polish'])
-    if status == 'HOLD' and co.at_round_limit_hold():   # L100: the continue option first
-        print('NEXT: resume --add-rounds N (1-10) continues this run with N more rounds; '
-              'note --scope-change starts a successor run; or abort')
-        print('COMMAND: ' + co._operator_command('resume', '--add-rounds', '1'))
+    print_summary(co, args)
     print(status + (' (acceptance pending)' if status == 'DONE' else
                     ': ' + co.state.get('hold_reason', '') if status == 'HOLD' else ''))
     return 0 if status in ('DONE', 'ACCEPTED', 'REPORTED') else 2   # LG2-a3: REPORTED is a normal end
@@ -14865,6 +15108,11 @@ def main(argv=None) -> int:
             early.add_argument(*option.option_strings, dest=option.dest, default=None,
                                **({'action': 'store_const', 'const': True} if option.nargs == 0 else {'nargs': option.nargs}))
     known = early.parse_known_args(raw_argv)[0]
+    if known.action == 'wait':   # needs only the run folder: before the old-run gate, profiles, PATH and leases
+        return wait_command(raw_argv)
+    if known.timeout_minutes is not None:
+        print('REFUSED: --timeout-minutes is only for wait')
+        return 2
     if known.action == 'permission-probe':   # v3.7.0: before any profile, state, lease or run dir
         print('REFUSED: ' + PROBE_REMOVED)
         return 2
@@ -14878,6 +15126,10 @@ def main(argv=None) -> int:
     try:
         saved_run = read_saved_run(known.run_dir) if known.action in RUN_FILLED_ACTIONS else None
         raw_argv = fill_from_run(raw_argv, known.action, known.run_dir, saved_run)   # `stop --run-dir RUN` on its own
+        if (known.action == 'run' and known.config is None and known.workspace and known.run_dir
+                and not (Path(known.run_dir).expanduser() / 'state.json').exists()
+                and (found := operator_profile(known.workspace))):
+            raw_argv = [*raw_argv, '--config', str(found)]   # a new run behaves as if it had been given
         saved_abort = known.action in ('abort', 'missed') and known.run_dir and (Path(known.run_dir).expanduser() / 'state.json').is_file()
         args = configure_parser(cli_parser, raw_argv, ignore_profile=saved_run is not None or saved_abort
                                 or known.action == 'queue-gate').parse_args(raw_argv)
@@ -15019,13 +15271,15 @@ def main(argv=None) -> int:
     if args.polish and args.action != 'resume':
         parser().error('--polish is only valid with resume')
     if args.detach:   # after the synchronous refusals above, so a bad command line still fails in the caller's shell
-        try: return detach(raw_argv, args.run_dir)
+        banner = None
+        if args.action in ('run', 'resume'):
+            values, config = dict(vars(args)), saved_config or {}
+            values.update({key: config.get(key) for key in (*ROLE_DESTS, *ROLE_EFFORT_DESTS)
+                           if key in config and key not in args.explicit_role_flags})
+            banner = roles_line(values, args.config or getattr(args, 'saved_profile', None),
+                                config.get('review_report') or args.review_report)
+        try: return detach(raw_argv, args.run_dir, banner)
         except ValueError as exc: print('REFUSED: ' + str(exc)); return 2
-    if args.action in ('run', 'resume') and known.config is None and not restores_run(args):
-        operator_profile = Path.home() / '.config' / 'review-loop' / 'paired-session.json'
-        if operator_profile.is_file():
-            print(f'NOTE: operator profile {operator_profile} was not used. '
-                  f'Pass --config {shlex.quote(str(operator_profile))} to use it.')
     if args.action == 'snapshot':
         print(git_snapshot(Path(args.workspace))[0])
         return 0

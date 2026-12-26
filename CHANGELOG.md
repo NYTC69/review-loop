@@ -1,5 +1,16 @@
 # Changelog
 
+### v3.40.0：一条命令等到要做决定时才返回，最多十行
+
+- 问题：驱动 run 的会话大部分调用是在等待和读状态，各仓库自己写等待循环，各有各的错；停下来时只有一行很长的原因；不带 `--config` 的新 `run` 不用操作者 profile，开头也不说谁写、谁审、谁门审。
+- 新命令 `paired-session wait --run-dir RUN [--timeout-minutes N]`：直到没有任何东西在这个 run 上工作才返回（run 锁或 detach 锁），然后打印最多十行：状态与起始时间、原因（约 400 字符）、reviewer 和 gate 的最后结论与未关闭 id、要决定什么、一条可直接复制的命令、proposal 或报告路径。退出码：DONE 和已结束 0；停止或读不出 run 2；到时仍在工作 3。只读，不需要 profile。
+- report 模式的 run 只给它接受的命令（不建议 `note`、`--add-rounds` 或接替运行）。
+- 前台 `run`、`resume`、`reject` 在最后一行之前打印同样的内容；原来的 `NEXT:`、`COMMAND:` 并入其中，文字不变，最后一行不变。
+- 不带 `--config` 的新 `run` 依次取 `~/.config/review-loop/paired-session.<仓库名>.json`、`paired-session.json`，取到的那一个文件等同于用 `--config` 给出；原来的“profile 未使用”NOTE 删除。
+- `run`、`resume`（含 `--detach`）打印一行 `ROLES:`：各角色的厂商、模型、effort 和所用的操作者文件。
+- 测试进程不读本机的 `~/.config/review-loop`（内部变量 `PAIRED_SESSION_INTERNAL_TEST_OPERATOR_DIR`）。
+- 有意改变的测试（旧 → 新）：`test_v319` 原来要求打印“profile 未使用”NOTE 且不加载，现在要求加载该文件且没有 NOTE（改名 `test_direct_cli_uses_the_conventional_operator_profile`）；`test_detach` 两处原来要求调用方输出以 `DETACHED:` 开头，现在先是 `ROLES:` 行、最后一行是回执（并发的两次按最后一行判断）；`test_progress` 的静默输出比较现在忽略各自的 `since` 时间；`test_winend2end` 增加一行 `import paired_session` 用于隔离。`review-loop.json` 中 `paired_readme_direct_cli_operator_profile_note` 的句子改为说明新 `run` 自动查找操作者 profile 的那一句。
+
 ### v3.39.0：交付报告先回答四件事，交付后发现的问题也记下来
 
 - 问题：`delivery-report.md` 只列编号、快照、阶段和用量，项目主人不读，事后再问做成了什么、还剩什么；交付后才发现的问题没有地方记，说不出是哪一关漏的。

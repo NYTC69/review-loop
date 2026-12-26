@@ -73,20 +73,15 @@ adds only the Claude Code host rules:
   the coordinator mid-turn. Use an interactive session. When you know you run
   headless (the user or the prompt says so), prefer `--detach` on `run`,
   `resume` and `reject --expect`: the command returns at
-  once (`DETACHED: pid …; log …`) and survives the session's exit; read
-  `RUN_DIR/state.json` or `status --brief` for its progress. Wait until the
-  printed pid has exited (the printed record path then reads "exited" with
-  the exit code), then read the last line of its log and `status --brief`.
-  A report run ends in REPORTED. End the detached command
-  only with `stop` (`paired_session/docs/detach.md`). Without `--detach`, do not
-  end the turn while a coordinator command runs: poll in bounded foreground calls, reading only
-  `status` and `active.phase` from `RUN_DIR/state.json` (or `status --brief`),
-  until the background command itself has exited (the host's task-output tool
-  if it has one; otherwise `pgrep -f -- "--run-di[r] <RUN_DIR>"` prints nothing; the
-  bracket keeps pgrep from matching its own shell),
-  then inspect its final result as above. Recover a run cut off this way by the
-  shared contract's uncertain-turn rule: check the turn's pid and phase, and
-  ask the user before any `--retry-uncertain`.
+  once (`ROLES: …`, then `DETACHED: pid …; log …`) and survives the session's
+  exit. Follow it with `"${CLAUDE_PLUGIN_ROOT}/bin/paired-session" wait
+  --run-dir "$RUN_DIR" --timeout-minutes 9` in a foreground Bash call with
+  `timeout: 600000`, repeated while it exits 3. End the detached command only with
+  `stop` (`paired_session/docs/detach.md`). Without `--detach`, do not end the
+  turn while a coordinator command runs: once it has printed its `ROLES:` line,
+  follow it with the same `wait`. Recover a run cut off this way by the shared
+  contract's uncertain-turn rule: check the turn's pid and phase, and ask the
+  user before any `--retry-uncertain`.
 
 ## Run directory
 

@@ -21,7 +21,7 @@ recorded as `active`, kills the turn's process group and waits for it.
 - `bin/paired-session run|resume|reject ... --detach` runs every synchronous check first (argument, model,
   profile and gate-surface refusals still print in the caller's shell), then forks; the child calls `setsid()` and forks
   again; the grandchild re-enters `main()` with the same arguments minus `--detach`, its stdin on `/dev/null` and stdout and
-  stderr appended to a log. The caller prints `DETACHED: pid <pid>; log <path>; ...` and exits 0 at once.
+  stderr appended to a log. The caller prints the `ROLES:` line (`run`, `resume`), then `DETACHED: pid <pid>; log <path>; ...`, and exits 0 at once.
 - Record, lock and log live in `<system temp>/paired-session-detached-<uid>/` (mode 0700, owner checked; never in the run
   dir or its parent), keyed by the resolved run dir: `<key>.json` holds pid, run dir,
   argv, log, status (`running`, then `exited` with the exit code). The caller takes an exclusive `flock` on `<key>.lock`
@@ -48,9 +48,8 @@ The detached grandchild is an ordinary coordinator process: run lease, workspace
 If `stop` interrupts a CLI turn, resume treats the turn as uncertain, as after Ctrl-C. Check its process group, then use
 `resume --retry-uncertain` or `abort`.
 If `stop` interrupts a quota wait, use plain `resume` to continue at the saved retry time. The original wait budget charge
-still applies. Progress: `RUN_DIR/state.json`,
-`status --brief`, the log. Wait until the printed pid has exited (the printed record path then reads "exited"
-with the exit code), then read the last line of its log and `status --brief`. A report run ends in REPORTED. Without `--detach` nothing changes, including SIGTERM.
+still applies. Follow a detached run with `wait --run-dir RUN [--timeout-minutes N]`, also after a start that made no
+state; `status --brief` shows progress meanwhile. Without `--detach` nothing changes, including SIGTERM.
 
 ## Limits
 - macOS only (it uses fork and setsid; Linux is not supported, ADR-15 amendment). On native Windows the coordinator

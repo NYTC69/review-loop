@@ -7,7 +7,6 @@ B: `resume --to-author` at an EXEC HOLD with an undelivered operator note dispat
 the author's tree is then reviewed and gated as usual."""
 import json
 import os
-import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -30,26 +29,21 @@ class LoginPreflightTests(unittest.TestCase):
     def logged_calls(self, log):
         return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
 
-    def test_direct_cli_reports_an_unused_conventional_operator_profile(self):
+    def test_direct_cli_uses_the_conventional_operator_profile(self):
         profile = self.test_home / '.config' / 'review-loop' / 'paired-session.json'
-        note = (f'NOTE: operator profile {profile} was not used. '
-                f'Pass --config {shlex.quote(str(profile))} to use it.')
+        folder = mock.patch.dict(os.environ, {'PAIRED_SESSION_INTERNAL_TEST_OPERATOR_DIR': str(profile.parent)})
+        folder.start()
+        self.addCleanup(folder.stop)
         original = self.run_dir
-        self.assertNotIn(note, self.run_coordinator('--max-invocations', '2').stdout)
         profile.parent.mkdir(parents=True)
         profile.write_text(json.dumps({'usage_context': 'a distinctive host profile'}))
         self.run_dir = self.root / 'implicit-profile'
-        self.assertEqual(self.run_coordinator('--max-invocations', '2').stdout.count(note), 1)
-        self.assertNotIn('usage_context', json.loads(self.state_bytes())['config'])
-        self.assertEqual(self.run_operator_action('resume', '--max-invocations', '3').stdout.count(note), 0)   # a saved run
-        self.assertNotIn('usage_context', json.loads(self.state_bytes())['config'])
-        status = self.run_operator_action('status')
-        self.assertEqual(status.returncode, 0, status.stdout + status.stderr)
-        self.assertNotIn(note, status.stdout + status.stderr)
+        implicit = self.run_coordinator('--max-invocations', '2')
+        self.assertNotIn('was not used', implicit.stdout + implicit.stderr)
+        self.assertEqual(json.loads(self.state_bytes())['config']['usage_context'], 'a distinctive host profile')
         for index, flags in enumerate((('--config', str(profile)), (f'--config={profile}',)), start=1):
             self.run_dir = original.with_name(f'explicit-profile-{index}')
-            explicit = self.run_coordinator(*flags, '--max-invocations', '2')
-            self.assertNotIn(note, explicit.stdout + explicit.stderr)
+            self.run_coordinator(*flags, '--max-invocations', '2')
             config = json.loads(self.state_bytes())['config']
             self.assertEqual((config['usage_context'], config['usage_context_source']),
                              ('a distinctive host profile', 'operator-profile'))

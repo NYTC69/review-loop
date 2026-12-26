@@ -65,11 +65,9 @@ The legacy workflow was removed in v2.13.0 (routing) and v2.13.1 (`/review-loop:
 `/review-loop:paired-session <work item> --plan-only`, and an existing plan or a review of existing code is
 `/review-loop` (see the migration guide).
 Workspace `.review-loop/paired-session.json` may contain non-program limits only.
-Keep role, vendor, program and test-command settings in an operator-owned profile
-outside the product workspace and run directory, then pass its absolute path with
-`--config` to `run`; the paired-session skill uses
-`~/.config/review-loop/paired-session.json` when it exists and you name no other
-profile, and that profile replaces the workspace file. The plugin
+Keep role, vendor, program and test-command settings in an operator-owned profile,
+`~/.config/review-loop/paired-session[.<repo>].json`, which a new run finds by itself;
+pass `--config` only for a profile at another place. The plugin
 ships `paired_session/paired-session-config.example.json` for that profile.
 
 **One safety mode (D-EFF, v3.7.0).** Every role runs with the OS sandboxes (on native Windows the Claude roles have
@@ -148,9 +146,8 @@ A fresh review-loop request hands off to the coordinator by default from
 v2.10.0; ask Codex to "use paired-session for this task" to name it explicitly
 (a request for "the legacy review-loop workflow" is refused: the legacy workflow was removed in v2.13.0).
 It reads non-program workspace defaults from `.review-loop/paired-session.json`
-when no `--config` is given; the skill passes `~/.config/review-loop/paired-session.json`
-as `--config` when that file exists and you name no other profile. Program and role settings require an external operator
-profile passed with `--config`, which replaces rather than layers onto the workspace profile.
+without an operator profile. Program and role settings need one (`~/.config/review-loop/`; `--config` if elsewhere); it replaces
+the workspace file.
 Run artifacts stay outside the product workspace under
 the user-level Codex state folder.
 
@@ -332,8 +329,7 @@ After `run`, every command on that run needs only the action, `--run-dir` and th
 (`resume --run-dir RUN`, `status --run-dir RUN --brief`). The rest comes from the saved run; a profile changes nothing
 on it, and the commands the coordinator prints are in this form.
 
-The coordinator prints one progress line per event (the role, its verdict and the open finding ids) and logs it to
-`progress.jsonl` in the run directory. Ask the agent at any time:
+Follow a run with `wait --run-dir RUN` (where it stopped, why, what to type); `ROLES:` names who works. Ask the agent:
 - for the run's status (`status --brief`: the latest progress lines, without disturbing the run);
 - to see a queued operator note's ID, recipient and creation time in either status mode;
 - to answer an EXEC reviewer's question at a ruling HOLD, queue the answer with `note --text` or
@@ -458,7 +454,7 @@ Show the usage guide — how it works, commands, configuration, and key features
 ## Configuration
 
 Project review settings live in `.review-loop/config.md` (every field optional; the table below). Operator
-settings live in the operator profile (the one you name, else `~/.config/review-loop/paired-session.json`):
+settings live in the operator profile (the one you name, else the one a new run finds in `~/.config/review-loop/`):
 roles, vendors, models and efforts, the test command, `auto_commit` for the main pipeline,
 `quality_writers`, `advisory_fix_round`, `auto_exec_rounds`, `auto_split_rounds`, `max_invocations` and timeouts.
 The CLI option `--lifecycle-mode on|off` defaults to `on`; the JSON profile key

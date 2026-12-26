@@ -248,6 +248,22 @@ def proposal(state: dict):
     return None
 
 
+def stop_details(rows: list, status: str, whole):
+    """(since, reason) of a run that stands at `status`, not ACTIVE; `whole()` gives the whole state. The time is None when
+    no record of this stop or finish has one."""
+    end = stop_row(rows, status)
+    since = moment(end.get('ts'))
+    if status != 'HOLD':
+        return since or moment(keylog._ended_at(whole())), None
+    current = str(whole().get('hold_reason') or '')
+    if current and not carries(end, current):   # the row is of an older stop; this one's row was not written
+        record = whole().get('round_limit_hold')
+        since = (moment(record.get('time'))
+                 if isinstance(record, dict) and record.get('hold_reason') == current else None)
+        end = {'reason': current}
+    return since, ' '.join(str(end.get('reason') or current).split()) or None
+
+
 def describe(run: Path, days):
     """None for a finished run, 'old' for one that --days leaves out, else its JSON object."""
     state, complete = read_state(run)
@@ -293,19 +309,9 @@ def describe(run: Path, days):
         else:
             since = moment(rows[0]['ts']) if rows else moment(whole().get('started_at'))
     else:
-        end = stop_row(rows, status)
-        since = moment(end.get('ts'))
+        since, reason = stop_details(rows, status, whole)
         action = {'DONE': 'accept', 'ACCEPTED': 'merge'}.get(status)
-        if action:
-            since = since or moment(keylog._ended_at(whole()))
-        elif status == 'HOLD':
-            current = str(whole().get('hold_reason') or '')
-            if current and not carries(end, current):   # the row is of an older stop; this one's row was not written
-                record = whole().get('round_limit_hold')
-                since = (moment(record.get('time'))
-                         if isinstance(record, dict) and record.get('hold_reason') == current else None)
-                end = {'reason': current}
-            reason = ' '.join(str(end.get('reason') or current).split()) or None
+        if not action and status == 'HOLD':
             action = proposal(whole())
         action = action or 'resume'
     phase = state.get('phase')

@@ -63,10 +63,10 @@ execution, Codex home, on Codex an installed plugin older than v2.10.0, or a
 declined or unanswered test-command question; under handsfree any
 such question counts as unanswered) refuses with the reason, whether the key is set or not
 (unavailable background or outside-sandbox execution is reported as HOLD); nothing falls back.
-Once the coordinator has started, a refusal or HOLD is reported. Roles come from the
-operator profile you name or `~/.config/review-loop/paired-session.json`.
-Without a profile, Codex is the author and gate and Claude is the reviewer.
-After `run`, every command on the run needs only `--run-dir` and its own arguments.
+Once the coordinator has started, a refusal or HOLD is reported. `ROLES:` names
+who works, per `~/.config/review-loop/paired-session[.<repo>].json` (`--config`:
+elsewhere); else Codex writes and gates, Claude reviews. `wait` follows a run.
+After `run`, commands need only `--run-dir` and their arguments.
 `auto_split_rounds` is off by default for new runs; switched on in the profile or with `--auto-split-rounds true`,
 the run delivers with open problems.
 Gemini (Antigravity CLI `agy`) is an optional third vendor for any role on macOS (README.md, Configuration).

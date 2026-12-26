@@ -57,11 +57,9 @@ This file adds only the Codex host rules:
   until it completes. Do not cancel it or launch a duplicate while it is
   active, except for the lifecycle-mode backstop, which ends the polled command
   session.
-- Detached commands: with `--detach`, wait until the printed pid has exited
-  (the printed record path then reads "exited" with the exit code), then read
-  the last line of its log and `status --brief`. A report run ends in
-  REPORTED; end the detached command only with `stop`
-  (`paired_session/docs/detach.md`).
+- Detached commands: after `--detach`, follow the run with
+  `wait --run-dir RUN --timeout-minutes 9`, repeated while it exits 3; end the
+  detached command only with `stop` (`paired_session/docs/detach.md`).
 
 ## Run directory
 

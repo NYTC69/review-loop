@@ -370,19 +370,16 @@ when a line of its output is exactly `Not logged in`; gemini (agy) has no status
 and `--intent-only` previews dispatch no role and are not checked (V319).
 
 For operator-selected programs, role/vendor settings and test commands, copy
-`paired-session-config.example.json` to an operator-owned path outside the
-workspace, run directory and author temp directory, then pass it with
-`--config /absolute/path/to/profile.json`. The example leaves `docs_file` out,
+`paired-session-config.example.json` to `~/.config/review-loop/paired-session.<repo>.json`
+(`<repo>`: the main checkout's folder name) or `paired-session.json` there. A new `run` finds it;
+pass `--config` only for a profile at another place. The example leaves `docs_file` out,
 so a worktree-lifecycle run keeps its `CHANGELOG.md` default. It sets
 `lifecycle_mode: on`, the default full lifecycle; select `off` to stop after gate. A workspace
 `.review-loop/paired-session.json` may hold limits and other non-program
 settings, but program/role/test-command keys there are refused (`REFUSED`, exit 2)
 when that profile is selected, before any run state is created; a saved run takes nothing from a profile, so keys
-added later change nothing on it. `--config` replaces the workspace profile; copy any desired limits
-into the external profile because the two files are not layered. The CLI loads the selected profile when it
-starts a run; explicit CLI options override it. A `run` that starts a run prints one NOTE when the conventional
-operator profile `~/.config/review-loop/paired-session.json` exists and `--config` was omitted. The NOTE gives the
-absolute path to pass with `--config`; commands on a saved run print none.
+added later change nothing on it. The operator profile replaces the workspace profile; copy any desired
+limits into it. `run` and `resume` print `ROLES:`.
 
 **Commands on a saved run** take the action, `--run-dir` and the action's own arguments. The workspace, the work item
 and every other option come from the saved run; a given `--workspace` or `--workitem` must be the recorded one (or the
@@ -424,7 +421,7 @@ in 3.0: a profile that still sets it is refused as an unsupported key);
 outside-workspace or wildcard doc paths are refused. The real lifecycle is the
 worktree lifecycle of `docs/e2e-6-worktree-lifecycle.md` (D12, ADR-11):
 `lifecycle_mode=on` from the command line or an
-operator `--config` starts a worktree-lifecycle run that runs PLAN and EXEC and
+operator profile starts a worktree-lifecycle run that runs PLAN and EXEC and
 then runs FINISH (a fresh author turn; a change reopens EXEC review)
 and POLISH-Q (fresh report-only specialists, legacy Step 3.5; since v3.17.0 a
 delivery run only reports their findings, see [After the gate](#after-the-gate-v3170), while in a
@@ -1530,8 +1527,9 @@ See [detached commands](docs/detach.md).
 Plain `status` reads state under the run lease; while a coordinator owns it,
 it prints `HOLD: another coordinator currently owns this run` and exits 2.
 `queue-gate` takes no run lease either.
-Use lease-free `status --brief [N]` (default 20 events) during a run. It shows the
-pending quota retry time along with progress events for waits, retries and exhausted budgets.
+Follow a run with `wait --run-dir RUN [--timeout-minutes N]`: at most ten lines on where it stopped and what to type;
+exit 0 DONE or finished, 2 stopped or unreadable, 3 still working. `status --brief [N]` shows progress meanwhile,
+quota waits included.
 Both modes show a queued gate change, and a pending operator note's ID, recipient and creation time. At DONE
 and ACCEPTED, the summary says the note remains undelivered. At DONE, it also
 explains how to send the note with an in-scope rejection. Plain `status` prints

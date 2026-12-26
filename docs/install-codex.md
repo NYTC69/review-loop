@@ -88,11 +88,8 @@ Codex exposes four skills under `.agents/skills/`:
 
 Paired-session reads non-program defaults from the optional workspace
 `.review-loop/paired-session.json`. Keep role, vendor, program and test-command
-settings in an operator-owned profile outside the workspace and run directory,
-and pass it with `--config` to every command. The skill uses
-`~/.config/review-loop/paired-session.json` when it exists and no other profile
-is named. This replaces the workspace profile, so copy any desired non-program
-limits into it. Coordinator state defaults to `<repo>/.review-loop/runs/<UUID>/` (gitignored).
+settings in `~/.config/review-loop/paired-session.<repo>.json` or `paired-session.json`
+there (`--config` for another place). It replaces the workspace profile. Coordinator state defaults to `<repo>/.review-loop/runs/<UUID>/` (gitignored).
 
 ## Verification
 

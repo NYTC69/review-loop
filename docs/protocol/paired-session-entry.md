@@ -67,20 +67,16 @@ check, reported as `stage A failure: handsfree cannot answer (<question>)`.
 Before `run`, entry-created files in the product worktree must be gitignored:
 protocol bundles go to the temp root and persistent run output goes to
 `<repo>/.review-loop/runs/<UUID>/`. Report any other untracked, non-ignored file in it (`git
-status --porcelain --untracked-files=all`) in stage A or with the start line:
+status --porcelain --untracked-files=all`) in stage A:
 it becomes part of the reviewed change and, with `auto_commit`, of the
 delivered commit.
 
 ## Profile and settings
 
-Use the operator profile the user names; otherwise use
-`~/.config/review-loop/paired-session.json` when it exists. Pass its absolute
-path with `--config` to `run`; later commands on that run do not need it (see
-"Commands on a saved run"). `--config` replaces
-`<workspace>/.review-loop/paired-session.json`, which may set non-program limits
-only; copy any desired non-program limits into the operator profile.
-A direct `run` that starts a run prints one NOTE when this conventional profile exists
-and `--config` was omitted; commands on a saved run print none. The coordinator uses the profile only when explicitly selected.
+A new `run` takes `~/.config/review-loop/paired-session.<repo>.json` (main
+checkout's folder name), else `paired-session.json` there; pass `--config` only
+for another place. It replaces `<workspace>/.review-loop/paired-session.json`
+(non-program limits only).
 Role/vendor/program/test-command settings belong in the operator profile,
 outside the workspace and run directory. CLI options override the profile.
 
@@ -351,7 +347,7 @@ run without the Claude Code Bash sandbox, which native Windows lacks). The first
 `run` ends before `RUN_DIR/state.json` exists, report its output verbatim as a refusal (a host setup step's stage A
 exit stays a stage A failure).
 
-Pass `--config` and the mapped options to `run`; later commands take them from the saved run. For plan-only
+Pass the mapped options to `run`; later commands take them from the saved run. For plan-only
 work (the Claude skill's `--plan-only`, or a request on either host to stop after the plan),
 add `--stop-after-plan` only to `run`. The run HOLDs after PLAN approval or a successful fast plan.
 Show `RUN_DIR/plan.md` and `resume` only on the user's request.
@@ -374,12 +370,10 @@ dispatch model turns (`run`, `resume`, `reject --expect`)
 uses the host skill's long-command form. Wait for each such command to finish
 before starting the next; do not start a second run while one is active.
 
-## Start line and lifecycle-mode backstop
+## Following a run and the lifecycle-mode backstop
 
-Once `RUN_DIR/state.json` exists, read
-its frozen `config` and print one start line from it: author, reviewer and gate
-vendor and model; plan and exec rounds, invocations and timeout; docs file and
-skip-quality-polish; and which values came from `.review-loop/config.md`.
+Relay the `ROLES:` line of `run` and `resume`. Follow a run with
+`wait --run-dir RUN`; exit 3 means it still works, so run it again.
 For review-pr, the selected mode is always `on`. Other entries use the profile's `lifecycle_mode`, or `on` by default; the user may select `off`.
 While the run is active, do not call plain `status`: it needs the run lease
 and, while the run holds it, prints

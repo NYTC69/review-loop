@@ -52,10 +52,8 @@ Not on Codex:
 ## Usage Notes
 
 - `python3 <review-loop>/scripts/list_runs.py` (read-only) lists the runs of all repositories that are stopped, waiting for acceptance, accepted but not on `main`, or in work.
-- The entry skills load their instructions via `docs/protocol/loading.md` and
-  `scripts/read_protocol.py`, shared with Claude Code.
-- Codex loads the skills from the installed plugin (`codex plugin add review-loop@review-loop-marketplace`,
-  see `docs/install-codex.md`), not from the workspace.
+- `wait --run-dir RUN` follows a run; `run` and `resume` print a `ROLES:` line.
+- Skills load from the installed plugin, not the workspace (`docs/install-codex.md`).
 - macOS and native Windows: every entry refuses another host (`paired-session needs macOS or native Windows; Linux (WSL included) and other hosts are not supported`).
   On Windows `--detach` is refused, Git for Windows
   (Git Bash) is required, and run directories and workspaces stay out of OneDrive-synced folders. On Windows the
@@ -72,8 +70,8 @@ Not on Codex:
   own run evidence and the current tree. See [round rules and gate repair](../../../paired_session/README.md#acceptance-rejection-and-round-limits)
   and the [delivery scenario matrix](../../../docs/protocol/scenario-matrix.md).
   See [the advisory rules](../../../paired_session/README.md#minor-only-review-revisions) for open ledger rows.
-- Keep the shared review-loop config in `.review-loop/config.md`; roles and models come from the
-  paired-session operator profile; gemini (Antigravity CLI `agy`) is an optional third vendor for any role on
+- Keep the shared review-loop config in `.review-loop/config.md`; roles and models come from the operator profile
+  (`~/.config/review-loop/paired-session.<repo>.json`, else `paired-session.json` there; `--config` for another place); gemini (Antigravity CLI `agy`) is an optional third vendor for any role on
   macOS (README.md, Configuration). Which config keys apply (round limits, `docs_file`, `skip_quality_polish`,
   `review_focus`, `review_style`, `quality_focus`, `handsfree`, and `auto_commit` on a review-only run) is listed in
   `docs/protocol/paired-session-entry.md` (Profile and settings).
